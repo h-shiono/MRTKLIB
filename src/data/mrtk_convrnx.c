@@ -276,7 +276,11 @@ static int input_strfile(strfile_t* str) {
             str->staid = 0;
         }
     }
-    if (!str->tstart.time && str->time.time) {
+    /* only a decoded message sets the time: an error (-1) before the first
+     * one, e.g. a Reed-Solomon failed L6 frame of a QGC stream, leaves the
+     * initial time (-tr or the clock), and the conversion pass would start
+     * from it */
+    if (type >= 1 && !str->tstart.time && str->time.time) {
         str->tstart = str->time;
     }
     trace(NULL, 4, "input_strfile: time=%s type=%d\n", time_str(str->time, 3), type);
