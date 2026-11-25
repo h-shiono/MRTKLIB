@@ -26,6 +26,8 @@
  *       another code of the same signal (component <-> combined), never a
  *       different signal of the same band (GPS L2 P vs L2C, L1 C/A vs L1C);
  *       code and phase biases are selected on their own valid flags (#473).
+ *   (J) has_input_msg(), for receivers that output the recovered message
+ *       (Quectel QGC-RAW-HASE6, #571), gives the same ssr_t as the pages.
  *
  * Explicit CHECK macro (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
@@ -523,6 +525,49 @@ int main(void) {
         CHECK(has_sel_bias(s, SYS_GAL, CODE_L1C, 1) == CODE_L1X, "I: obs L1C -> fresh L1X phase bias");
         CHECK(s->discnt[CODE_L1C - 1] == 1, "I: discnt of the removed signal kept");
         has_free(has);
+    }
+
+    /* ---- (J) has_input_msg(): a message the receiver recovered itself
+     *          (Quectel QGC-RAW-HASE6, #571) decodes as the same pages do ---- */
+    {
+        has_t* hp = has_new();
+        has_t* hm = has_new();
+        int gal1 = satno(SYS_GAL, 1);
+        uint8_t m1[2 * PAGE_OCT], m2[PAGE_OCT];
+        int bp;
+
+        memset(m1, 0, sizeof(m1)); /* mask + orbit, IOD set 5, GAL PRN1 (as C) */
+        put_mt1_header(m1, 0, 0x30, 0, 5);
+        bp = 32;
+        setbitu(m1, bp, 4, 1);
+        bp += 4;
+        setbitu(m1, bp, 4, HAS_GNSS_GAL);
+        bp += 4;
+        setbitu(m1, bp, 1, 1);
+        bp += 40;
+        setbitu(m1, bp, 1, 1);
+        bp += 16 + 1 + 3 + 6;
+        bp += 4;
+        setbitu(m1, bp, 10, 42);
+        bp += 10;
+        setbitu(m1, bp, 13, 100);
+        bp += 13;
+        setbitu(m1, bp, 12, 50);
+        bp += 12;
+        setbitu(m1, bp, 12, 25);
+
+        memset(m2, 0, sizeof(m2)); /* clock full-set, same IOD set (as C) */
+        put_mt1_header(m2, 0, 0x08, 0, 5);
+        setbitu(m2, 32 + 4 + 2, 13, 80);
+
+        CHECK(feed_message(hp, m1, 2, time) == 10 && feed_message(hp, m2, 1, time) == 10, "J: page path decoded");
+        CHECK(has_input_msg(hm, 1, m1, sizeof(m1), time) == 10, "J: has_input_msg mask + orbit decoded");
+        CHECK(has_input_msg(hm, 1, m2, sizeof(m2), time) == 10, "J: has_input_msg clock decoded");
+        CHECK(!memcmp(&hp->ssr[gal1 - 1], &hm->ssr[gal1 - 1], sizeof(ssr_t)), "J: same ssr_t as the page path");
+        CHECK(count_gate_pass(hm) == 1, "J: gate passes");
+        CHECK(has_input_msg(hm, 1, m2, 0, time) == 0, "J: empty message ignored");
+        has_free(hp);
+        has_free(hm);
     }
 
     printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "PASSED", fails);

@@ -109,7 +109,8 @@ static const char* help[] = {
     "  -span H                    Time span (h)                         [all]",
     "  -r   FORMAT                Log format type:",
     "                               rtcm2  rtcm3  nov  oem3  ubx  ss2",
-    "                               hemis  stq    javad nvs binex rt17 sbf  rinex",
+    "                               hemis  stq    javad nvs binex rt17 sbf  qgc",
+    "                               rinex",
     "  -ro  OPT                   Receiver-dependent options",
     "  -f,  --freq N              Number of frequencies                 [5]",
     "  -hc  COMMENT               RINEX header: comment line",
@@ -155,7 +156,7 @@ static const char* help[] = {
     "",
     "  If the receiver type is not given, it is inferred from the file extension:",
     "    *.rtcm2 *.rtcm3 *.gps *.ubx *.log *.bin *.stq *.jps *.bnx *.binex",
-    "    *.rt17 *.sbf *.obs *.*o *.rnx *.nav *.*n",
+    "    *.rt17 *.sbf *.qgc *.obs *.*o *.rnx *.nav *.*n",
     "",
     "Examples:",
     "  mrtk convert --start 2024/01/15 00:00:00 -r ubx -o out.obs raw.ubx",
@@ -570,6 +571,8 @@ static int cmdopts(int argc, char** argv, rnxopt_t* opt, char** ifile, char** of
             format = STRFMT_RT17;
         else if (!strcmp(fmt, "sbf"))
             format = STRFMT_SEPT;
+        else if (!strcmp(fmt, "qgc"))
+            format = STRFMT_QGC;
         else if (!strcmp(fmt, "rinex"))
             format = STRFMT_RINEX;
     } else {
@@ -599,6 +602,8 @@ static int cmdopts(int argc, char** argv, rnxopt_t* opt, char** ifile, char** of
             format = STRFMT_RT17;
         else if (!strcmp(p, ".sbf"))
             format = STRFMT_SEPT;
+        else if (!strcmp(p, ".qgc"))
+            format = STRFMT_QGC;
         else if (!strcmp(p, ".obs"))
             format = STRFMT_RINEX;
         else if (!strcmp(p + 3, "o"))

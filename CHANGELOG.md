@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Quectel LG290P input, `format = "qgc"`** ([#571](https://github.com/h-shiono/MRTKLIB/issues/571)). The LG290P (03) has no raw observation message of its own: observations and ephemerides come as RTCM3, and the correction service frames as Quectel QGC binary messages, mixed with NMEA on one port. The `qgc` format reads that stream as one input: RTCM3 frames are decoded and handed on as for any receiver, NMEA is skipped, and the QGC frames are decoded:
+  - QZSS L6 frames (QGC-RAW-QZSSL6) that passed Reed-Solomon are routed by their L6 header like the UBX / SBF L6 messages (MADOCA-PPP, QZNMA, CLAS); frames the receiver flags as failed are dropped.
+  - PPP-B2b messages (QGC-RAW-PPPB2B) go to the PPP-B2b decoder. The receiver sends no B-CNAV1 ephemeris (RTCM 1042 only), so the BeiDou corrections cannot be matched; B2b positioning is not validated yet.
+  - Galileo HAS (QGC-RAW-HASE6) arrives as the message the receiver has already Reed-Solomon decoded; the new `has_input_msg()` decodes it without the page collection.
+  - None of the raw messages carries a time: NAV-TIME (0x08 0x21) gives the frame times and the RTCM3 MSM week, so enable it on the receiver. The L6 frame-gap check needs NAV-TIME every second or faster; at a slower rate the L6 frames go untagged and the check is off.
+
+  `mrtk run` (`format = "qgc"`), `mrtk convert -r qgc` (RINEX OBS / NAV from the RTCM3 part) and `mrtk l6extract -r qgc` (`.l6d` / `.l6e` and `.b2b`; HAS is not written, the `.has` records hold encoded pages) read it. On an LG290P03 with firmware `LG290P03AANR02A02S` both L6 channels carried L6E only (no CLAS), and no HAS frames were output.
+
 ### Changed
 
 - **`exclude_qzs_ref` removed from `[positioning.corrections]`** ([#678](https://github.com/h-shiono/MRTKLIB/issues/678)). The key had no effect: it applied only when GPS and QZSS are combined in ambiguity resolution, a mode that cannot be selected. A configuration that still lists it gets an unknown-key warning and gives the same result; delete the line.

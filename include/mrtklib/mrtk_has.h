@@ -117,6 +117,25 @@ void has_free(has_t* has);
 int has_input_page(has_t* has, int prn, const uint8_t* page56, gtime_t time);
 
 /**
+ * @brief Input one Galileo HAS message already recovered by the receiver.
+ *
+ * For receivers that output the Reed-Solomon decoded message instead of the
+ * encoded pages (Quectel LG290P QGC-RAW-HASE6): the message (MT1 header +
+ * body, 53 bytes per page) is decoded as has_input_page() does once a message
+ * completes. The page-level collection (MID / MS / PID) and the HASS
+ * "do not use" flush do not apply; the TOH and latency checks still do.
+ *
+ * @param[in,out] has    HAS decode context
+ * @param[in]     prn    Galileo PRN of the transmitting satellite (1-36)
+ * @param[in]     msg    Decoded HAS message, MT1 header first
+ * @param[in]     nbyte  Message length (bytes)
+ * @param[in]     time   Message reception time (GPST)
+ * @return 10 when the MT1 was decoded and ssr[] updated, 0 when nothing was
+ *         input, <0 on error.
+ */
+int has_input_msg(has_t* has, int prn, const uint8_t* msg, int nbyte, gtime_t time);
+
+/**
  * @brief Read .has records from a file and feed them to has_input_page().
  * @param[in,out] has   HAS decode context
  * @param[in]     fp    Open .has file pointer (64-byte little-endian records)

@@ -171,7 +171,7 @@ mrtk convert [options] rawfile
 |--------|-------------|
 | `-o`, `--output FILE` | Output observation file |
 | `-n`, `--nav FILE` | Output navigation file |
-| `-r FORMAT` | Receiver raw format |
+| `-r FORMAT` | Receiver raw format (`rtcm2`, `rtcm3`, `nov`, `oem3`, `ubx`, `ss2`, `hemis`, `stq`, `javad`, `nvs`, `binex`, `rt17`, `sbf`, `qgc`, `rinex`) |
 | `-v VER` | RINEX version (2.11, 3.03, 3.04, 4.00) |
 | `-ts`, `--start Y/M/D H:M:S` | Start time |
 | `-te`, `--end Y/M/D H:M:S` | End time |
@@ -334,8 +334,9 @@ mrtk dump [options] l6file [navfile...]
 
 ### mrtk l6extract
 
-Extract QZSS L6 frames from SBF, UBX or DGS binary logs into per-PRN `.l6d` /
-`.l6e` files, and Galileo HAS pages from SBF into a `.has` file.
+Extract QZSS L6 frames from SBF, UBX, DGS or Quectel QGC binary logs into
+per-PRN `.l6d` / `.l6e` files, Galileo HAS pages from SBF into a `.has` file,
+and BeiDou PPP-B2b messages from SBF or QGC into a `.b2b` file.
 
 ```bash
 mrtk l6extract [options] [FILE]
@@ -343,8 +344,8 @@ mrtk l6extract [options] [FILE]
 
 | Option | Description |
 |--------|-------------|
-| `-in`, `--input FILE` | Input SBF, UBX or DGS binary file (required) |
-| `-r FORMAT` | Receiver format: `sbf`, `ubx`, `dgs` (auto-detected from the extension `.sbf` / `.ubx` / `.dgs` by default) |
+| `-in`, `--input FILE` | Input SBF, UBX, DGS or QGC binary file (required) |
+| `-r FORMAT` | Receiver format: `sbf`, `ubx`, `dgs`, `qgc` (auto-detected from the extension `.sbf` / `.ubx` / `.dgs` / `.qgc` by default) |
 | `-o`, `--output PREFIX` | Output file prefix (default: `l6`) |
 | `-l6d` | Extract L6D frames only (CLAS, MADOCA iono) |
 | `-l6e` | Extract L6E frames only (MADOCA, QZNMA) |
@@ -358,6 +359,7 @@ Output files:
 | `{prefix}.{PRN}.l6d` | 250-byte L6D frames of header PRN 193–202 |
 | `{prefix}.{PRN}.l6e` | 250-byte L6E frames of header PRN 203–212 |
 | `{input-basename}.has` | Galileo HAS pages (SBF block 4024), 64-byte records |
+| `{input-basename}.b2b` | PPP-B2b messages (SBF block 4242, or QGC-RAW-PPPB2B timed by NAV-TIME), 72-byte records |
 
 The signal (L6D/L6E) and PRN come from the L6 frame header (IS-QZSS-L6),
 not from the SBF block ID, `Source` field or SVID, the UBX svId or the DGS
@@ -381,6 +383,12 @@ its other port as RTCM3 (`mrtk convert -r rtcm3`).
 ```bash
 mrtk l6extract -r dgs -o ma10p ma10p_l6.bin   # ma10p.195.l6d, ma10p.199.l6d, ...
 ```
+
+A Quectel LG290P log (`-r qgc`) mixes NMEA, RTCM3 and QGC binary frames; only
+the QGC frames are read. The receiver flags each L6 frame with its
+Reed-Solomon result, and failed frames are skipped. It outputs Galileo HAS as
+an already decoded message, which the page records of `.has` cannot hold, so
+HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`).
 
 !!! note "Changed in v0.7.12"
     Earlier versions wrote `{prefix}_J{PRN}_{l6d|l6e}.l6`, named by the

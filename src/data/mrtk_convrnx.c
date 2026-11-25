@@ -138,6 +138,9 @@ static void convcode(int rnxver, int sys, char* type) {
         type[2] = '\0';
     }
 }
+/* receiver formats read through input_rawf(); QGC carries RTCM3 decoded with
+ * the embedded rtcm_t, so it is a receiver format beyond MAXRCVFMT */
+static int is_rcvfmt(int format) { return format <= MAXRCVFMT || format == STRFMT_QGC; }
 /* generate stream file ------------------------------------------------------*/
 static strfile_t* gen_strfile(int format, const char* opt) {
     strfile_t* str;
@@ -164,9 +167,15 @@ static strfile_t* gen_strfile(int format, const char* opt) {
         str->nav = &str->rtcm.nav;
         str->sta = &str->rtcm.sta;
         strcpy(str->rtcm.opt, opt);
-    } else if (format <= MAXRCVFMT) {
+    } else if (is_rcvfmt(format)) {
         if (!init_raw(&str->raw, format)) {
             showmsg("init raw error");
+            free(str);
+            return NULL;
+        }
+        if (format == STRFMT_QGC && !init_rtcm(&str->rtcm)) {
+            showmsg("init rtcm error");
+            free_raw(&str->raw);
             free(str);
             return NULL;
         }
@@ -175,6 +184,7 @@ static strfile_t* gen_strfile(int format, const char* opt) {
         str->nav = &str->raw.nav;
         str->sta = &str->raw.sta;
         strcpy(str->raw.opt, opt);
+        strcpy(str->rtcm.opt, opt); /* QGC: options of the embedded RTCM3 decoder */
     } else if (format == STRFMT_RINEX) {
         if (!init_rnxctr(&str->rnx)) {
             showmsg("init rnx error");
@@ -210,7 +220,10 @@ static void free_strfile(strfile_t* str) {
 
     if (str->format == STRFMT_RTCM2 || str->format == STRFMT_RTCM3) {
         free_rtcm(&str->rtcm);
-    } else if (str->format <= MAXRCVFMT) {
+    } else if (is_rcvfmt(str->format)) {
+        if (str->format == STRFMT_QGC) {
+            free_rtcm(&str->rtcm);
+        }
         free_raw(&str->raw);
     } else if (str->format == STRFMT_RINEX) {
         free_rnxctr(&str->rnx);
@@ -248,7 +261,7 @@ static int input_strfile(strfile_t* str) {
             str->ephset = str->rtcm.ephset;
             str->staid = str->rtcm.staid;
         }
-    } else if (str->format <= MAXRCVFMT) {
+    } else if (is_rcvfmt(str->format)) {
         if ((type = input_rawf(&str->raw, &str->rtcm, str->format, str->fp)) >= 1) {
             str->time = str->raw.time;
             str->ephsat = str->raw.ephsat;
@@ -279,12 +292,13 @@ static int open_strfile(strfile_t* str, const char* file) {
             return 0;
         }
         str->rtcm.time = str->time;
-    } else if (str->format <= MAXRCVFMT) {
+    } else if (is_rcvfmt(str->format)) {
         if (!(str->fp = fopen(file, "rb"))) {
             showmsg("log open error: %s", file);
             return 0;
         }
         str->raw.time = str->time;
+        str->rtcm.time = str->time;
     } else if (str->format == STRFMT_RINEX) {
         if (!(str->fp = fopen(file, "r"))) {
             showmsg("rinex open error: %s", file);
@@ -306,7 +320,7 @@ static void close_strfile(strfile_t* str) {
 
     if (str->format == STRFMT_RTCM2 || str->format == STRFMT_RTCM3) {
         if (str->fp) fclose(str->fp);
-    } else if (str->format <= MAXRCVFMT) {
+    } else if (is_rcvfmt(str->format)) {
         if (str->fp) fclose(str->fp);
     } else if (str->format == STRFMT_RINEX) {
         if (str->fp) fclose(str->fp);
@@ -773,6 +787,18 @@ static int scan_file(char** files, int nf, rnxopt_t* opt, strfile_t* str, int* m
     for (i = 0; i < str->nav->ns; i++) {
         str->nav->seph[i] = seph0;
     }
+    /* QGC: the RTCM3 frames are decoded in str->rtcm, which keeps the scanned
+     * ephemerides (repeats would then not be returned in the conversion pass)
+     * and reads the GLONASS FCN for the MSM wavelengths */
+    if (str->format == STRFMT_QGC) {
+        for (i = 0; i < str->rtcm.nav.n; i++) {
+            str->rtcm.nav.eph[i] = eph0;
+        }
+        for (i = 0; i < str->rtcm.nav.ng; i++) {
+            str->rtcm.nav.geph[i] = geph0;
+        }
+        memcpy(str->rtcm.nav.glo_fcn, str->nav->glo_fcn, sizeof(str->nav->glo_fcn));
+    }
     dump_stas(str);
     dump_halfc(str);
     return 1;
@@ -1195,7 +1221,7 @@ static int convrnx_s(int sess, int format, rnxopt_t* opt, const char* file, char
         for (i = 0; i < MAXEXFILE; i++) free(epath[i]);
         return 0;
     }
-    if (format == STRFMT_RTCM2 || format == STRFMT_RTCM3 || format == STRFMT_RT17) {
+    if (format == STRFMT_RTCM2 || format == STRFMT_RTCM3 || format == STRFMT_RT17 || format == STRFMT_QGC) {
         str->time = opt->trtcm;
     } else if (opt->ts.time) {
         str->time = timeadd(opt->ts, -1.0);
@@ -1203,6 +1229,9 @@ static int convrnx_s(int sess, int format, rnxopt_t* opt, const char* file, char
     /* set GLONASS FCN in RINEX options */
     for (i = 0; i < MAXPRNGLO; i++) {
         str->nav->glo_fcn[i] = opt->glofcn[i]; /* FCN+8 */
+        if (format == STRFMT_QGC) {
+            str->rtcm.nav.glo_fcn[i] = opt->glofcn[i];
+        }
     }
     /* scan input files */
     if (!scan_file(epath, nf, opt, str, mask)) {

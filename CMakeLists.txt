@@ -92,6 +92,7 @@ add_library(mrtklib STATIC
     src/data/rcv/mrtk_rcv_nvs.c
     src/data/rcv/mrtk_rcv_rt17.c
     src/data/rcv/mrtk_rcv_septentrio.c
+    src/data/rcv/mrtk_rcv_qgc.c
     src/data/rcv/mrtk_rcv_skytraq.c
     src/data/rcv/mrtk_rcv_ss2.c
     src/data/rcv/mrtk_rcv_ublox.c
@@ -567,6 +568,17 @@ target_link_libraries(utest_mcssr_bd3 PRIVATE mrtklib)
 add_test(NAME utest_mcssr_bd3 COMMAND utest_mcssr_bd3
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_mcssr_bd3 PROPERTIES LABELS "utest")
+
+# Quectel LG290P stream (QGC + RTCM3, #571). Fixture tests/utest/qgc_lg290p.bin
+# (QGC frames of a real capture, scripts/tests/make_qgc_fixture.py); RTCM3 from
+# tests/data/rtklib/rcvraw/GMSD7_20121014.rtcm3.
+add_executable(utest_qgc ${_UTEST_DIR}/utest_qgc.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_qgc PRIVATE -std=c11)
+target_link_libraries(utest_qgc PRIVATE mrtklib)
+add_test(NAME utest_qgc COMMAND utest_qgc
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_qgc PROPERTIES LABELS "utest")
 
 # QZSS L6 frame header parsing / service classification (issue #351).
 # l6_frames.bin: one real 218-byte frame per service (CLAS, MADOCA, MADOCA

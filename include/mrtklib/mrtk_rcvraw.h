@@ -68,6 +68,7 @@ extern "C" {
 #define STRFMT_L6E 21    /* stream format: L6E CSSR */
 #define STRFMT_CLAS 22   /* stream format: CLAS L6 CSSR */
 #define STRFMT_DGS 23    /* stream format: DGS QZSS L6 frames (DATAGNSS QZS-6C / MA-10P) */
+#define STRFMT_QGC 24    /* stream format: Quectel QGC + RTCM3 (LG290P / LGx80P) */
 
 /*============================================================================
  * Receiver Raw Data Control Type
@@ -159,13 +160,15 @@ void free_raw(raw_t* raw);
  * @param[in]     format Receiver raw data format (STRFMT_???)
  * @param[in]     data   Stream data (1 byte)
  * @return Status (-1:error, 0:no message, 1:obs data, 2:ephemeris,
- *                 3:sbas message, 9:ion/utc parameter,
- *                 10:ssr message, or (UBX/SBF) CLAS L6 frame in rtcm->buff,
+ *                 3:sbas message, 5:antenna position (QGC: RTCM3 station),
+ *                 9:ion/utc parameter,
+ *                 10:ssr message, or (UBX/SBF/QGC) CLAS L6 frame in rtcm->buff,
  *                 13:Galileo HAS page staged in raw->has_page/has_prn/has_time,
  *                 14:BeiDou PPP-B2b message staged in raw->b2b_msg/b2b_prn/b2b_time,
- *                 15:MADOCA-PPP L6E SSR decoded (UBX/SBF),
- *                 16:MADOCA-PPP iono L6 frame in rtcm->buff (UBX/SBF),
- *                 17:QZNMA L6 frame in rtcm->buff (UBX/SBF))
+ *                 15:MADOCA-PPP L6E SSR decoded (UBX/SBF/QGC),
+ *                 16:MADOCA-PPP iono L6 frame in rtcm->buff (UBX/SBF/QGC),
+ *                 17:QZNMA L6 frame in rtcm->buff (UBX/SBF/QGC),
+ *                 18:Galileo HAS message staged (QGC, see qgc_has_msg()))
  */
 int input_raw(raw_t* raw, rtcm_t* rtcm, int format, uint8_t data);
 
@@ -263,11 +266,98 @@ int dgs_decode_l6(const uint8_t* frame, dgs_l6_t* dgs);
 int input_dgs(raw_t* raw, rtcm_t* rtcm, uint8_t data);
 
 /*============================================================================
+ * Quectel QGC Protocol (LG29xP / LGx80P)
+ *===========================================================================*/
+
+#define QGC_SYNC1 0x51           /* QGC frame sync code 1 ('Q') */
+#define QGC_SYNC2 0x47           /* QGC frame sync code 2 ('G') */
+#define QGC_HDR_LEN 6            /* sync(2) + group(1) + number(1) + length(2) */
+#define QGC_HAS_MAXMSG (53 * 32) /* decoded Galileo HAS message, 32 pages of 53 bytes (bytes) */
+
+/**
+ * @brief Check the header of a (partial) QGC frame and give its length.
+ *
+ * Only the messages the decoder knows are accepted (group/number pairs of the
+ * raw L6 / PPP-B2b / HAS and navigation messages), and the raw messages must
+ * have their fixed payload lengths, so the "QG" inside NMEA ($GQGSV) is
+ * rejected within the header.
+ *
+ * @param[in] buff   Frame bytes starting at the sync.
+ * @param[in] nbyte  Number of bytes available in buff.
+ * @return Total frame length including header and checksum (bytes), 0 when more
+ *         bytes are needed to decide, -1 when buff does not start a QGC frame.
+ */
+int qgc_frame_len(const uint8_t* buff, int nbyte);
+
+/**
+ * @brief Verify the checksum of a complete QGC frame.
+ *
+ * The checksum is the 8-bit Fletcher sum (as UBX) over group, number, length
+ * and payload.
+ *
+ * @param[in] frame  Complete frame starting at the sync.
+ * @param[in] len    Frame length from qgc_frame_len() (bytes).
+ * @return 1 if the checksum matches, 0 otherwise.
+ */
+int qgc_frame_ok(const uint8_t* frame, int len);
+
+/**
+ * @brief Decode the time of a QGC NAV-TIME (0x08 0x21) payload.
+ * @param[in]  payload  NAV-TIME payload (48 bytes, after the 6-byte header).
+ * @param[out] time     GPS time from week number and time of week.
+ * @return 1 if the receiver reports the time as synchronized with the satellites, 0 otherwise.
+ */
+int qgc_navtime(const uint8_t* payload, gtime_t* time);
+
+/**
+ * @brief Get the Galileo HAS message staged by the last input_qgc() return of 18.
+ * @param[in]  raw    Receiver raw data control struct (format STRFMT_QGC).
+ * @param[out] nbyte  Message length (bytes, 53 per page).
+ * @return Decoded HAS message (MT1 header + body), NULL if none is staged.
+ */
+const uint8_t* qgc_has_msg(const raw_t* raw, int* nbyte);
+
+/**
+ * @brief Input one byte of a Quectel LG290P stream (STRFMT_QGC).
+ *
+ * The receiver mixes NMEA, RTCM3 and QGC binary frames on one port. RTCM3
+ * frames are decoded with rtcm and their observations, ephemerides and station
+ * data copied to raw, so the caller reads them as for any receiver format; NMEA
+ * is skipped. QGC frames:
+ *   - NAV-TIME sets raw->time and rtcm->time, and tags the frames below.
+ *   - QZSS L6: a frame that passed Reed-Solomon is copied to rtcm->buff and
+ *     routed by its L6 header (decode_qzss_l6frame()).
+ *   - PPP-B2b: the 486-bit message is staged in raw->b2b_msg/b2b_prn/b2b_time.
+ *   - Galileo HAS: the receiver outputs the Reed-Solomon decoded message; it is
+ *     staged for qgc_has_msg() with raw->has_prn/has_time.
+ *
+ * @param[in,out] raw   Receiver raw data control struct (init_raw(raw, STRFMT_QGC)).
+ * @param[in,out] rtcm  RTCM control struct (init_rtcm()); decodes the RTCM3 frames and receives
+ *                      the L6 frame and MADOCA-PPP SSR.
+ * @param[in]     data  Stream data (1 byte).
+ * @return 1: observation, 2: ephemeris, 5: station data, 10: CLAS frame, 14: PPP-B2b message,
+ *         15: MADOCA SSR decoded, 16: MADOCA iono frame, 17: QZNMA frame, 18: HAS message,
+ *         0: no message, -1: error (checksum, Reed-Solomon failure).
+ */
+int input_qgc(raw_t* raw, rtcm_t* rtcm, uint8_t data);
+
+/*============================================================================
  * Receiver-Specific Initialization Functions
  *===========================================================================*/
 
 int init_rt17(raw_t* raw);
 void free_rt17(raw_t* raw);
+/**
+ * @brief Allocate the Quectel QGC receiver dependent data (raw->rcv_data).
+ * @param[in,out] raw  Receiver raw data control struct
+ * @return 1 on success, 0 on allocation error.
+ */
+int init_qgc(raw_t* raw);
+/**
+ * @brief Free the Quectel QGC receiver dependent data.
+ * @param[in,out] raw  Receiver raw data control struct
+ */
+void free_qgc(raw_t* raw);
 
 /*============================================================================
  * Receiver-Specific Decoder Functions (byte-by-byte input)
@@ -300,6 +390,14 @@ int input_nvsf(raw_t* raw, FILE* fp);
 int input_bnxf(raw_t* raw, FILE* fp);
 int input_rt17f(raw_t* raw, FILE* fp);
 int input_sbff(raw_t* raw, rtcm_t* rtcm, FILE* fp);
+/**
+ * @brief Input a Quectel QGC / RTCM3 stream from file (see input_qgc()).
+ * @param[in,out] raw   Receiver raw data control struct
+ * @param[in,out] rtcm  RTCM control struct of the RTCM3 part
+ * @param[in]     fp    File pointer
+ * @return Status as input_qgc(), -2 at the end of the file.
+ */
+int input_qgcf(raw_t* raw, rtcm_t* rtcm, FILE* fp);
 
 /*============================================================================
  * BINEX File Reading Functions
