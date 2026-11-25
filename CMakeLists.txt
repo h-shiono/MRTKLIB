@@ -756,6 +756,17 @@ add_test(NAME l6extract_names
         $<TARGET_FILE:mrtk> ${_UTEST_DIR} ${CMAKE_BINARY_DIR}/l6extract_names)
 set_tests_properties(l6extract_names PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# mrtk convert -r qgc / mrtk l6extract -r qgc on a Quectel LG290P-like stream
+# built at test time from GMSD7_20121014.rtcm3 + tests/utest/qgc_lg290p.bin,
+# with NMEA and synthesized NAV-TIME interleaved: RINEX OBS / NAV equal the
+# plain RTCM3 conversion, L6 / B2b equal the QGC-only extraction (#571).
+add_test(NAME qgc_tools
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_qgc_tools.py
+        $<TARGET_FILE:mrtk> ${_UTEST_DIR}
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rcvraw/GMSD7_20121014.rtcm3
+        ${CMAKE_BINARY_DIR}/qgc_tools)
+set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind

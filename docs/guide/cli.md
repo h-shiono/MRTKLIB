@@ -388,7 +388,8 @@ A Quectel LG290P log (`-r qgc`) mixes NMEA, RTCM3 and QGC binary frames; only
 the QGC frames are read. The receiver flags each L6 frame with its
 Reed-Solomon result, and failed frames are skipped. It outputs Galileo HAS as
 an already decoded message, which the page records of `.has` cannot hold, so
-HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`).
+HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
+[MADOCA-PPP with Quectel LG290P](../hardware/lg290p.md) for the receiver setup.
 
 !!! note "Changed in v0.7.12"
     Earlier versions wrote `{prefix}_J{PRN}_{l6d|l6e}.l6`, named by the

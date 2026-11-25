@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Galileo HAS (QGC-RAW-HASE6) arrives as the message the receiver has already Reed-Solomon decoded; the new `has_input_msg()` decodes it without the page collection.
   - None of the raw messages carries a time: NAV-TIME (0x08 0x21) gives the frame times and the RTCM3 MSM week, so enable it on the receiver. The L6 frame-gap check needs NAV-TIME every second or faster; at a slower rate the L6 frames go untagged and the check is off.
 
-  `mrtk run` (`format = "qgc"`), `mrtk convert -r qgc` (RINEX OBS / NAV from the RTCM3 part) and `mrtk l6extract -r qgc` (`.l6d` / `.l6e` and `.b2b`; HAS is not written, the `.has` records hold encoded pages) read it. On an LG290P03 with firmware `LG290P03AANR02A02S` both L6 channels carried L6E only (no CLAS), and no HAS frames were output.
+  `mrtk run` (`format = "qgc"`), `mrtk convert -r qgc` (RINEX OBS / NAV from the RTCM3 part) and `mrtk l6extract -r qgc` (`.l6d` / `.l6e` and `.b2b`; HAS is not written, the `.has` records hold encoded pages) read it. On an LG290P03 with firmware `LG290P03AANR02A02S` both L6 channels carried L6E only (no CLAS), and no HAS frames were output. Receiver setup and usage: `docs/hardware/lg290p.md`; real-time MADOCA-PPP float configuration `conf/madocalib/rtkrcv_lg290p_madoca.toml`.
 
 ### Changed
 
