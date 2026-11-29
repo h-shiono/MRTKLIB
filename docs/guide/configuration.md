@@ -183,6 +183,37 @@ coordinate — i.e. MRTKLIB's IGS float PPP shows no meaningful degradation
 relative to RTKLIB. (RTKLIB has no integer PPP-AR, so the fixed solution has no
 upstream counterpart to compare against.)
 
+**Semi-codeless GPS code.** Geodetic receivers track GPS L2 P(Y) as a
+semi-codeless code (`C2W`), and on some receivers it is clearly noisier than
+`C1C`. By default the code weights do not tell the two apart. When `C2W` is the
+noisier code, an epoch with only the wide-lane fixed moves the position by
+several centimetres on a sparse GPS-only geometry. Setting
+
+```toml
+[kalman_filter.measurement_error]
+semicodeless_code_factor = 1.5
+```
+
+multiplies the code standard deviation of the GPS P(Y) codes (`C1P/Y/W`,
+`C2P/Y/W/D`) in the PPP engine. Other signals, including Galileo E5a and
+BeiDou B2a, keep `code_phase_ratio_L2`. It applies to the uncombined model
+(`ionosphere = "est-stec"`) only and has no effect with `ionosphere = "dual-freq"`.
+The default 1.0 is identical to upstream MADOCALIB
+([#616](https://github.com/h-shiono/MRTKLIB/issues/616)).
+
+Whether to set it depends on the receiver and the site, so check the data
+first. The multipath ratio MP2/MP1 of `C2W` against `C1C` is a guide. The
+values below are only indicative: a few stations, one day each, and the site
+multipath is part of the ratio (one station gave 1.33 and 2.54 on two days).
+
+| Receiver | Stations | MP2/MP1 (`C2W`/`C1C`) |
+|---|---|---|
+| Trimble Alloy (GEONET 3034, 2 h) | 1 | 1.66 |
+| Leica GR30 / GR50 | 3 | 2.5–3.1 |
+| Septentrio PolaRx5 family | 16 | 0.6–1.4 |
+
+With a ratio near 1 (most Septentrio stations) leave the factor at 1.0.
+
 **Constellations.** Ambiguity resolution covers GPS, Galileo, QZSS and BeiDou
 (BDS-2/BDS-3), selected with the `[ambiguity_resolution].systems` bitmask
 (GPS=1, Galileo=8, QZSS=16, BeiDou=32). GLONASS is float-only (FDMA has no

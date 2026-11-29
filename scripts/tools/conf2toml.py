@@ -138,6 +138,7 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("stats-eratio1", "kalman_filter.measurement_error", "code_phase_ratio_L1", "float"),
     ("stats-eratio2", "kalman_filter.measurement_error", "code_phase_ratio_L2", "float"),
     ("stats-eratio3", "kalman_filter.measurement_error", "code_phase_ratio_L5", "float"),
+    ("stats-semicodeless", "kalman_filter.measurement_error", "semicodeless_code_factor", "float"),
     ("stats-errphase", "kalman_filter.measurement_error", "phase", "float"),
     ("stats-errphaseel", "kalman_filter.measurement_error", "phase_elevation", "float"),
     ("stats-errphasebl", "kalman_filter.measurement_error", "phase_baseline", "float"),

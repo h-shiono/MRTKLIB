@@ -23,6 +23,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MA-10P: observations and ephemerides from its RTCM3 port, CLAS from its L6
   port. New `STRFMT_DGS`, `dgs_decode_l6()` and `input_dgs()`.
 
+- **Semi-codeless GPS code weight for PPP**
+  ([#616](https://github.com/h-shiono/MRTKLIB/issues/616)). New
+  `[kalman_filter.measurement_error] semicodeless_code_factor`
+  (`stats-semicodeless`) multiplies the code standard deviation of the GPS
+  P(Y) codes (`C1P/Y/W`, `C2P/Y/W/D`) in the PPP engine. The default 1.0 keeps
+  the result identical to upstream MADOCALIB (all regression outputs
+  byte-identical on the deterministic OpenBLAS build).
+
+  On the GEONET Fujisawa GPS-only data (Trimble Alloy, L2 tracked as `C2W`,
+  MP2/MP1 = 1.66), equal `C1C`/`C2W` code weights make a wide-lane-only PPP-AR
+  fix move the position by about E +4, N +3, U −5 cm, although the wide-lane
+  integers are correct. With 1.5 the shift is gone (E −0.4, N −0.1,
+  U −0.2 cm), and the 3D P95 after the first 30 epochs is 11.51 cm with the
+  wide-lane-only output and 12.10 cm without it (21.20 / 13.47 cm at 1.0).
+  Raising `code_phase_ratio_L2` has the same effect on GPS but also
+  de-weights Galileo E5a and BeiDou B2a, which share that ratio.
+
+  The ratio is receiver- and site-dependent, so the default stays 1.0. Indicative
+  MP2/MP1 values (one day per station): Septentrio PolaRx5 family 0.6–1.4
+  (16 stations), Leica GR30 / GR50 2.5–3.1 (3). On the 200 station-day GEC
+  archive of #601 (170 of them Septentrio) a factor of 1.5 gives a median 3D
+  RMS after 02:00 of 2.29 cm against 2.32 cm and a fix rate of 99.48 against
+  99.44 %, with the median convergence 6.00 against 5.75 min. Not applied in
+  the iono-free (`dual-freq`) model, and not in RTK, SPP, PPP-RTK or VRS.
+  `prcopt_t` gains `semicodeless_fact` (ABI change). New
+  `utest_t_ppp_varerr` checks which code variances the factor scales.
+
 ### Changed
 
 - **Kalman covariance update in Joseph form**
@@ -248,18 +275,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not removed: `rm -rf build/claslib_l6_null_drop/l6null_*` once (those under
   `build/l6extract_names/` go with the next run).
 
-- **The three GPS-only IGS PPP-AR accuracy tests run with `-AR_NOFIX_WL`**
+- **The three GPS-only IGS PPP-AR accuracy tests set
+  `semicodeless_code_factor = 1.5`**
   ([#613](https://github.com/h-shiono/MRTKLIB/pull/613),
   [#616](https://github.com/h-shiono/MRTKLIB/issues/616)). With the
   per-frequency PCO, `igs_pppar_gps`, `_recvbias` and `_recvbias_unbias`
-  accept wide-lane integers earlier on the sparse Fujisawa geometry, and a
-  wide-lane-only epoch outputs the wide-lane-constrained position under the
-  float label: the 3D P95 rose from 13.50 to 21.19 cm against the 15 cm gate,
-  while narrow-lane fixes went from 0 to 43.6 % of epochs. The three tests now
-  layer `tests/cmake/igs_pppar_no_wl.toml` (P95 13.44 / 13.52 / 13.52 cm). The
-  tolerance is unchanged; `igs_pppar_ge` and the shipped configurations keep
-  the wide-lane-only output, which #616 investigates. New
-  `utest_t_satantpco`.
+  accept wide-lane integers earlier on the sparse Fujisawa geometry, and the
+  wide-lane-only output raised the 3D P95 from 13.50 to 21.19 cm against the
+  15 cm gate, while narrow-lane fixes went from 0 to 43.6 % of epochs. The
+  cause is the equal `C1C`/`C2W` code weight (see Added). The three tests now
+  layer `tests/cmake/igs_pppar_semicodeless.toml` and keep the wide-lane-only
+  output: P95 11.48 / 11.54 / 11.54 cm, from 13.44 / 13.52 / 13.52 cm with
+  `-AR_NOFIX_WL`. The tolerance is unchanged; `igs_pppar_ge` and
+  the shipped configurations keep the default. New `utest_t_satantpco`.
 
 ## [v0.7.18] - 2026-11-20
 
