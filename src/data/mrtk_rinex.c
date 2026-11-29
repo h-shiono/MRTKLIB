@@ -823,7 +823,7 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
     return 0;
 }
 /* decode observation epoch --------------------------------------------------*/
-static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* flag, int* sats) {
+static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* flag, int* sats, int* facility) {
     int i, j, n;
     char satid[8] = "";
 
@@ -864,6 +864,10 @@ static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* fl
 
         *flag = (int)str2num(buff, 31, 1);
 
+        /* CLAS L6 facility id of a VRS observation file written by ssr2obs
+         * (columns 36-37, blank elsewhere), as upstream claslib reads it */
+        *facility = (int)str2num(buff, 35, 2);
+
         if (3 <= *flag && *flag <= 5) {
             return n;
         }
@@ -885,7 +889,7 @@ static uint16_t snr_val(int sat, double snr) {
     return (uint16_t)(snr / SNR_UNIT + 0.5);
 }
 /* decode observation data ---------------------------------------------------*/
-static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* index, obsd_t* obs) {
+static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* index, obsd_t* obs, int facility) {
     sigind_t* ind;
     double val[MAXOBSTYPE] = {0};
     uint8_t lli[MAXOBSTYPE] = {0};
@@ -894,6 +898,7 @@ static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* ind
 
     trace(NULL, 4, "decode_obsdata: ver=%.2f\n", ver / 100.0);
 
+    obs->facility = facility;
     if (ver > 299) { /* ver.3 */
         sprintf(satid, "%.3s", buff);
         obs->sat = (uint8_t)satid2no(satid);
@@ -1223,7 +1228,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
     gtime_t time = {0};
     sigind_t index[NUMSYS] = {{0}};
     char buff[MAXRNXLEN];
-    int i = 0, n = 0, nsat = 0, nsys = NUMSYS, sats[MAXOBS] = {0}, mask;
+    int i = 0, n = 0, nsat = 0, nsys = NUMSYS, sats[MAXOBS] = {0}, mask, facility = 0;
 
     /* set system mask */
     mask = set_sysmask(opt);
@@ -1258,7 +1263,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
     while (fgets(buff, MAXRNXLEN, fp)) {
         /* decode observation epoch */
         if (i == 0) {
-            if ((nsat = decode_obsepoch(fp, buff, ver, &time, flag, sats)) <= 0) {
+            if ((nsat = decode_obsepoch(fp, buff, ver, &time, flag, sats, &facility)) <= 0) {
                 continue;
             }
         } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS) {
@@ -1266,7 +1271,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
             data[n].sat = (uint8_t)sats[i - 1];
 
             /* decode RINEX observation data */
-            if (decode_obsdata(fp, buff, ver, mask, index, data + n)) {
+            if (decode_obsdata(fp, buff, ver, mask, index, data + n, facility)) {
                 n++;
             }
         } else if (*flag == 3 || *flag == 4) { /* new site or header info follows */
