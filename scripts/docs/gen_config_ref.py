@@ -368,6 +368,12 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "stats-eratio2": ("All", "Code/phase measurement error ratio for L2."),
     "stats-eratio3": ("All", "Code/phase measurement error ratio for L5."),
+    "stats-semicodeless": (
+        "PPP",
+        "Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), "
+        "applied on top of the code/phase ratio. 1.0 = off. Receiver- and site-dependent: set it (e.g. 1.5) "
+        "only when C2W is clearly noisier than C1C in the data (#616).",
+    ),
     "stats-errphase": (
         "All",
         "Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + phase_elevation / sin(el).",

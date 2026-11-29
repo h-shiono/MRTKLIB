@@ -23,6 +23,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MA-10P: observations and ephemerides from its RTCM3 port, CLAS from its L6
   port. New `STRFMT_DGS`, `dgs_decode_l6()` and `input_dgs()`.
 
+- **Semi-codeless GPS code weight for PPP**
+  ([#616](https://github.com/h-shiono/MRTKLIB/issues/616)). New
+  `[kalman_filter.measurement_error] semicodeless_code_factor`
+  (`stats-semicodeless`) multiplies the code standard deviation of the GPS
+  P(Y) codes (`C1P/Y/W`, `C2P/Y/W/D`) in the PPP engine. The default 1.0 keeps
+  the result identical to upstream MADOCALIB (all regression outputs
+  byte-identical on the deterministic OpenBLAS build).
+
+  On the GEONET Fujisawa GPS-only data (Trimble Alloy, L2 tracked as `C2W`,
+  MP2/MP1 = 1.66), equal `C1C`/`C2W` code weights make a wide-lane-only PPP-AR
+  fix move the position by about E +4, N +3, U −5 cm, although the wide-lane
+  integers are correct. With 1.5 the shift is gone (E −0.4, N −0.1,
+  U −0.2 cm), and the 3D P95 after the first 30 epochs is 11.51 cm with the
+  wide-lane-only output and 12.10 cm without it (21.20 / 13.47 cm at 1.0).
+  Raising `code_phase_ratio_L2` has the same effect on GPS but also
+  de-weights Galileo E5a and BeiDou B2a, which share that ratio.
+
+  The ratio is receiver- and site-dependent, so the default stays 1.0. Indicative
+  MP2/MP1 values (one day per station): Septentrio PolaRx5 family 0.6–1.4
+  (16 stations), Leica GR30 / GR50 2.5–3.1 (3). On the 200 station-day GEC
+  archive of #601 (170 of them Septentrio) a factor of 1.5 gives a median 3D
+  RMS after 02:00 of 2.29 cm against 2.32 cm and a fix rate of 99.48 against
+  99.44 %, with the median convergence 6.00 against 5.75 min. Not applied in
+  the iono-free (`dual-freq`) model, and not in RTK, SPP, PPP-RTK or VRS.
+  `prcopt_t` gains `semicodeless_fact` (ABI change).
+
 ### Changed
 
 - **Kalman covariance update in Joseph form**

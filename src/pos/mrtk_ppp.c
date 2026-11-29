@@ -470,11 +470,21 @@ static int model_phw(gtime_t time, int sat, const char* type, int opt, const dou
     return 1;
 }
 /* measurement error variance ------------------------------------------------*/
-static double varerr(int sat, int sys, double el, int idx, int type, const prcopt_t* opt) {
+static double varerr(int sat, int sys, double el, int idx, int type, int code, const prcopt_t* opt) {
     double fact = 1.0, sinel = sin(el);
 
     if (type == 1) {
         fact *= opt->eratio[idx == 0 ? 0 : 1];
+
+        /* semi-codeless P(Y) code can be much noisier than C1C, depending on
+         * the receiver (MP2/MP1 ~1.7 GEONET Trimble, ~1 Septentrio). Equal
+         * weights then shift the WL-only PPP-AR position; eratio[1] would
+         * also de-weight GAL E5a / BDS B2a (#616) */
+        if (sys == SYS_GPS && opt->ionoopt != IONOOPT_IFLC &&
+            (code == CODE_L1P || code == CODE_L1Y || code == CODE_L1W || code == CODE_L2P || code == CODE_L2Y ||
+             code == CODE_L2W || code == CODE_L2D)) {
+            fact *= opt->semicodeless_fact;
+        }
     }
     fact *= sys == SYS_GLO
                 ? EFACT_GLO
@@ -1629,8 +1639,8 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* variance */
-            var[nv] = varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, opt) + vart + SQR(C) * vari +
-                      opt->uraratio * var_rs[i];
+            var[nv] = varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, obs[i].code[j / 2], opt) + vart +
+                      SQR(C) * vari + opt->uraratio * var_rs[i];
             if (sys == SYS_GLO && j % 2 == 1) {
                 var[nv] += VAR_GLO_IFB;
             }

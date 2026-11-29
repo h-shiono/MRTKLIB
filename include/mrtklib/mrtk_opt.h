@@ -199,6 +199,8 @@ typedef struct prcopt_t {         /* processing options type */
                                   /* (0:pos in prcopt,  1:average of single pos, */
                                   /*  2:read from file, 3:rinex header, 4:rtcm pos) */
     double eratio[NFREQ];         /* code/phase error ratio */
+    double semicodeless_fact;     /* PPP code sigma factor for GPS semi-codeless P(Y) */
+                                  /* tracking (L1P/Y/W, L2P/Y/W/D) (1.0: off) */
     double err[8];                /* measurement error factor */
                                   /* [0]:reserved */
                                   /* [1-3]:error factor a/b/c of phase (m) */
