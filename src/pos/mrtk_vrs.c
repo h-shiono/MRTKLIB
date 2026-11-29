@@ -1878,6 +1878,9 @@ static void check_vrs_facility(nav_t* nav, const obsd_t* obs, int nu, int* nr, i
     int ch, idx;
 
     for (ch = 0; ch < (l6mrg ? SSR_CH_NUM : 1); ch++) {
+        if (nr[ch] <= 0) {
+            continue; /* no observation of this channel this epoch */
+        }
         idx = (ch == 0) ? nu : nu + nr[0];
         if (savefacility[ch] != obs[idx].facility) {
             if (savefacility[ch] != -1) {
@@ -2151,7 +2154,7 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
     double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
     int i, j, k = 0, f, l, n, ns[SSR_CH_NUM] = {0}, ny, nv = 0, sat[SSR_CH_NUM][MAXSAT], iu[SSR_CH_NUM][MAXSAT],
               ir[SSR_CH_NUM][MAXSAT], sati;
-    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 2];
+    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 3]; /* rover + two VRS bases */
     int stat = rtk->opt.mode <= PMODE_DGPS ? SOLQ_DGPS : SOLQ_FLOAT;
     int nf = opt->ionoopt == IONOOPT_IFLC ? 1 : opt->nf;
     int ch, ofst;

@@ -309,7 +309,7 @@ set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
     t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
-    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_ppp_varerr t_satantpco t_sigcfg_decode t_snrmask t_time t_toml
+    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_sigcfg_decode t_snrmask t_time t_toml
     # t_tle excluded: tle_pos() implementation not yet in library
 )
 foreach(test IN LISTS _UTEST_SOURCES)
@@ -2217,9 +2217,35 @@ add_test(NAME claslib_vrs_rtk_2ch_check
         ${_CLSDATA}/ref_L6_2CH_VRS.nmea
         ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_2ch.nmea
         --tolerance 0.20
-        --skip-fixrate
 )
 set_tests_properties(claslib_vrs_rtk_2ch_check PROPERTIES
+    DEPENDS           claslib_vrs_rtk_2ch
+    FIXTURES_REQUIRED claslib_data
+    LABELS            "regression;claslib;vrs"
+)
+
+# Both VRS channels must reach the engine (#622): the second VRS observation
+# file is receiver 3, which inputobs() dropped, so only the ch1 satellites were
+# used (14.6 vs 15.6 satellites per fixed epoch in the upstream reference).
+add_test(NAME claslib_vrs_rtk_2ch_nsat_check
+    COMMAND ${Python3_EXECUTABLE} -c "
+import statistics, sys
+def mean_nsat(path):
+    ns=[]
+    for line in open(path):
+        if line.startswith(('$GNGGA','$GPGGA')):
+            f=line.split(',')
+            if len(f)>=10 and f[6]=='4':
+                ns.append(int(f[7]))
+    assert len(ns)>=1000, f'{path}: too few fixed epochs ({len(ns)})'
+    return statistics.mean(ns)
+ref=mean_nsat(sys.argv[1]); out=mean_nsat(sys.argv[2])
+print(f'mean satellites per fixed epoch: upstream={ref:.3f} mrtk={out:.3f} delta={out-ref:+.3f}')
+assert out-ref>=-0.3, f'{out-ref:+.3f} satellites vs upstream (expected >= -0.3): second VRS channel unused?'
+print('OK: both VRS channels used')
+" ${_CLSDATA}/ref_L6_2CH_VRS.nmea ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_2ch.nmea
+)
+set_tests_properties(claslib_vrs_rtk_2ch_nsat_check PROPERTIES
     DEPENDS           claslib_vrs_rtk_2ch
     FIXTURES_REQUIRED claslib_data
     LABELS            "regression;claslib;vrs"
