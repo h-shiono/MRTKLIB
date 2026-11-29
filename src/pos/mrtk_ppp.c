@@ -469,8 +469,18 @@ static int model_phw(gtime_t time, int sat, const char* type, int opt, const dou
     *phw = ph + floor(*phw - ph + 0.5); /* in cycle */
     return 1;
 }
-/* measurement error variance ------------------------------------------------*/
-static double varerr(int sat, int sys, double el, int idx, int type, int code, const prcopt_t* opt) {
+/**
+ * @brief PPP measurement error variance.
+ * @param[in] sat   Satellite number (unused).
+ * @param[in] sys   Navigation system (SYS_???).
+ * @param[in] el    Elevation angle (rad).
+ * @param[in] idx   Frequency index (0: L1).
+ * @param[in] type  0: phase, 1: code.
+ * @param[in] code  Observation code (CODE_???) of that frequency.
+ * @param[in] opt   Processing options.
+ * @return Variance (m^2). Not in a public header; exported for utest_t_ppp_varerr.
+ */
+double ppp_varerr(int sat, int sys, double el, int idx, int type, int code, const prcopt_t* opt) {
     double fact = 1.0, sinel = sin(el);
 
     if (type == 1) {
@@ -1639,7 +1649,7 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* variance */
-            var[nv] = varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, obs[i].code[j / 2], opt) + vart +
+            var[nv] = ppp_varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, obs[i].code[j / 2], opt) + vart +
                       SQR(C) * vari + opt->uraratio * var_rs[i];
             if (sys == SYS_GLO && j % 2 == 1) {
                 var[nv] += VAR_GLO_IFB;

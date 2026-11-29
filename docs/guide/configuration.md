@@ -196,8 +196,10 @@ semicodeless_code_factor = 1.5
 
 multiplies the code standard deviation of the GPS P(Y) codes (`C1P/Y/W`,
 `C2P/Y/W/D`) in the PPP engine. Other signals, including Galileo E5a and
-BeiDou B2a, keep `code_phase_ratio_L2`. The default 1.0 is identical to
-upstream MADOCALIB ([#616](https://github.com/h-shiono/MRTKLIB/issues/616)).
+BeiDou B2a, keep `code_phase_ratio_L2`. It applies to the uncombined model
+(`ionosphere = "est-stec"`) only and has no effect with `ionosphere = "dual-freq"`.
+The default 1.0 is identical to upstream MADOCALIB
+([#616](https://github.com/h-shiono/MRTKLIB/issues/616)).
 
 Whether to set it depends on the receiver and the site, so check the data
 first. The multipath ratio MP2/MP1 of `C2W` against `C1C` is a guide. The

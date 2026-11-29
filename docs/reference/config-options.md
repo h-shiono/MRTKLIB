@@ -316,7 +316,7 @@ TOML section: `[kalman_filter.measurement_error]`
 | `code_phase_ratio_L1` | float | All | Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100. |
 | `code_phase_ratio_L2` | float | All | Code/phase measurement error ratio for L2. |
 | `code_phase_ratio_L5` | float | All | Code/phase measurement error ratio for L5. |
-| `semicodeless_code_factor` | float | PPP | Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), applied on top of the code/phase ratio. 1.0 = off. Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than C1C in the data (#616). |
+| `semicodeless_code_factor` | float | PPP | Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with `ionosphere = "dual-freq"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than C1C in the data (#616). |
 | `phase` | float | All | Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + phase_elevation / sin(el). |
 | `phase_elevation` | float | All | Elevation-dependent carrier phase error coefficient (m). |
 | `phase_baseline` | float | RTK | Baseline-length-dependent phase error (m/10km). Proportional to rover–base distance. |

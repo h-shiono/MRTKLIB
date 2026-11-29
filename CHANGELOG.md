@@ -47,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RMS after 02:00 of 2.29 cm against 2.32 cm and a fix rate of 99.48 against
   99.44 %, with the median convergence 6.00 against 5.75 min. Not applied in
   the iono-free (`dual-freq`) model, and not in RTK, SPP, PPP-RTK or VRS.
-  `prcopt_t` gains `semicodeless_fact` (ABI change).
+  `prcopt_t` gains `semicodeless_fact` (ABI change). New
+  `utest_t_ppp_varerr` checks which code variances the factor scales.
 
 ### Changed
 
