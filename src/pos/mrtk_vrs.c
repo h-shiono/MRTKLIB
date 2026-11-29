@@ -2487,6 +2487,12 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         rtk->nfix = 0;
     }
     for (i = 0; i < n; i++) {
+        /* ssat_t keeps the phase history of the rover and one base only; the
+         * second VRS channel (receiver 3, l6mrg) would index past pt[2]/ph[2]
+         * into the SPP TDCP history (#622). Upstream rtkvrs.c has the same loop. */
+        if (obs[i].rcv < 1 || obs[i].rcv > 2) {
+            continue;
+        }
         for (j = 0; j < nf; j++) {
             if (obs[i].L[j] == 0.0) {
                 continue;

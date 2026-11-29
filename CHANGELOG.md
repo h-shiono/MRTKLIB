@@ -103,7 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one internal-LU build, 99.86 % elsewhere). `inputobs()` now passes receiver
   3 forward and backward as upstream claslib does, the reader takes the
   facility id from the RINEX 3 epoch line (columns 36–37, 0 when blank), and
-  the facility check skips a channel without observations.
+  the facility check skips a channel without observations. The phase history
+  that `relposvrs()` stores per satellite keeps the rover and the first base
+  only: receiver 3 would index past `pt[2]` / `ph[2]` into the SPP TDCP
+  history (the same loop is in upstream `rtkvrs.c`).
   `claslib_vrs_rtk_2ch`: satellites per fixed epoch 14.62 → 15.57 (upstream
   15.58), fix 99.86 % (= upstream), 3D RMS against the upstream output
   2.33 → 2.31 cm. New `claslib_vrs_rtk_2ch_nsat_check` and
