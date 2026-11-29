@@ -274,18 +274,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not removed: `rm -rf build/claslib_l6_null_drop/l6null_*` once (those under
   `build/l6extract_names/` go with the next run).
 
-- **The three GPS-only IGS PPP-AR accuracy tests run with `-AR_NOFIX_WL`**
+- **The three GPS-only IGS PPP-AR accuracy tests set
+  `semicodeless_code_factor = 1.5`**
   ([#613](https://github.com/h-shiono/MRTKLIB/pull/613),
   [#616](https://github.com/h-shiono/MRTKLIB/issues/616)). With the
   per-frequency PCO, `igs_pppar_gps`, `_recvbias` and `_recvbias_unbias`
-  accept wide-lane integers earlier on the sparse Fujisawa geometry, and a
-  wide-lane-only epoch outputs the wide-lane-constrained position under the
-  float label: the 3D P95 rose from 13.50 to 21.19 cm against the 15 cm gate,
-  while narrow-lane fixes went from 0 to 43.6 % of epochs. The three tests now
-  layer `tests/cmake/igs_pppar_no_wl.toml` (P95 13.44 / 13.52 / 13.52 cm). The
-  tolerance is unchanged; `igs_pppar_ge` and the shipped configurations keep
-  the wide-lane-only output, which #616 investigates. New
-  `utest_t_satantpco`.
+  accept wide-lane integers earlier on the sparse Fujisawa geometry, and the
+  wide-lane-only output raised the 3D P95 from 13.50 to 21.19 cm against the
+  15 cm gate, while narrow-lane fixes went from 0 to 43.6 % of epochs. The
+  cause is the equal `C1C`/`C2W` code weight (see Added). The three tests now
+  layer `tests/cmake/igs_pppar_semicodeless.toml` and keep the wide-lane-only
+  output: P95 11.48 / 11.54 / 11.54 cm, from 13.44 / 13.52 / 13.52 cm with
+  `-AR_NOFIX_WL`. The tolerance is unchanged; `igs_pppar_ge` and
+  the shipped configurations keep the default. New `utest_t_satantpco`.
 
 ## [v0.7.18] - 2026-11-20
 
