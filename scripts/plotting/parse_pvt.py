@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""parse_pvt.py — Extract time-series position data from NMEA and SBF files.
+"""parse_pvt.py — Extract time-series position data from NMEA, RTKLIB .pos and SBF files.
 
 Returns lists of dicts with keys: time_gpst, lat, lon, hgt, mode, ns.
 Coordinates are in degrees (lat/lon) and meters (hgt).
@@ -120,6 +120,77 @@ def parse_nmea(path):
                     )
                 except (ValueError, IndexError):
                     continue
+    return results
+
+
+# ---------------------------------------------------------------------------
+# RTKLIB .pos parser
+# ---------------------------------------------------------------------------
+# .pos solution status Q → GGA-style mode used by parse_nmea / parse_sbf
+_POS_MODE = {1: 4, 2: 5, 3: 2, 4: 2, 5: 1, 6: 6}
+
+
+def parse_pos(path):
+    """Parse an RTKLIB/MRTKLIB .pos solution file (lat/lon/height in degrees).
+
+    Accepts both time formats ("YYYY/MM/DD HH:MM:SS.sss" and "WEEK TOW") with
+    or without a header.  Times are returned in GPST; a header declaring UTC
+    or JST is shifted by the same fixed 18 s leap offset parse_nmea uses.
+
+    Returns list of dicts: time_gpst (datetime), lat, lon, hgt (deg/m,
+    ellipsoidal), mode (GGA-style: 1=SPP,2=DGPS,4=Fix,5=Float,6=PPP), ns.
+    """
+    results = []
+    shift = timedelta(0)
+    with open(path, "r", errors="replace") as f:
+        for line in f:
+            if line.startswith("%"):
+                if "latitude(d'" in line or "x-ecef" in line or "e-baseline" in line:
+                    raise ValueError(
+                        f"{path}: .pos must be in lat/lon degrees (DMS/ECEF/ENU output is not supported)"
+                    )
+                # outsol() subtracts the geoid height for "geodetic" and
+                # writes Tokyo-datum coordinates for "Tokyo"; neither can be
+                # compared with WGS84 ellipsoidal NMEA / SBF positions here.
+                if "lat/lon/height=" in line and "WGS84/ellipsoidal" not in line:
+                    raise ValueError(
+                        f"{path}: .pos must be WGS84 with ellipsoidal height"
+                        " (out-height = ellipsoidal, out-datum = wgs84)"
+                    )
+                if "UTC" in line:
+                    shift = timedelta(seconds=18)
+                elif "JST" in line:
+                    shift = timedelta(hours=-9, seconds=18)
+                continue
+            parts = line.split()
+            if len(parts) < 7:
+                continue
+            try:
+                if "/" in parts[0]:
+                    hms = parts[1] if "." in parts[1] else parts[1] + ".0"
+                    t = datetime.strptime(f"{parts[0]} {hms}", "%Y/%m/%d %H:%M:%S.%f")
+                    t = t.replace(tzinfo=timezone.utc) + shift
+                else:
+                    # outsol() converts the time to UTC / JST in both formats
+                    t = _GPS_EPOCH + timedelta(weeks=int(parts[0]), seconds=float(parts[1])) + shift
+                lat, lon, hgt = float(parts[2]), float(parts[3]), float(parts[4])
+                q, ns = int(parts[5]), int(parts[6])
+            except ValueError:
+                continue
+            if abs(lat) > 90.0:
+                raise ValueError(
+                    f"{path}: .pos must be in lat/lon degrees (DMS/ECEF/ENU output is not supported)"
+                )
+            results.append(
+                {
+                    "time_gpst": t,
+                    "lat": lat,
+                    "lon": lon,
+                    "hgt": hgt,
+                    "mode": _POS_MODE.get(q, 0),
+                    "ns": ns,
+                }
+            )
     return results
 
 
@@ -310,19 +381,35 @@ def enu2xyz(posenu_rover: npt.NDArray, posxyz_base: npt.NDArray) -> npt.NDArray:
 # CLI
 # ---------------------------------------------------------------------------
 def _detect_format(path):
-    """Detect file format from extension or content."""
-    p = Path(path)
-    ext = p.suffix.lower()
-    if ext in (".nmea", ".pos"):
-        return "nmea"
-    if ext == ".sbf":
+    """Detect file format ("sbf", "nmea" or "pos").
+
+    A .sbf extension or an SBF sync in the first 4 KiB means SBF. Otherwise the
+    first text line decides, since receiver logs are routinely saved as .nmea
+    while holding .pos records.
+    """
+    if Path(path).suffix.lower() == ".sbf":
         return "sbf"
-    # Peek at content
     with open(path, "rb") as f:
-        head = f.read(4)
-    if head[:2] == SBF_SYNC:
+        head = f.read(4096)
+    # A raw SBF log may start inside a block (parse_sbf resynchronizes), so
+    # look for a sync anywhere; NMEA sentences never start with "$@".
+    if SBF_SYNC in head:
         return "sbf"
+    for raw in head.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(b"$"):
+            return "nmea"
+        if line.startswith(b"%") or line[:1].isdigit():
+            return "pos"
     return "nmea"
+
+
+def parse_solution(path):
+    """Parse an NMEA, RTKLIB .pos or SBF file, detecting the format from content."""
+    fmt = _detect_format(path)
+    return {"sbf": parse_sbf, "nmea": parse_nmea, "pos": parse_pos}[fmt](path)
 
 
 def main():
@@ -333,10 +420,7 @@ def main():
 
     for path in sys.argv[1:]:
         fmt = _detect_format(path)
-        if fmt == "sbf":
-            pts = parse_sbf(path)
-        else:
-            pts = parse_nmea(path)
+        pts = parse_solution(path)
 
         print("=== %s (%s) ===" % (path, fmt))
         print("  Points: %d" % len(pts))

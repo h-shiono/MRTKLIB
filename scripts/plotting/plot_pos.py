@@ -6,19 +6,36 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.gridspec import GridSpec
-from parse_pvt import blh2xyz, parse_nmea, parse_sbf, xyz2enu
+from parse_pvt import _detect_format, blh2xyz, parse_solution, xyz2enu
 
-QUALITY_NUM = [1, 4, 5]
-QUALITY_LABEL = ["Single", "Fix", "Float"]
-COLORS_REF = ["r", "green", "orange"]
-COLORS_TRG = ["#ff6347", "#90ee90", "#f0e68c"]
+# GGA-style modes of parse_pvt (.pos Q is mapped onto them): 2 = DGPS / SBAS, 6 = PPP
+QUALITY_NUM = [1, 2, 4, 5, 6]
+QUALITY_LABEL = ["Single", "DGPS", "Fix", "Float", "PPP"]
+COLORS_REF = ["r", "blue", "green", "orange", "purple"]
+COLORS_TRG = ["#ff6347", "#87cefa", "#90ee90", "#f0e68c", "#dda0dd"]
 
 
 class Plotter:
-    def __init__(self, reffile: Path, trgfile: Path = None, trglabel: str = "Target"):
+    def __init__(
+        self,
+        reffile: Path,
+        trgfile: Path = None,
+        trglabel: str = "Target",
+        xyz_origin: np.ndarray = None,
+    ):
+        """Set up the plotter.
+
+        Args:
+            reffile (Path): Reference solution file (NMEA, RTKLIB .pos or SBF).
+            trgfile (Path): Optional target solution file (NMEA, RTKLIB .pos or SBF).
+            trglabel (str): Legend label for the target data.
+            xyz_origin (np.ndarray): ENU origin as ECEF (m). None uses the
+                median position of the reference file.
+        """
         self.reffile = reffile
         self.trgfile = trgfile
         self.trglabel = trglabel
+        self.xyz_origin = xyz_origin
 
     def plot(self, savefig: bool = False, savesbf_csv: bool = False) -> None:
         """Plot position data from reference and target files.
@@ -28,25 +45,30 @@ class Plotter:
             savesbf_csv (bool): Whether to save the SBF CSV data.
         """
         # Read reference data
-        ext_ref = self.reffile.suffix.lower()
-        reader = parse_sbf if ext_ref == ".sbf" else parse_nmea
-        df_ref = pd.DataFrame(reader(self.reffile))
+        df_ref = pd.DataFrame(parse_solution(self.reffile))
+        if df_ref.empty:
+            raise SystemExit(
+                f"{self.reffile}: no position records (expected NMEA GGA, RTKLIB .pos or SBF)"
+            )
 
         # Save SBF CSV data if requested
-        if savesbf_csv and ext_ref == ".sbf":
+        if savesbf_csv and _detect_format(self.reffile) == "sbf":
             csv_filename = self.reffile.with_suffix(".csv")
             df_ref.to_csv(csv_filename, index=False)
             print(f"SBF data saved to {csv_filename}")
 
-        # Compute median position as ground truth reference
-        llh_ref = df_ref[["lat", "lon", "hgt"]].median().values
-        xyz_ref = blh2xyz(
-            [
-                np.radians(llh_ref[0]),
-                np.radians(llh_ref[1]),
-                llh_ref[2],
-            ]
-        )
+        if self.xyz_origin is not None:
+            xyz_ref = self.xyz_origin
+        else:
+            # Compute median position as ground truth reference
+            llh_ref = df_ref[["lat", "lon", "hgt"]].median().values
+            xyz_ref = blh2xyz(
+                [
+                    np.radians(llh_ref[0]),
+                    np.radians(llh_ref[1]),
+                    llh_ref[2],
+                ]
+            )
 
         enu_ref = np.array(
             [
@@ -69,9 +91,11 @@ class Plotter:
 
         # Read target data if provided
         if self.trgfile is not None:
-            ext_trg = self.trgfile.suffix.lower()
-            reader = parse_sbf if ext_trg == ".sbf" else parse_nmea
-            df_trg = pd.DataFrame(reader(self.trgfile))
+            df_trg = pd.DataFrame(parse_solution(self.trgfile))
+            if df_trg.empty:
+                raise SystemExit(
+                    f"{self.trgfile}: no position records (expected NMEA GGA, RTKLIB .pos or SBF)"
+                )
 
             enu_trg = np.array(
                 [
@@ -191,15 +215,15 @@ class Plotter:
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="Plot position data from NMEA or SBF files.")
+    parser = ArgumentParser(description="Plot position data from NMEA, RTKLIB .pos or SBF files.")
     parser.add_argument(
         "reffile",
-        help="Reference file (NMEA or SBF) for plotting",
+        help="Reference file (NMEA, RTKLIB .pos or SBF) for plotting",
         type=Path,
     )
     parser.add_argument(
         "--trgfile",
-        help="Target file (NMEA or SBF) for plotting",
+        help="Target file (NMEA, RTKLIB .pos or SBF) for plotting",
         type=Path,
         default=None,
     )
@@ -219,7 +243,38 @@ if __name__ == "__main__":
         help="Save the SBF CSV data",
         action="store_true",
     )
+    origin = parser.add_mutually_exclusive_group()
+    origin.add_argument(
+        "--llh",
+        help="ENU origin as lat,lon,h (deg, deg, ellipsoidal m); default: reference-file median",
+        metavar="LAT,LON,H",
+        type=str,
+        default=None,
+    )
+    origin.add_argument(
+        "--xyz",
+        help="ENU origin as ECEF X,Y,Z (m); default: reference-file median. "
+        "Write --xyz=-3959400.6,... when X is negative (Python < 3.14 argparse)",
+        metavar="X,Y,Z",
+        type=str,
+        default=None,
+    )
     args = parser.parse_args()
 
-    plotter = Plotter(args.reffile, args.trgfile, args.trglabel)
+    xyz_origin = None
+    for opt, value in (("--llh", args.llh), ("--xyz", args.xyz)):
+        if value is None:
+            continue
+        try:
+            vals = [float(v) for v in value.split(",")]
+        except ValueError:
+            vals = []
+        if len(vals) != 3:
+            parser.error(f"{opt} expects three comma-separated numbers, got '{value}'")
+        if opt == "--llh":
+            xyz_origin = blh2xyz([np.radians(vals[0]), np.radians(vals[1]), vals[2]])
+        else:
+            xyz_origin = np.array(vals)
+
+    plotter = Plotter(args.reffile, args.trgfile, args.trglabel, xyz_origin)
     plotter.plot(args.savefig, args.savesbf_csv)
