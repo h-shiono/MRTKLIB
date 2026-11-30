@@ -1259,3 +1259,68 @@ extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg,
     }
     return -1; /* band not configured for this (configured) system */
 }
+
+/* signal plan system index: 0-6 as sys2sigcfg_idx(), BDS-2 last --------------*/
+static int sigplan_sys_idx(int sys) {
+    switch (sys) {
+        case SYS_GPS:
+            return 0;
+        case SYS_GLO:
+            return 1;
+        case SYS_GAL:
+            return 2;
+        case SYS_QZS:
+            return 3;
+        case SYS_SBS:
+            return 4;
+        case SYS_CMP:
+            return 5;
+        case SYS_IRN:
+            return 6;
+        case SYS_BD2:
+            return 7;
+        default:
+            return -1;
+    }
+}
+/* mrtk_sigplan_from_obsdef: signal plan from the obsdef tables in force ------*/
+extern void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan) {
+    static const int sys_list[MRTK_SIGPLAN_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS,
+                                                    SYS_SBS, SYS_CMP, SYS_IRN, SYS_BD2};
+    int i, f;
+
+    for (i = 0; i < MRTK_SIGPLAN_NSYS; i++) {
+        for (f = 0; f < NFREQ; f++) {
+            plan->freq_num[i][f] = (uint8_t)freq_idx2freq_num(sys_list[i], f);
+        }
+    }
+}
+/* mrtk_sigplan_freq_num: frequency number of an engine slot ------------------*/
+extern int mrtk_sigplan_freq_num(const mrtk_sigplan_t* plan, int sat, int f) {
+    int i = sigplan_sys_idx(satsys_bd2(sat, NULL));
+
+    if (i < 0 || f < 0 || f >= NFREQ) {
+        return 0;
+    }
+    return plan->freq_num[i][f];
+}
+/* mrtk_sigplan_resolve: observation entry of an engine slot ------------------
+ * obsd_t still stores slot f at index f: the decoders place each code at its
+ * obsdef slot, and the plan is that same layout. The plan is not consulted
+ * yet. Testing its band here would not be a no-op for the satellites in
+ * bds2_sats: the plan (like sat2freq()) uses the BDS-2 table for them, as the
+ * RINEX reader does, but the RTCM3 MSM and receiver decoders place them by the
+ * SYS_CMP table. #608 replaces this with a lookup by signal identity.
+ *----------------------------------------------------------------------------*/
+extern int mrtk_sigplan_resolve(const mrtk_sigplan_t* plan, const obsd_t* obs, int f) {
+    (void)plan;
+    (void)obs;
+    return (f >= 0 && f < NFREQ) ? f : -1;
+}
+/* mrtk_obs_entry_freq_num: frequency number of an entry from its code --------*/
+extern int mrtk_obs_entry_freq_num(const obsd_t* obs, int e) {
+    if (e < 0 || e >= NFREQ + NEXOBS) {
+        return 0;
+    }
+    return code2freq_num(obs->code[e]);
+}

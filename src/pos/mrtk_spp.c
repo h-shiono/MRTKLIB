@@ -122,6 +122,33 @@ static double gettgd(int sat, const nav_t* nav, int type) {
         return (i >= nav->n) ? 0.0 : nav->eph[i].tgd[type] * CLIGHT;
     }
 }
+/* observation of engine slot f, read through the signal plan (#604) ---------
+ * The plan maps slot f to the entry of obsd_t that holds it; an unresolved
+ * slot reads as empty. */
+static double obsP(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? 0.0 : obs->P[e];
+}
+static double obsL(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? 0.0 : obs->L[e];
+}
+static float obsD(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? 0.0f : obs->D[e];
+}
+static uint16_t obsSNR(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? 0 : obs->SNR[e];
+}
+static uint8_t obsLLI(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? 0 : obs->LLI[e];
+}
+static uint8_t obscode(const obsd_t* obs, const mrtk_sigplan_t* plan, int f) {
+    int e = mrtk_sigplan_resolve(plan, obs, f);
+    return e < 0 ? CODE_NONE : obs->code[e];
+}
 /* index of the 2nd frequency for the iono-free combination -------------------
  * Upstream claslib SPP uses L1-L5 for GAL/SBS and L1-L2 otherwise; apply that
  * choice only while CLAS processing is active (the upstream profiles disagree
@@ -130,15 +157,15 @@ static double gettgd(int sat, const nav_t* nav, int type) {
  * whose conventional slot 1 is absent.
  * nav may be NULL to skip the carrier-frequency validity check (e.g. for SNR
  * masking, which only needs the observation slot). */
-static int iflc_freq2_idx(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt) {
+static int iflc_freq2_idx(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, const mrtk_sigplan_t* plan) {
     int sys = satsys(obs->sat, NULL);
     int j;
     if (opt->ionoopt == IONOOPT_IFLC && opt->correction == CORR_QZS_CLAS && NFREQ >= 3 && (sys & (SYS_GAL | SYS_SBS))) {
         return 2;
     }
-    if (opt->ionoopt == IONOOPT_IFLC && opt->correction == CORR_IGS && obs->P[1] == 0.0) {
+    if (opt->ionoopt == IONOOPT_IFLC && opt->correction == CORR_IGS && obsP(obs, plan, 1) == 0.0) {
         for (j = 2; j < NFREQ; j++) {
-            if (obs->P[j] != 0.0 && (!nav || sat2freq(obs->sat, obs->code[j], nav) != 0.0)) {
+            if (obsP(obs, plan, j) != 0.0 && (!nav || sat2freq(obs->sat, obscode(obs, plan, j), nav) != 0.0)) {
                 return j;
             }
         }
@@ -146,39 +173,43 @@ static int iflc_freq2_idx(const obsd_t* obs, const nav_t* nav, const prcopt_t* o
     return 1;
 }
 /* test SNR mask -------------------------------------------------------------*/
-static int snrmask(const obsd_t* obs, const double* azel, const prcopt_t* opt) {
-    if (testsnr(0, 0, azel[1], obs->SNR[0] * SNR_UNIT, &opt->snrmask)) {
+static int snrmask(const obsd_t* obs, const double* azel, const prcopt_t* opt, const mrtk_sigplan_t* plan) {
+    if (testsnr(0, 0, azel[1], obsSNR(obs, plan, 0) * SNR_UNIT, &opt->snrmask)) {
         return 0;
     }
     if (opt->ionoopt == IONOOPT_IFLC) {
-        int i2 = iflc_freq2_idx(obs, NULL, opt); /* #135: mask the actually-used 2nd freq */
-        if (testsnr(0, i2, azel[1], obs->SNR[i2] * SNR_UNIT, &opt->snrmask)) {
+        int i2 = iflc_freq2_idx(obs, NULL, opt, plan); /* #135: mask the actually-used 2nd freq */
+        if (testsnr(0, i2, azel[1], obsSNR(obs, plan, i2) * SNR_UNIT, &opt->snrmask)) {
             return 0;
         }
     }
     return 1;
 }
 /* psendorange with code bias correction -------------------------------------*/
-static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, double* var) {
+static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, const mrtk_sigplan_t* plan,
+                     double* var) {
     double P1, P2, gamma, b1, b2, freq1, freq2;
     int sat, sys, i2 = 1;
+    uint8_t code1, code2;
 
     sat = obs->sat;
     sys = satsys(sat, NULL);
-    P1 = obs->P[0];
+    P1 = obsP(obs, plan, 0);
     *var = 0.0;
 
     /* #135: data-driven 2nd-frequency selection for IGS-product PPP. No-op when
      * slot 1 is present, so all existing dual-frequency data is bit-identical. */
-    i2 = iflc_freq2_idx(obs, nav, opt);
-    P2 = obs->P[i2];
+    i2 = iflc_freq2_idx(obs, nav, opt, plan);
+    P2 = obsP(obs, plan, i2);
 
     if (P1 == 0.0 || (opt->ionoopt == IONOOPT_IFLC && P2 == 0.0)) {
         return 0.0;
     }
 
-    freq1 = sat2freq(sat, obs->code[0], nav);
-    freq2 = sat2freq(sat, obs->code[i2], nav);
+    code1 = obscode(obs, plan, 0);
+    code2 = obscode(obs, plan, i2);
+    freq1 = sat2freq(sat, code1, nav);
+    freq2 = sat2freq(sat, code2, nav);
     /* NavIC L5 SPS TGD is referenced to the nominal S/L5 frequency ratio,
      * including when no S-band observation is available (ISRO SPS ICD 1.1,
      * section 6.2.1.5). Do not divide by the absent second observation code. */
@@ -186,10 +217,10 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, d
 
     /* P1-C1,P2-C2 DCB correction */
     if (sys == SYS_GPS || sys == SYS_GLO) {
-        if (obs->code[0] == CODE_L1C) {
+        if (code1 == CODE_L1C) {
             P1 += nav->cbias[sat - 1][1]; /* C1->P1 */
         }
-        if (obs->code[i2] == CODE_L2C) {
+        if (code2 == CODE_L2C) {
             P2 += nav->cbias[sat - 1][2]; /* C2->P2 */
         }
     }
@@ -209,9 +240,9 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, d
             }
             return (P2 - gamma * P1) / (1.0 - gamma);
         } else if (sys == SYS_CMP) {
-            if (obs->code[0] == CODE_L2I) {
+            if (code1 == CODE_L2I) {
                 b1 = gettgd(sat, nav, 0); /* TGD_B1I */
-            } else if (obs->code[0] == CODE_L1P) {
+            } else if (code1 == CODE_L1P) {
                 b1 = gettgd(sat, nav, 2); /* TGD_B1Cp */
             } else {
                 b1 = gettgd(sat, nav, 2) + gettgd(sat, nav, 4); /* TGD_B1Cp+ISC_B1Cd */
@@ -240,9 +271,9 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, d
             }
             return P1 - b1;
         } else if (sys == SYS_CMP) { /* B1I/B1Cp/B1Cd */
-            if (obs->code[0] == CODE_L2I) {
+            if (code1 == CODE_L2I) {
                 b1 = gettgd(sat, nav, 0); /* TGD_B1I */
-            } else if (obs->code[0] == CODE_L1P) {
+            } else if (code1 == CODE_L1P) {
                 b1 = gettgd(sat, nav, 2); /* TGD_B1Cp */
             } else {
                 b1 = gettgd(sat, nav, 2) + gettgd(sat, nav, 4); /* TGD_B1Cp+ISC_B1Cd */
@@ -259,8 +290,8 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, d
 
 /* pseudorange residuals -----------------------------------------------------*/
 static int rescode(int iter, const obsd_t* obs, int n, const double* rs, const double* dts, const double* vare,
-                   const int* svh, const nav_t* nav, const double* x, const prcopt_t* opt, double* v, double* H,
-                   double* var, double* azel, int* vsat, double* resp, int* ns, const int* outp) {
+                   const int* svh, const nav_t* nav, const double* x, const prcopt_t* opt, const mrtk_sigplan_t* plan,
+                   double* v, double* H, double* var, double* azel, int* vsat, double* resp, int* ns, const int* outp) {
     gtime_t time;
     double r, freq, dion = 0.0, dtrp = 0.0, vmeas, vion = 0.0, vtrp = 0.0, rr[3], pos[3], dtr;
     double e[3], P, fact_ion;
@@ -310,7 +341,7 @@ static int rescode(int iter, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* test SNR mask */
-            if (!snrmask(obs + i, azel + i * 2, opt)) {
+            if (!snrmask(obs + i, azel + i * 2, opt, plan)) {
                 continue;
             }
 
@@ -318,7 +349,7 @@ static int rescode(int iter, const obsd_t* obs, int n, const double* rs, const d
             if (!ionocorr(time, nav, sat, pos, azel + i * 2, opt->ionoopt, &dion, &vion)) {
                 continue;
             }
-            if ((freq = sat2freq(sat, obs[i].code[0], nav)) == 0.0) {
+            if ((freq = sat2freq(sat, obscode(obs + i, plan, 0), nav)) == 0.0) {
                 continue;
             }
             fact_ion = SQR(FREQ1 / freq);
@@ -331,7 +362,7 @@ static int rescode(int iter, const obsd_t* obs, int n, const double* rs, const d
             }
         }
         /* psendorange with code bias correction */
-        if ((P = prange(obs + i, nav, opt, &vmeas)) == 0.0) {
+        if ((P = prange(obs + i, nav, opt, plan, &vmeas)) == 0.0) {
             continue;
         }
 
@@ -378,7 +409,8 @@ static int rescode(int iter, const obsd_t* obs, int n, const double* rs, const d
         (*ns)++;
 
         /* variance of pseudorange error */
-        var[nv++] = varerr(opt, azel[1 + i * 2], obs[i].SNR[0] * SNR_UNIT, sys) + vare[i] + vmeas + vion + vtrp;
+        var[nv++] =
+            varerr(opt, azel[1 + i * 2], obsSNR(obs + i, plan, 0) * SNR_UNIT, sys) + vare[i] + vmeas + vion + vtrp;
 
         trace(NULL, 4, "sat=%2d azel=%5.1f %4.1f res=%7.3f sig=%5.3f\n", obs[i].sat, azel[i * 2] * R2D,
               azel[1 + i * 2] * R2D, resp[i], sqrt(var[nv - 1]));
@@ -489,7 +521,8 @@ static double median_abs(const double* x, int n, double* work) {
 }
 /* estimate receiver position ------------------------------------------------*/
 static int estpos(const obsd_t* obs, int n, const double* rs, const double* dts, const double* vare, const int* svh,
-                  const nav_t* nav, const prcopt_t* opt, sol_t* sol, double* azel, int* vsat, double* resp, char* msg) {
+                  const nav_t* nav, const prcopt_t* opt, const mrtk_sigplan_t* plan, sol_t* sol, double* azel,
+                  int* vsat, double* resp, char* msg) {
     double x[NX] = {0}, dx[NX], Q[NX * NX], *v, *H, *var, *vpre, sig;
     int i, j, k, info, stat = 1, nv = 0, ns;
     int outp[MAXSAT] = {0};
@@ -510,7 +543,7 @@ static int estpos(const obsd_t* obs, int n, const double* rs, const double* dts,
             exclsat(obs, resp, opt, n, vsat, outp);
         }
         /* pseudorange residuals (m) */
-        nv = rescode(i, obs, n, rs, dts, vare, svh, nav, x, opt, v, H, var, azel, vsat, resp, &ns, outp);
+        nv = rescode(i, obs, n, rs, dts, vare, svh, nav, x, opt, plan, v, H, var, azel, vsat, resp, &ns, outp);
 
         if (nv < NX) {
             sprintf(msg, "lack of valid sats ns=%d", nv);
@@ -611,8 +644,8 @@ static int estpos(const obsd_t* obs, int n, const double* rs, const double* dts,
 }
 /* RAIM FDE (failure detection and exclution) -------------------------------*/
 static int raim_fde(const obsd_t* obs, int n, const double* rs, const double* dts, const double* vare, const int* svh,
-                    const nav_t* nav, const prcopt_t* opt, sol_t* sol, double* azel, int* vsat, double* resp,
-                    char* msg) {
+                    const nav_t* nav, const prcopt_t* opt, const mrtk_sigplan_t* plan, sol_t* sol, double* azel,
+                    int* vsat, double* resp, char* msg) {
     obsd_t* obs_e;
     sol_t sol_e = {{0}};
     char tstr[32], name[16], msg_e[128];
@@ -645,7 +678,7 @@ static int raim_fde(const obsd_t* obs, int n, const double* rs, const double* dt
             svh_e[k++] = svh[j];
         }
         /* estimate receiver position without a satellite */
-        if (!estpos(obs_e, n - 1, rs_e, dts_e, vare_e, svh_e, nav, opt, &sol_e, azel_e, vsat_e, resp_e, msg_e)) {
+        if (!estpos(obs_e, n - 1, rs_e, dts_e, vare_e, svh_e, nav, opt, plan, &sol_e, azel_e, vsat_e, resp_e, msg_e)) {
             trace(NULL, 3, "raim_fde: exsat=%2d (%s)\n", obs[i].sat, msg);
             continue;
         }
@@ -708,22 +741,24 @@ static int raim_fde(const obsd_t* obs, int n, const double* rs, const double* dt
  * pntpos call. pt[0]/ph[0] must NOT be used here: they belong to the engines'
  * own slip detectors (detslp_ll/detslp_dop), and overwriting them from pntpos
  * silently disabled rover slip detection in relative RTK (issue #318). */
-static void spp_detslp(const obsd_t* obs, int n, const ssat_t* ssat, double thresdop, int* slip) {
+static void spp_detslp(const obsd_t* obs, int n, const ssat_t* ssat, double thresdop, const mrtk_sigplan_t* plan,
+                       int* slip) {
     double dph, dpt, tt, mean = 0.0, dif[MAXOBS] = {0};
     int i, sat, ndop = 0, valid[MAXOBS] = {0};
 
     for (i = 0; i < n && i < MAXOBS; i++) {
-        slip[i] = (obs[i].LLI[0] & 1) ? 1 : 0; /* loss-of-lock indicator */
+        slip[i] = (obsLLI(obs + i, plan, 0) & 1) ? 1 : 0; /* loss-of-lock indicator */
         sat = obs[i].sat;
-        if (thresdop <= 0.0 || obs[i].L[0] == 0.0 || obs[i].D[0] == 0.0 || ssat[sat - 1].sph[0] == 0.0) {
+        if (thresdop <= 0.0 || obsL(obs + i, plan, 0) == 0.0 || obsD(obs + i, plan, 0) == 0.0 ||
+            ssat[sat - 1].sph[0] == 0.0) {
             continue;
         }
         tt = timediff(obs[i].time, ssat[sat - 1].spt[0]);
         if (fabs(tt) < DTTOL || fabs(tt) > 3.0) {
             continue;
         }
-        dph = (obs[i].L[0] - ssat[sat - 1].sph[0]) / tt; /* phase rate (cyc/s) */
-        dpt = -obs[i].D[0];                              /* Doppler-predicted rate */
+        dph = (obsL(obs + i, plan, 0) - ssat[sat - 1].sph[0]) / tt; /* phase rate (cyc/s) */
+        dpt = -obsD(obs + i, plan, 0);                              /* Doppler-predicted rate */
         dif[i] = dph - dpt;
         valid[i] = 1; /* explicit validity — dif can legitimately be 0.0 */
         if (fabs(dif[i]) < 3.0 * thresdop) {
@@ -747,7 +782,7 @@ static void spp_detslp(const obsd_t* obs, int n, const ssat_t* ssat, double thre
  * Doppler-absence invariant). ssat/slip may be NULL/absent → pure Doppler. */
 static int resdop(const obsd_t* obs, int n, const double* rs, const double* dts, const nav_t* nav, const double* rr,
                   const double* x, const double* azel, const int* vsat, double err, const ssat_t* ssat, const int* slip,
-                  int tdcp, double* v, double* H) {
+                  int tdcp, const mrtk_sigplan_t* plan, double* v, double* H) {
     double freq, rate, pos[3], E[9], a[3], e[3], vs[3], cosel, sig, lam, meas, tt;
     int i, j, nv = 0, sat, use;
 
@@ -757,7 +792,7 @@ static int resdop(const obsd_t* obs, int n, const double* rs, const double* dts,
     xyz2enu(pos, E);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
-        freq = sat2freq(obs[i].sat, obs[i].code[0], nav);
+        freq = sat2freq(obs[i].sat, obscode(obs + i, plan, 0), nav);
         if (freq == 0.0 || !vsat[i] || norm(rs + 3 + i * 6, 3) <= 0.0) {
             continue;
         }
@@ -767,16 +802,16 @@ static int resdop(const obsd_t* obs, int n, const double* rs, const double* dts,
         /* measured range rate (cyc/s) and its Std (m/s): TDCP primary, Doppler fallback */
         use = 0;
         meas = sig = 0.0;
-        if (tdcp && ssat && slip && !slip[i] && obs[i].L[0] != 0.0 && ssat[sat - 1].sph[0] != 0.0) {
+        if (tdcp && ssat && slip && !slip[i] && obsL(obs + i, plan, 0) != 0.0 && ssat[sat - 1].sph[0] != 0.0) {
             tt = timediff(obs[i].time, ssat[sat - 1].spt[0]);
             if (fabs(tt) >= DTTOL && fabs(tt) <= 3.0) {
-                meas = (obs[i].L[0] - ssat[sat - 1].sph[0]) / tt; /* == dph (cyc/s) */
-                sig = ERR_TDCP;                                   /* phase-rate Std (m/s) */
+                meas = (obsL(obs + i, plan, 0) - ssat[sat - 1].sph[0]) / tt; /* == dph (cyc/s) */
+                sig = ERR_TDCP;                                              /* phase-rate Std (m/s) */
                 use = 1;
             }
         }
-        if (!use && obs[i].D[0] != 0.0) {
-            meas = -obs[i].D[0];                  /* Doppler-predicted rate (cyc/s) */
+        if (!use && obsD(obs + i, plan, 0) != 0.0) {
+            meas = -obsD(obs + i, plan, 0);       /* Doppler-predicted rate (cyc/s) */
             sig = (err <= 0.0) ? 1.0 : err * lam; /* m/s */
             use = 1;
         }
@@ -813,7 +848,8 @@ static int resdop(const obsd_t* obs, int n, const double* rs, const double* dts,
 /* estimate receiver velocity ------------------------------------------------*/
 /* returns 1 if the velocity converged (sol->rr[3..5] written), 0 otherwise */
 static int estvel(const obsd_t* obs, int n, const double* rs, const double* dts, const nav_t* nav, const prcopt_t* opt,
-                  sol_t* sol, const double* azel, const int* vsat, const ssat_t* ssat, const int* slip) {
+                  const mrtk_sigplan_t* plan, sol_t* sol, const double* azel, const int* vsat, const ssat_t* ssat,
+                  const int* slip) {
     double x[4] = {0}, dx[4], Q[16], *v, *H;
     double err = opt->err[4]; /* Doppler error (Hz) */
     int i, j, nv, stat = 0, tdcp = (opt->tdcp == 1 && ssat != NULL);
@@ -825,7 +861,7 @@ static int estvel(const obsd_t* obs, int n, const double* rs, const double* dts,
 
     for (i = 0; i < MAXITR; i++) {
         /* range rate residuals (m/s) */
-        if ((nv = resdop(obs, n, rs, dts, nav, sol->rr, x, azel, vsat, err, ssat, slip, tdcp, v, H)) < 4) {
+        if ((nv = resdop(obs, n, rs, dts, nav, sol->rr, x, azel, vsat, err, ssat, slip, tdcp, plan, v, H)) < 4) {
             break;
         }
         /* least square estimation */
@@ -870,6 +906,7 @@ static int estvel(const obsd_t* obs, int n, const double* rs, const double* dts,
 int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const prcopt_t* opt, sol_t* sol, double* azel,
            ssat_t* ssat, char* msg) {
     prcopt_t opt_ = *opt;
+    mrtk_sigplan_t plan;
     double *rs, *dts, *var, *azel_, *resp;
     int i, stat, vsat[MAXOBS] = {0}, svh[MAXOBS], slip[MAXOBS] = {0};
     double prev_rr[3];
@@ -893,6 +930,9 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
     sol->time = obs[0].time;
     msg[0] = '\0';
 
+    /* until #600 the plan is the obsdef layout of the process */
+    mrtk_sigplan_from_obsdef(&plan);
+
     rs = mat(6, n);
     dts = mat(2, n);
     var = mat(1, n);
@@ -914,19 +954,19 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
     satposs(sol->time, obs, n, nav, opt_.sateph, rs, dts, var, svh);
 
     /* estimate receiver position with pseudorange */
-    stat = estpos(obs, n, rs, dts, var, svh, nav, &opt_, sol, azel_, vsat, resp, msg);
+    stat = estpos(obs, n, rs, dts, var, svh, nav, &opt_, &plan, sol, azel_, vsat, resp, msg);
 
     /* RAIM FDE */
     if (!stat && n >= 6 && opt->posopt[4]) {
-        stat = raim_fde(obs, n, rs, dts, var, svh, nav, &opt_, sol, azel_, vsat, resp, msg);
+        stat = raim_fde(obs, n, rs, dts, var, svh, nav, &opt_, &plan, sol, azel_, vsat, resp, msg);
     }
     /* #116 P4: cycle-slip detection so TDCP only uses slip-free phase */
     if (opt_.tdcp == 1 && ssat) {
-        spp_detslp(obs, n, ssat, opt_.thresdop, slip);
+        spp_detslp(obs, n, ssat, opt_.thresdop, &plan, slip);
     }
     /* estimate receiver velocity (TDCP primary, Doppler fallback) */
     if (stat) {
-        int velok = estvel(obs, n, rs, dts, nav, &opt_, sol, azel_, vsat, ssat, slip);
+        int velok = estvel(obs, n, rs, dts, nav, &opt_, &plan, sol, azel_, vsat, ssat, slip);
 
         /* #116 P4b: TDCP jump-rejection — drop epochs whose code position change
          * disagrees with the TDCP-derived displacement (velocity * dt). Catches
@@ -966,7 +1006,7 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
             int f;
             ssat[obs[i].sat - 1].azel[0] = azel_[i * 2];
             ssat[obs[i].sat - 1].azel[1] = azel_[1 + i * 2];
-            ssat[obs[i].sat - 1].snr[0] = obs[i].SNR[0];
+            ssat[obs[i].sat - 1].snr[0] = obsSNR(obs + i, &plan, 0);
             /* #116 P4: store carrier phase for next-epoch TDCP / slip detection
              * (unconditional — keep continuity even for this epoch's unused sats).
              * Private spt/sph slots: writing pt[0]/ph[0] here clobbered the
@@ -974,7 +1014,7 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
              * detslp_ll/detslp_dop in relative RTK and detslp_dop in PPP
              * (issue #318). */
             for (f = 0; f < NFREQ; f++) {
-                ssat[obs[i].sat - 1].sph[f] = obs[i].L[f];
+                ssat[obs[i].sat - 1].sph[f] = obsL(obs + i, &plan, f);
                 ssat[obs[i].sat - 1].spt[f] = obs[i].time;
             }
             if (!vsat[i]) {
