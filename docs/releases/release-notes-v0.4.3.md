@@ -8,32 +8,21 @@
 
 ## Overview
 
-v0.4.3 enables **real-time CLAS PPP-RTK positioning via `rtkrcv`** using BINEX/SBF
-observation streams and CLAS L6D correction streams.  The same PPP-RTK engine used
-by `rnx2rtkp` (post-processing) now runs in the rtksvr real-time pipeline, achieving
-**97.7% fix rate** (3517/3599 Q=4 epochs) on the 2019/239 reference dataset — matching
-the post-processing engine's 99.86% steady-state fix rate after convergence.
+v0.4.3 enables **real-time CLAS PPP-RTK positioning via `rtkrcv`** using BINEX/SBF observation streams and CLAS L6D correction streams.  The same PPP-RTK engine used by `rnx2rtkp` (post-processing) now runs in the rtksvr real-time pipeline, achieving **97.7% fix rate** (3517/3599 Q=4 epochs) on the 2019/239 reference dataset — matching the post-processing engine's 99.86% steady-state fix rate after convergence.
 
 ### Highlights
 
-- **Real-time CLAS PPP-RTK** — `rtkrcv` processes BINEX or SBF observations alongside
-  CLAS L6D corrections to produce centimetre-level PPP-RTK solutions in real time.
-- **L6 rate limiter** — Prevents the L6 correction stream from overrunning observations
-  during file replay, protecting the CLAS bank ring buffer from premature overwrite.
-- **Time-tag generators** — New `gen_bnx_tag.py` and `gen_l6_tag.py` scripts create
-  RTKLIB-compatible `.tag` files for synchronised `::T::xN` file replay.
-- **CTest `rtkrcv_rt_clas`** — Automated regression test replaying 1 hour of BINEX+L6
-  data at 10x speed (~370s wall time), verifying >=90% output line coverage.
-- **Documentation** — [docs/rtkrcv-clas-realtime.md](../reference/rtkrcv-clas-realtime.md) with
-  setup guide, PP vs RT performance comparison, architecture overview, and
-  troubleshooting notes.
+- **Real-time CLAS PPP-RTK** — `rtkrcv` processes BINEX or SBF observations alongside CLAS L6D corrections to produce centimetre-level PPP-RTK solutions in real time.
+- **L6 rate limiter** — Prevents the L6 correction stream from overrunning observations during file replay, protecting the CLAS bank ring buffer from premature overwrite.
+- **Time-tag generators** — New `gen_bnx_tag.py` and `gen_l6_tag.py` scripts create RTKLIB-compatible `.tag` files for synchronised `::T::xN` file replay.
+- **CTest `rtkrcv_rt_clas`** — Automated regression test replaying 1 hour of BINEX+L6 data at 10x speed (~370s wall time), verifying >=90% output line coverage.
+- **Documentation** — [docs/rtkrcv-clas-realtime.md](../reference/rtkrcv-clas-realtime.md) with setup guide, PP vs RT performance comparison, architecture overview, and troubleshooting notes.
 
 ---
 
 ## Post-Processing vs Real-Time Performance
 
-Both modes use the same CLAS PPP-RTK engine and the same 2019/239 dataset
-(0627 station, 2019-08-27 16:00-17:00 UTC, Trimble NetR9).
+Both modes use the same CLAS PPP-RTK engine and the same 2019/239 dataset (0627 station, 2019-08-27 16:00-17:00 UTC, Trimble NetR9).
 
 | Metric | PP (rnx2rtkp) | RT (rtkrcv) |
 |--------|:---:|:---:|
@@ -43,8 +32,7 @@ Both modes use the same CLAS PPP-RTK engine and the same 2019/239 dataset
 | SPP (Q=1) | 0 (0.00%) | 77 (2.14%) |
 | **Fix rate** | **99.86%** | **97.72%** |
 
-The 77 Q=1 epochs represent the initial convergence period (~77 seconds).
-After convergence, the steady-state fix rate is identical to post-processing.
+The 77 Q=1 epochs represent the initial convergence period (~77 seconds). After convergence, the steady-state fix rate is identical to post-processing.
 
 ---
 
@@ -52,14 +40,9 @@ After convergence, the steady-state fix rate is identical to post-processing.
 
 ### L6 Rate Limiter (`mrtk_rtksvr.c`)
 
-During file replay, the L6 correction stream can deliver data faster than the
-observation stream consumes it.  Without throttling, the CLAS bank ring buffer
-(32 entries, ~16 minutes of corrections) is overwritten before the positioning
-engine can use the data.
+During file replay, the L6 correction stream can deliver data faster than the observation stream consumes it.  Without throttling, the CLAS bank ring buffer (32 entries, ~16 minutes of corrections) is overwritten before the positioning engine can use the data.
 
-The rate limiter pauses L6 byte processing when the L6 decode time exceeds the
-observation time by more than 60 seconds.  Unconsumed bytes are shifted to the
-start of the buffer for processing in the next server cycle.
+The rate limiter pauses L6 byte processing when the L6 decode time exceeds the observation time by more than 60 seconds.  Unconsumed bytes are shifted to the start of the buffer for processing in the next server cycle.
 
 ```c
 gtime_t l6t = svr->clas->l6buf[ch].time;
@@ -75,23 +58,17 @@ The rtksvr thread now:
 1. Initialises the CLAS context (`clas_ctx_t`) when the L6 stream format is detected
 2. Wires the CLAS context into `nav->clas_ctx` for PPP-RTK engine access
 3. Initialises `week_ref[]` from the first valid observation time
-4. On each CSSR epoch boundary (`clas_decode_msg() == 10`), performs bank lookup
-   and grid status checks for the detected network
+4. On each CSSR epoch boundary (`clas_decode_msg() == 10`), performs bank lookup and grid status checks for the detected network
 
 ### Time-Tag Generators
 
 #### `gen_bnx_tag.py`
 
-Parses BINEX 0x7F-05 observation records to extract epoch timestamps (minutes since
-GPS epoch + milliseconds).  Creates one tag entry per observation epoch with accurate
-file position mapping.
+Parses BINEX 0x7F-05 observation records to extract epoch timestamps (minutes since GPS epoch + milliseconds).  Creates one tag entry per observation epoch with accurate file position mapping.
 
 #### `gen_l6_tag.py`
 
-Generates tags for L6 data at 1-second intervals (250 bytes/frame).  With `--sync-tag`,
-synchronises to a master tag file by computing the GNSS-time offset and adjusting
-`tick_f` and `tick_n` scaling.  Automatically detects compressed master tags (recorded
-faster than real-time) and adjusts accordingly.
+Generates tags for L6 data at 1-second intervals (250 bytes/frame).  With `--sync-tag`, synchronises to a master tag file by computing the GNSS-time offset and adjusting `tick_f` and `tick_n` scaling.  Automatically detects compressed master tags (recorded faster than real-time) and adjusts accordingly.
 
 ### Test Script Parameterisation (`run_rtkrcv_test.sh`)
 
@@ -102,9 +79,7 @@ bash run_rtkrcv_test.sh <binary> <project_root> <reference> \
      [playback_speed] [conf_file] [port] [max_timeout]
 ```
 
-This enables reuse for both the MADOCA `rtkrcv_rt` test (default conf) and the
-CLAS `rtkrcv_rt_clas` test (custom conf, port, and timeout).  Both tests use
-`RESOURCE_LOCK rtkrcv_port` to prevent parallel execution conflicts.
+This enables reuse for both the MADOCA `rtkrcv_rt` test (default conf) and the CLAS `rtkrcv_rt_clas` test (custom conf, port, and timeout).  Both tests use `RESOURCE_LOCK rtkrcv_port` to prevent parallel execution conflicts.
 
 ### Debug Cleanup
 

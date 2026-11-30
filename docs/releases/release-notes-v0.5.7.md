@@ -8,11 +8,7 @@
 
 ## Overview
 
-v0.5.7 ports the two remaining RTKLIB console applications — `convbin` (RINEX
-converter) and `str2str` (stream relay/converter) — into the MRTKLIB build
-system.  Both executables are fully modernized: WIN32-specific code has been
-removed, POSIX-only paths are retained, and all source files have been formatted
-with `clang-tidy` (mandatory braces) and `clang-format` (Google style).
+v0.5.7 ports the two remaining RTKLIB console applications — `convbin` (RINEX converter) and `str2str` (stream relay/converter) — into the MRTKLIB build system.  Both executables are fully modernized: WIN32-specific code has been removed, POSIX-only paths are retained, and all source files have been formatted with `clang-tidy` (mandatory braces) and `clang-format` (Google style).
 
 ---
 
@@ -35,11 +31,8 @@ with `clang-tidy` (mandatory braces) and `clang-format` (Google style).
 
 ### Removed
 
-- **WIN32 code** — All `#ifdef WIN32` / `#ifndef WIN32` preprocessor blocks and
-  Windows-specific includes (`winsock2.h`, `WSAStartup`, etc.) have been removed.
-  Only POSIX (Linux/macOS) code paths are retained.
-- **Constellation enable macros** — `#ifdef ENAGLO`, `ENAGAL`, `ENACMP`, etc.
-  guards have been removed; all constellations are unconditionally enabled.
+- **WIN32 code** — All `#ifdef WIN32` / `#ifndef WIN32` preprocessor blocks and Windows-specific includes (`winsock2.h`, `WSAStartup`, etc.) have been removed. Only POSIX (Linux/macOS) code paths are retained.
+- **Constellation enable macros** — `#ifdef ENAGLO`, `ENAGAL`, `ENACMP`, etc. guards have been removed; all constellations are unconditionally enabled.
 
 ---
 
@@ -47,13 +40,9 @@ with `clang-tidy` (mandatory braces) and `clang-format` (Google style).
 
 The following transformations were applied to the upstream RTKLIB source:
 
-1. **Header includes** — `#include "rtklib.h"` replaced with
-   `#include "mrtklib/rtklib.h"` (MRTKLIB compatibility wrapper).
-2. **License headers** — Upstream copyright blocks replaced with MRTKLIB
-   BSD-2-Clause license headers.  Original version/history information is
-   preserved as Doxygen docstrings (`/** ... */`).
-3. **Code formatting** — `clang-tidy` applied for mandatory `{}` on all
-   control flow statements; `clang-format` applied with Google style.
+1. **Header includes** — `#include "rtklib.h"` replaced with `#include "mrtklib/rtklib.h"` (MRTKLIB compatibility wrapper).
+2. **License headers** — Upstream copyright blocks replaced with MRTKLIB BSD-2-Clause license headers.  Original version/history information is preserved as Doxygen docstrings (`/** ... */`).
+3. **Code formatting** — `clang-tidy` applied for mandatory `{}` on all control flow statements; `clang-format` applied with Google style.
 
 ---
 

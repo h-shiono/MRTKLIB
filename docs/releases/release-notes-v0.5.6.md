@@ -8,20 +8,15 @@
 
 ## Overview
 
-v0.5.6 adds RINEX 4.00 navigation message support for modern GNSS civil
-navigation (CNAV) signals.  The new decoder handles GPS CNAV, GPS CNV2, QZSS
-CNAV, QZSS CNV2, and BeiDou CNV1/CNV2/CNV3 ephemeris records, covering all
-CNAV-class message types defined in the RINEX 4.00 specification.
+v0.5.6 adds RINEX 4.00 navigation message support for modern GNSS civil navigation (CNAV) signals.  The new decoder handles GPS CNAV, GPS CNV2, QZSS CNAV, QZSS CNV2, and BeiDou CNV1/CNV2/CNV3 ephemeris records, covering all CNAV-class message types defined in the RINEX 4.00 specification.
 
-RINEX 4.00 observation files are format-identical to RINEX 3.05 and require no
-code changes — they are read correctly by the existing parser.
+RINEX 4.00 observation files are format-identical to RINEX 3.05 and require no code changes — they are read correctly by the existing parser.
 
 ---
 
 ## Background
 
-RINEX 4.00 (December 2021) introduces inline `> EPH` record types for modern
-navigation messages that differ from the legacy LNAV/D1/D2 formats:
+RINEX 4.00 (December 2021) introduces inline `> EPH` record types for modern navigation messages that differ from the legacy LNAV/D1/D2 formats:
 
 - **GPS/QZSS CNAV** (L2C/L5): 8 broadcast orbits (vs 7 for LNAV)
 - **GPS/QZSS CNV2** (L1C): 9 broadcast orbits, adds ISC_L1Cd/ISC_L1Cp
@@ -29,10 +24,7 @@ navigation messages that differ from the legacy LNAV/D1/D2 formats:
 - **BDS CNV2** (B2a): 9 broadcast orbits, ISC_B2ad corrections
 - **BDS CNV3** (B2b): 8 broadcast orbits, TGD_B2bI
 
-These formats carry additional parameters not present in legacy messages:
-semi-major axis rate (Adot), mean motion rate (Delta_n0_dot), inter-signal
-corrections (ISC), and new accuracy indices (URAI_NED/URAI_ED for GPS/QZSS,
-SISAI/SISMAI for BDS).
+These formats carry additional parameters not present in legacy messages: semi-major axis rate (Adot), mean motion rate (Delta_n0_dot), inter-signal corrections (ISC), and new accuracy indices (URAI_NED/URAI_ED for GPS/QZSS, SISAI/SISMAI for BDS).
 
 ---
 
@@ -79,15 +71,13 @@ SISAI/SISMAI for BDS).
 - `eph->sva`: URAI_ED index (GPS/QZSS) or SISMAI index (BDS) — stored directly, not converted via `uraindex()`
 - `eph->tgd[0..5]`: TGD + ISC corrections (layout varies by message type)
 
-**BDS CNAV week derivation:** BDS CNAV records do not contain a week number
-field.  The BDT week is derived from the Toc epoch via `time2bdt(bdt2gpst(toc))`.
+**BDS CNAV week derivation:** BDS CNAV records do not contain a week number field.  The BDT week is derived from the Toc epoch via `time2bdt(bdt2gpst(toc))`.
 
 ---
 
 ## Test Data
 
-**BRD400DLR_S_20260680000_01D_MN.rnx.gz** — DLR (German Aerospace Center)
-merged broadcast ephemeris file containing:
+**BRD400DLR_S_20260680000_01D_MN.rnx.gz** — DLR (German Aerospace Center) merged broadcast ephemeris file containing:
 
 | Type | Count |
 |------|-------|

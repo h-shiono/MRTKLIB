@@ -8,13 +8,9 @@
 
 ## Overview
 
-v0.5.5 fixes [#31](https://github.com/h-shiono/MRTKLIB/issues/31): CLAS PPP-RTK
-real-time positioning via UBX streams (`format = "ubx"`) did not work.  L6D
-correction frames from UBX-RXM-QZSSL6 messages were silently dropped, preventing
-the CLAS decoder from receiving any data.
+v0.5.5 fixes [#31](https://github.com/h-shiono/MRTKLIB/issues/31): CLAS PPP-RTK real-time positioning via UBX streams (`format = "ubx"`) did not work.  L6D correction frames from UBX-RXM-QZSSL6 messages were silently dropped, preventing the CLAS decoder from receiving any data.
 
-After this fix, `rtkrcv` achieves PPP-RTK float via live UBX streams from u-blox
-receivers (F9P obs + D9C L6D corrections).
+After this fix, `rtkrcv` achieves PPP-RTK float via live UBX streams from u-blox receivers (F9P obs + D9C L6D corrections).
 
 ---
 
@@ -24,48 +20,27 @@ Three cascading bugs prevented UBX L6D data from reaching the CLAS decoder:
 
 ### Bug 1: L6D frames dropped by MADOCA decoder
 
-`decode_rxmqzssl6()` unconditionally called `decode_qzss_l6emsg()` (the MADOCA-PPP
-decoder) for all L6 frames, regardless of the `msg` field (0=L6D, 1=L6E).  The
-MADOCA decoder checks `vendor_id == 2` and silently returns 0 for L6D frames
-(vendor_id=1), so `ret=0` was returned instead of `ret=10`.  The redirect block
-in `decoderaw()` only fires when `ret == 10`, so L6D data never reached
-`clas_input_cssr()`.
+`decode_rxmqzssl6()` unconditionally called `decode_qzss_l6emsg()` (the MADOCA-PPP decoder) for all L6 frames, regardless of the `msg` field (0=L6D, 1=L6E).  The MADOCA decoder checks `vendor_id == 2` and silently returns 0 for L6D frames (vendor_id=1), so `ret=0` was returned instead of `ret=10`.  The redirect block in `decoderaw()` only fires when `ret == 10`, so L6D data never reached `clas_input_cssr()`.
 
-**Fix:** Branch on the `msg` field — L6D (`msg=0`) returns `ret=10` directly,
-skipping the MADOCA decoder.  L6E (`msg=1`) continues through
-`decode_qzss_l6emsg()` as before.
+**Fix:** Branch on the `msg` field — L6D (`msg=0`) returns `ret=10` directly, skipping the MADOCA decoder.  L6E (`msg=1`) continues through `decode_qzss_l6emsg()` as before.
 
 ### Bug 2: 2-channel L6D frame interleaving
 
-UBX streams contain L6D frames from **two** QZS satellites (e.g., PRN 194 and
-PRN 199) interleaved in a single stream.  The redirect block sent all frames to
-CLAS channel 0 using the fixed mapping `ch = (index == 1) ? 1 : 0`.  This
-corrupted the byte-by-byte subframe assembly in `clas_input_cssr()` — each PRN's
-subframe-start indicator reset the other PRN's partially accumulated data.
+UBX streams contain L6D frames from **two** QZS satellites (e.g., PRN 194 and PRN 199) interleaved in a single stream.  The redirect block sent all frames to CLAS channel 0 using the fixed mapping `ch = (index == 1) ? 1 : 0`.  This corrupted the byte-by-byte subframe assembly in `clas_input_cssr()` — each PRN's subframe-start indicator reset the other PRN's partially accumulated data.
 
-**Fix:** For UBX format, extract the PRN from the L6 frame header
-(`rtcm->buff[4]`) and route to separate CLAS channels.  The first PRN
-encountered is assigned to ch=0, the second to ch=1.
+**Fix:** For UBX format, extract the PRN from the L6 frame header (`rtcm->buff[4]`) and route to separate CLAS channels.  The first PRN encountered is assigned to ch=0, the second to ch=1.
 
 ### Bug 3: Incorrect initial value check for channel assignment
 
-`clas_ctx_init()` initializes `l6delivery[ch]` to `-1` (not `0`).  The
-PRN-based demux condition checked `l6delivery[0] == 0`, which was never true,
-causing **all** frames to be routed to ch=1 regardless of PRN.
+`clas_ctx_init()` initializes `l6delivery[ch]` to `-1` (not `0`).  The PRN-based demux condition checked `l6delivery[0] == 0`, which was never true, causing **all** frames to be routed to ch=1 regardless of PRN.
 
 **Fix:** Changed the condition to `l6delivery[0] < 0`.
 
 ### Why simulated RT tests were not affected
 
-The existing `rtkrcv_rt_clas` and `rtkrcv_rt_clas_2ch` tests use
-`format = "clas"` (STRFMT_CLAS) for the correction stream.  In this path, raw
-L6 bytes are fed **directly** to `clas_input_cssr()`, bypassing the UBX decoder
-entirely.  The UBX path (`format = "ubx"`) was never exercised by the simulated
-RT tests, so the bug was undetected.
+The existing `rtkrcv_rt_clas` and `rtkrcv_rt_clas_2ch` tests use `format = "clas"` (STRFMT_CLAS) for the correction stream.  In this path, raw L6 bytes are fed **directly** to `clas_input_cssr()`, bypassing the UBX decoder entirely.  The UBX path (`format = "ubx"`) was never exercised by the simulated RT tests, so the bug was undetected.
 
-In practice, users receive L6D corrections via UBX-RXM-QZSSL6 messages from
-u-blox receivers — the `format = "clas"` path is only used with pre-recorded
-raw L6 data.
+In practice, users receive L6D corrections via UBX-RXM-QZSSL6 messages from u-blox receivers — the `format = "clas"` path is only used with pre-recorded raw L6 data.
 
 ---
 
@@ -131,6 +106,4 @@ UBX stream → decode_rxmqzssl6()
 
 ### Live UBX verification
 
-PPP-RTK float achieved via live UBX streams (u-blox F9P obs + D9C L6D) with
-`conf/claslib/rtkrcv_ubx_clas.toml`.  Fix convergence is dependent on CLAS
-correction availability and grid coverage.
+PPP-RTK float achieved via live UBX streams (u-blox F9P obs + D9C L6D) with `conf/claslib/rtkrcv_ubx_clas.toml`.  Fix convergence is dependent on CLAS correction availability and grid coverage.
