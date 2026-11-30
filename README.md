@@ -242,6 +242,15 @@ here under the Kaggle competition rules:
 
 > <https://www.kaggle.com/competitions/smartphone-decimeter-2023>
 
+**Kinematic RTK, additional.** The Tokyo drives of **UrbanNav** (MIT licence),
+released by the Intelligent Positioning and Navigation Laboratory, The Hong Kong
+Polytechnic University, and the Shanghai drives of the **GICI open dataset**
+(GPL-3.0 repository):
+
+> <https://github.com/IPNL-POLYU/UrbanNavDataset>
+>
+> <https://github.com/chichengcn/gici-open-dataset>
+
 See [docs/reference/benchmark.md](docs/reference/benchmark.md) (kinematic) and
 [docs/reference/benchmark-gsdc.md](docs/reference/benchmark-gsdc.md) (smartphone)
 for usage instructions.
