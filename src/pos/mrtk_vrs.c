@@ -1878,6 +1878,9 @@ static void check_vrs_facility(nav_t* nav, const obsd_t* obs, int nu, int* nr, i
     int ch, idx;
 
     for (ch = 0; ch < (l6mrg ? SSR_CH_NUM : 1); ch++) {
+        if (nr[ch] <= 0) {
+            continue; /* no observation of this channel this epoch */
+        }
         idx = (ch == 0) ? nu : nu + nr[0];
         if (savefacility[ch] != obs[idx].facility) {
             if (savefacility[ch] != -1) {
@@ -2017,7 +2020,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
  *===========================================================================*/
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
-    double *K, *v_, *Q_, *F_, *H_, *I, *F, *Q, *vd;
+    double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q, *vd;
     int i, j, k, info = 0, *iv, nn[3 * 2];
 
     Q = mat(m, m);
@@ -2069,8 +2072,18 @@ static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* 
     if (!(info = matinv(Q_, k))) {
         matmul("NN", n, k, k, 1.0, F_, Q_, 0.0, K); /* K=P*H*Q^-1 */
         matmul("NN", n, 1, k, 1.0, K, v_, 1.0, xp); /* xp=x+K*v */
-        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I);
-        matmul("NN", n, n, n, 1.0, I, P, 0.0, Pp); /* Pp=(I-K*H')*P */
+        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* A=I-K*H' */
+        AP = mat(n, n);
+        matmul("NN", n, n, n, 1.0, I, P, 0.0, AP);
+        matmul("NT", n, n, n, 1.0, AP, I, 0.0, Pp);
+        free(AP);
+        for (i = 0; i < k; i++) { /* Q_ <- R of the accepted rows, F_ <- K*R */
+            for (j = 0; j < k; j++) {
+                Q_[i + j * k] = R[iv[i] + iv[j] * m];
+            }
+        }
+        matmul("NN", n, k, k, 1.0, K, Q_, 0.0, F_);
+        matmul("NT", n, n, k, 1.0, F_, K, 1.0, Pp); /* Pp=A*P*A'+K*R*K' */
         if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
             matmul("NN", n, 1, k, 1.0, K, v_, 0.0, vd);  /* vd=K*v */
             matmul("NT", n, n, 1, 1.0, vd, vd, 0.0, Qp); /* Q=vd(vd)' */
@@ -2118,17 +2131,22 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
         }
     }
     info = filter2_(rtk, x_, P_, H_, v, R, k, m, xp_, Pp_, Qp_, vflg, flg);
-    for (i = 0; i < k; i++) {
-        x[ix[i]] = xp_[i];
-        for (j = 0; j < k; j++) {
-            P[ix[i] + ix[j] * n] = Pp_[i + j * k];
-        }
-        if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
+
+    /* Do not write back an incomplete update. */
+    if (!info) {
+        for (i = 0; i < k; i++) {
+            x[ix[i]] = xp_[i];
             for (j = 0; j < k; j++) {
-                Q[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                P[ix[i] + ix[j] * n] = Pp_[i + j * k];
+            }
+            if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
+                for (j = 0; j < k; j++) {
+                    Q[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                }
             }
         }
     }
+
     free(ix);
     free(x_);
     free(xp_);
@@ -2146,7 +2164,7 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
     double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
     int i, j, k = 0, f, l, n, ns[SSR_CH_NUM] = {0}, ny, nv = 0, sat[SSR_CH_NUM][MAXSAT], iu[SSR_CH_NUM][MAXSAT],
               ir[SSR_CH_NUM][MAXSAT], sati;
-    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 2];
+    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 3]; /* rover + two VRS bases */
     int stat = rtk->opt.mode <= PMODE_DGPS ? SOLQ_DGPS : SOLQ_FLOAT;
     int nf = opt->ionoopt == IONOOPT_IFLC ? 1 : opt->nf;
     int ch, ofst;
@@ -2479,6 +2497,12 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         rtk->nfix = 0;
     }
     for (i = 0; i < n; i++) {
+        /* ssat_t keeps the phase history of the rover and one base only; the
+         * second VRS channel (receiver 3, l6mrg) would index past pt[2]/ph[2]
+         * into the SPP TDCP history (#622). Upstream rtkvrs.c has the same loop. */
+        if (obs[i].rcv < 1 || obs[i].rcv > 2) {
+            continue;
+        }
         for (j = 0; j < nf; j++) {
             if (obs[i].L[j] == 0.0) {
                 continue;

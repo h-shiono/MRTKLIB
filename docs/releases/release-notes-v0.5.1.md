@@ -8,25 +8,19 @@
 
 ## Overview
 
-v0.5.1 resolves a significant performance degradation in dual-channel CLAS real-time
-PPP-RTK positioning.  The fix rate improves from **67% to 93%** (RT) and from
-**87% to 99%** (PP).
+v0.5.1 resolves a significant performance degradation in dual-channel CLAS real-time PPP-RTK positioning.  The fix rate improves from **67% to 93%** (RT) and from **87% to 99%** (PP).
 
 ### Root Cause
 
-The `rtkrcv_2ch.toml` configuration used `frequency = "l1+2+3"` (nf=3), but CLAS
-does not provide Galileo E5a (L5) phase bias corrections.  This caused:
+The `rtkrcv_2ch.toml` configuration used `frequency = "l1+2+3"` (nf=3), but CLAS does not provide Galileo E5a (L5) phase bias corrections.  This caused:
 
 1. `pbias[2]` (L5) remained `CLAS_CSSRINVALID` for all Galileo satellites
-2. The L1-L5 geometry-free cycle slip detector (`detslp_gf()` in `mrtk_ppp_rtk.c`)
-   fired false slips at every epoch
+2. The L1-L5 geometry-free cycle slip detector (`detslp_gf()` in `mrtk_ppp_rtk.c`) fired false slips at every epoch
 3. Galileo ambiguities were destroyed repeatedly, preventing AR convergence
 
 ### Fix
 
-Set `frequency = "l1+2"` (nf=2) to match the bias corrections actually available
-from CLAS.  With nf=2, the L1-L5 GF slip detector is skipped entirely
-(`if (rtk->opt.nf <= 2) return`), and Galileo ambiguities converge normally.
+Set `frequency = "l1+2"` (nf=2) to match the bias corrections actually available from CLAS.  With nf=2, the L1-L5 GF slip detector is skipped entirely (`if (rtk->opt.nf <= 2) return`), and Galileo ambiguities converge normally.
 
 ---
 
@@ -52,25 +46,17 @@ from CLAS.  With nf=2, the L1-L5 GF slip detector is skipped entirely
 
 ### Fixed
 
-- **`conf/claslib/rtkrcv_2ch.toml`** — Changed `frequency` from `"l1+2+3"` to
-  `"l1+2"`.  CLAS does not provide Galileo E5a bias corrections; using nf=3
-  caused false L1-L5 geometry-free cycle slip detection, destroying ambiguities
-  and degrading AR fix rate by ~25 percentage points (RT) and ~12 pp (PP).
+- **`conf/claslib/rtkrcv_2ch.toml`** — Changed `frequency` from `"l1+2+3"` to `"l1+2"`.  CLAS does not provide Galileo E5a bias corrections; using nf=3 caused false L1-L5 geometry-free cycle slip detection, destroying ambiguities and degrading AR fix rate by ~25 percentage points (RT) and ~12 pp (PP).
 
 ### Improved
 
 - **`scripts/tools/gen_l6_tag.py`** — Two fixes:
-  1. **tick_scale**: now always matches the master tag's timing scale, not only
-     when the master is detected as "compressed".
-  2. **UTC→GPST time basis**: L6 tag `time_time` now includes GPS-UTC leap
-     seconds (+18 s) to match the GPST basis used by `gen_bnx_tag.py` and
-     RTKLIB's `strsync()`.  Previously the ~18 s mismatch caused L6 data to
-     replay early relative to observations.
+  1. **tick_scale**: now always matches the master tag's timing scale, not only when the master is detected as "compressed".
+  2. **UTC→GPST time basis**: L6 tag `time_time` now includes GPS-UTC leap seconds (+18 s) to match the GPST basis used by `gen_bnx_tag.py` and RTKLIB's `strsync()`.  Previously the ~18 s mismatch caused L6 data to replay early relative to observations.
 
 ### Updated
 
-- **`tests/data/claslib/claslib_testdata.tar.gz`** — Updated `ref_L6_2CH_RT.nmea`
-  reference to reflect the improved fix rate with nf=2 configuration.
+- **`tests/data/claslib/claslib_testdata.tar.gz`** — Updated `ref_L6_2CH_RT.nmea` reference to reflect the improved fix rate with nf=2 configuration.
 
 ---
 
@@ -96,10 +82,7 @@ All 59 tests pass (56 non-RT + 3 RT), unchanged from v0.5.0.
 
 ### Why nf=3 worked for single-channel but not dual-channel
 
-The 2019/239 single-channel dataset has fewer Galileo E5a observations, so the
-false GF slip detection had minimal impact.  The 2025/157 dual-channel dataset
-has full Galileo E5a tracking, making every Galileo satellite vulnerable to
-the false slip issue at every epoch.
+The 2019/239 single-channel dataset has fewer Galileo E5a observations, so the false GF slip detection had minimal impact.  The 2025/157 dual-channel dataset has full Galileo E5a tracking, making every Galileo satellite vulnerable to the false slip issue at every epoch.
 
 ### Code path analysis
 

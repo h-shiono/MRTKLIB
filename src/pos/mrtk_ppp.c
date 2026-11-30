@@ -137,7 +137,6 @@ extern double time2gpst(gtime_t t, int* week);
 extern void sunmoonpos(gtime_t tut, const double* erpv, double* rsun, double* rmoon, double* gmst);
 extern double geodist(const double* rs, const double* rr, double* e);
 extern double satazel(const double* pos, const double* e, double* azel);
-extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav, double* dant);
 extern void ecef2pos(const double* r, double* pos);
 extern void ecef2enu(const double* pos, const double* r, double* e);
 extern void xyz2enu(const double* pos, double* E);
@@ -173,6 +172,7 @@ extern void tidedisp(gtime_t tutc, const double* rr, int opt, const erp_t* erp, 
 extern unsigned int tickget(void);
 extern char* code2obs(uint8_t code);
 extern int mcssr_sel_biascode(const int sys, const int code);
+extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const nav_t* nav, double* dant);
 /* freq_idx2freq_num, freq_num2freq, freq_idx2ant_idx declared in mrtk_nav.h */
 extern int const_iono_corr(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, const int n, const double* azel,
                            const int* exc, const double* rr, const double* x, double* v, double* H, double* var);
@@ -469,12 +469,32 @@ static int model_phw(gtime_t time, int sat, const char* type, int opt, const dou
     *phw = ph + floor(*phw - ph + 0.5); /* in cycle */
     return 1;
 }
-/* measurement error variance ------------------------------------------------*/
-static double varerr(int sat, int sys, double el, int idx, int type, const prcopt_t* opt) {
+/**
+ * @brief PPP measurement error variance.
+ * @param[in] sat   Satellite number (unused).
+ * @param[in] sys   Navigation system (SYS_???).
+ * @param[in] el    Elevation angle (rad).
+ * @param[in] idx   Frequency index (0: L1).
+ * @param[in] type  0: phase, 1: code.
+ * @param[in] code  Observation code (CODE_???) of that frequency.
+ * @param[in] opt   Processing options.
+ * @return Variance (m^2). Not in a public header; exported for utest_t_ppp_varerr.
+ */
+double ppp_varerr(int sat, int sys, double el, int idx, int type, int code, const prcopt_t* opt) {
     double fact = 1.0, sinel = sin(el);
 
     if (type == 1) {
         fact *= opt->eratio[idx == 0 ? 0 : 1];
+
+        /* semi-codeless P(Y) code can be much noisier than C1C, depending on
+         * the receiver (MP2/MP1 ~1.7 GEONET Trimble, ~1 Septentrio). Equal
+         * weights then shift the WL-only PPP-AR position; eratio[1] would
+         * also de-weight GAL E5a / BDS B2a (#616) */
+        if (sys == SYS_GPS && opt->ionoopt != IONOOPT_IFLC &&
+            (code == CODE_L1P || code == CODE_L1Y || code == CODE_L1W || code == CODE_L2P || code == CODE_L2Y ||
+             code == CODE_L2W || code == CODE_L2D)) {
+            fact *= opt->semicodeless_fact;
+        }
     }
     fact *= sys == SYS_GLO
                 ? EFACT_GLO
@@ -566,7 +586,7 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
                      const double* dants, double phw, double* L, double* P, double* Lc, double* Pc, int tl) {
     char satid[8], *tstr = time_str(obs->time, 3);
     double freq[NFREQ] = {0}, C1, C2, cb = 0.0, pb = 0.0;
-    int i, i2 = 1, nfread, sys = satsys(obs->sat, NULL), ssrcode = CODE_NONE, ant_idx;
+    int i, i2 = 1, nfread, sys = satsys(obs->sat, NULL), ssrcode = CODE_NONE, pbcode = CODE_NONE, ant_idx;
     int ssr_bias = 0;
     int corr = opt->correction; /* correction source (CORR_???); selects the bias path below */
 
@@ -682,7 +702,7 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
              * valid SSR bias is dropped (required for PPP-AR, MADOCALIB design).
              * Note: igs-rts does NOT take this path -- it uses the RTKLIB-style
              * measurement model above (RTCM-SSR has a different bias convention). */
-            ssrcode = (corr == CORR_GAL_HAS)   ? has_sel_biascode(sys, obs->code[i])
+            ssrcode = (corr == CORR_GAL_HAS)   ? has_sel_bias(nav->ssr_ch[0] + obs->sat - 1, sys, obs->code[i], 0)
                       : (corr == CORR_BDS_B2B) ? b2b_sel_biascode(sys, obs->code[i])
                                                : mcssr_sel_biascode(sys, obs->code[i]);
 
@@ -693,11 +713,14 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
                     ssrcode = CODE_L5X;
                 }
             }
+            /* HAS selects the phase-bias signal on its own valid flags (#473) */
+            pbcode =
+                (corr == CORR_GAL_HAS) ? has_sel_bias(nav->ssr_ch[0] + obs->sat - 1, sys, obs->code[i], 1) : ssrcode;
 
+            if (pbcode != CODE_NONE && nav->ssr_ch[0][obs->sat - 1].pbias[pbcode - 1] != 0.0) {
+                pb = nav->ssr_ch[0][obs->sat - 1].pbias[pbcode - 1];
+            }
             if (ssrcode != CODE_NONE) {
-                if (nav->ssr_ch[0][obs->sat - 1].pbias[ssrcode - 1] != 0.0) {
-                    pb = nav->ssr_ch[0][obs->sat - 1].pbias[ssrcode - 1];
-                }
                 if (nav->ssr_ch[0][obs->sat - 1].cbias[ssrcode - 1] != 0.0) {
                     cb = nav->ssr_ch[0][obs->sat - 1].cbias[ssrcode - 1];
                 }
@@ -734,7 +757,7 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
             if (pb != 0.0) {
                 L[i] += pb;
                 trace(NULL, tl > 0 ? 4 : 4, "corr_meas: %s pbias %s obscode=L%s ssrcode=L%s pbias=%7.3f\n", tstr, satid,
-                      code2obs(obs->code[i]), code2obs(ssrcode), pb);
+                      code2obs(obs->code[i]), code2obs(pbcode), pb);
             } else if (sys != SYS_GLO && corr != CORR_GAL_HAS && corr != CORR_BDS_B2B) {
                 /* HAS Initial Service and PPP-B2b broadcast no phase biases; for float
                  * PPP the carrier is kept and the float ambiguity absorbs the satellite
@@ -953,7 +976,9 @@ static void detslp_ssr(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
         /* detect slip by discontinuity indicator */
         for (j = 0; j < rtk->opt.nf && j < NFREQ; j++) {
-            ssrcode = mcssr_sel_biascode(sys, obs[i].code[j]);
+            ssrcode = rtk->opt.correction == CORR_GAL_HAS
+                          ? has_sel_bias(nav->ssr_ch[0] + obs[i].sat - 1, sys, obs[i].code[j], 1)
+                          : mcssr_sel_biascode(sys, obs[i].code[j]);
             if (ssrcode == CODE_NONE) {
                 continue;
             }
@@ -1372,8 +1397,6 @@ static void satantpcv(const double* rs, const double* rr, const pcv_t* pcv, doub
     double ru[3], rz[3], eu[3], ez[3], nadir, cosa;
     int i;
 
-    return; /* disable for madoca-ppp */
-
     for (i = 0; i < 3; i++) {
         ru[i] = rr[i] - rs[i];
         rz[i] = -rs[i];
@@ -1461,13 +1484,13 @@ static int model_iono(gtime_t time, const double* pos, const double* azel, const
 }
 /* phase and code residuals --------------------------------------------------*/
 static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const double* dts, const double* var_rs,
-                   const int* svh, const double* dr, int* exc, const nav_t* nav, const double* x, const double* cov,
-                   rtk_t* rtk, double* v, double* H, double* R, double* azel, double* resrms) {
+                   const int* svh, const double* sat_pco, const double* dr, int* exc, const nav_t* nav, const double* x,
+                   const double* cov, rtk_t* rtk, double* v, double* H, double* R, double* azel, double* resrms) {
     prcopt_t* opt = &rtk->opt;
     double y, r, cdtr, bias, C = 0.0, rr[3], pos[3], e[3], dtdx[3] = {0.0}, L[NFREQ], P[NFREQ], Lc, Pc;
     double var[MAXOBS * 2 * NFREQ], dtrp = 0.0, dion = 0.0, vart = 0.0, vari = 0.0, freq, ifb, ifb_std, bias_std,
                                     dion_std, dtrp_std;
-    double dantr[NFREQPCV] = {0}, dants[NFREQPCV] = {0};
+    double dantr[NFREQPCV] = {0};
     double ve[MAXOBS * 2 * NFREQ] = {0}, vmax = 0, resc_rms = 0, resp_rms = 0, resc_ave = 0, resp_ave = 0;
     char str[32], satstr[6];
     int ne = 0, obsi[MAXOBS * 2 * NFREQ] = {0}, frqi[MAXOBS * 2 * NFREQ], maxobs, maxfrq, rej;
@@ -1487,6 +1510,8 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
     ecef2pos(rr, pos);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
+        double dants[NFREQPCV] = {0};
+
         sat = obs[i].sat;
         satno2id(sat, satstr);
 
@@ -1504,10 +1529,20 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             !model_iono(obs[i].time, pos, azel + i * 2, opt, sat, x, nav, &dion, &vari)) {
             continue;
         }
-        /* receiver antenna model */
+        /* Satellite antenna correction, in ANTEX frequency order. */
         if (opt->posopt[0]) {
-            satantpcv(rs + i * 6, rr, nav->pcvs + sat - 1, dants);
+            double dants_off[NFREQPCV] = {0}, dants_var[NFREQPCV] = {0};
+            if (sat_pco) {
+                for (k = 0; k < NFREQPCV; k++) {
+                    dants_off[k] = dot(e, sat_pco + 3 * (i * NFREQPCV + k), 3);
+                }
+            }
+            satantpcv(rs + i * 6, rr, nav->pcvs + sat - 1, dants_var);
+            for (k = 0; k < NFREQPCV; k++) {
+                dants[k] = dants_off[k] + dants_var[k];
+            }
         }
+        /* receiver antenna model */
         antmodel(opt->pcvr, opt->antdel[0], azel + i * 2, opt->posopt[1], dantr);
 
         /* phase windup model */
@@ -1614,8 +1649,8 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* variance */
-            var[nv] = varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, opt) + vart + SQR(C) * vari +
-                      opt->uraratio * var_rs[i];
+            var[nv] = ppp_varerr(obs[i].sat, sys, azel[1 + i * 2], j / 2, j % 2, obs[i].code[j / 2], opt) + vart +
+                      SQR(C) * vari + opt->uraratio * var_rs[i];
             if (sys == SYS_GLO && j % 2 == 1) {
                 var[nv] += VAR_GLO_IFB;
             }
@@ -1811,6 +1846,7 @@ static int test_hold_amb(rtk_t* rtk) {
 extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     const prcopt_t* opt = &rtk->opt;
     double *rs, *dts, *var, *v, *H, *R, *azel, *xp, *Pp, dr[3] = {0}, std[3] = {0.0};
+    double* sat_pco = NULL;
     double resrms[2] = {0}, resrms_ar[2] = {0};
     char str[32];
     int i, j, nv, info, svh[MAXOBS], exc[MAXOBS] = {0}, stat = SOLQ_SINGLE, ret;
@@ -1839,6 +1875,16 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
     if (rtk->opt.posopt[3]) {
         testeclipse(obs, n, nav, rs);
     }
+    /* Cache the ECEF offsets once; the receiver and LOS change in ppp_res(). */
+    if (opt->posopt[0] && opt->correction == CORR_IGS && opt->sateph == EPHOPT_PREC && opt->ionoopt == IONOOPT_EST) {
+        sat_pco = zeros(3 * NFREQPCV, n);
+        for (i = 0; i < n && i < MAXOBS; i++) {
+            int sat = obs[i].sat;
+            if (sat > 0 && sat <= MAXSAT && norm(rs + i * 6, 3) > 0.0 && !satexclude(sat, var[i], svh[i], opt)) {
+                satantpco(obs[0].time, obs + i, rs + i * 6, nav, sat_pco + 3 * i * NFREQPCV);
+            }
+        }
+    }
     /* earth tides correction */
     if (opt->tidecorr) {
         tidedisp(gpst2utc(obs[0].time), rtk->x, opt->tidecorr == 1 ? 1 : 7, &nav->erp, opt->odisp[0], dr);
@@ -1855,7 +1901,7 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
         matcpy(Pp, rtk->P, rtk->nx, rtk->nx);
 
         /* prefit residuals */
-        if (!(nv = ppp_res(0, obs, n, rs, dts, var, svh, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms))) {
+        if (!(nv = ppp_res(0, obs, n, rs, dts, var, svh, sat_pco, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms))) {
             trace(NULL, 2, "%s ppp (%d) no valid obs data\n", str, i + 1);
             break;
         }
@@ -1865,7 +1911,7 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
             break;
         }
         /* postfit residuals */
-        if (ppp_res(i + 1, obs, n, rs, dts, var, svh, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms)) {
+        if (ppp_res(i + 1, obs, n, rs, dts, var, svh, sat_pco, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms)) {
             matcpy(rtk->x, xp, rtk->nx, 1);
             matcpy(rtk->P, Pp, rtk->nx, rtk->nx);
             stat = SOLQ_PPP;
@@ -1878,7 +1924,7 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
     if (stat == SOLQ_PPP) {
         /* ambiguity resolution in ppp */
         if ((ret = ppp_ar(ctx, rtk, obs, n, exc, nav, azel, xp, Pp)) &&
-            ppp_res(9, obs, n, rs, dts, var, svh, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms_ar)) {
+            ppp_res(9, obs, n, rs, dts, var, svh, sat_pco, dr, exc, nav, xp, Pp, rtk, v, H, R, azel, resrms_ar)) {
             matcpy(rtk->xa, xp, rtk->nx, 1);
             matcpy(rtk->Pa, Pp, rtk->nx, rtk->nx);
 
@@ -1909,6 +1955,7 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
             trace(NULL, 3, "pppos(%4d): %s hold ambiguity nfix=%4d / %4d\n", __LINE__, str, rtk->nfix, rtk->opt.minfix);
         }
     }
+    free(sat_pco);
     free(rs);
     free(dts);
     free(var);

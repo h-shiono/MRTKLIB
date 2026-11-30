@@ -10,38 +10,16 @@
 
 ### Overview
 
-v0.7.6 re-organizes the TOML configuration vocabulary that MRTKLIB has carried
-since the v0.5.0 TOML migration. The change is broad but deliberately
-non-disruptive:
+v0.7.6 re-organizes the TOML configuration vocabulary that MRTKLIB has carried since the v0.5.0 TOML migration. The change is broad but deliberately non-disruptive:
 
-- **Old configs keep working.** Every renamed section/key is accepted through a
-  **deprecation alias**: the loader applies the value and prints a one-line
-  warning pointing at the new location. When both the old and new paths are
-  present, the new path wins. The full old → new mapping is reproduced in
-  [section 4](#4-deprecated-old-new-migration-table) below and in the
-  [configuration guide's migration section](../guide/configuration.md).
-- **Unknown keys warn instead of vanishing.** A key the loader does not
-  recognize now emits `TOML: unknown key [section].key (ignored)` instead of
-  silently falling back to a default — so a typo is visible rather than silently
-  ineffective.
-- **No results change for shipped/default configurations.** The redesign fixes
-  several *option-slot collisions* (two unrelated settings sharing one storage
-  slot in the positioning code), but none of these fixes alters the output of
-  any shipped `conf/` sample or default configuration.
-- **The generated config reference is now CI-gated.**
-  `docs/reference/config-options.md` is produced by
-  `scripts/docs/gen_config_ref.py`, and a new `config-ref` CI job fails the
-  build if the committed reference drifts from a fresh generator run.
+- **Old configs keep working.** Every renamed section/key is accepted through a **deprecation alias**: the loader applies the value and prints a one-line warning pointing at the new location. When both the old and new paths are present, the new path wins. The full old → new mapping is reproduced in [section 4](#4-deprecated-old-new-migration-table) below and in the [configuration guide's migration section](../guide/configuration.md).
+- **Unknown keys warn instead of vanishing.** A key the loader does not recognize now emits `TOML: unknown key [section].key (ignored)` instead of silently falling back to a default — so a typo is visible rather than silently ineffective.
+- **No results change for shipped/default configurations.** The redesign fixes several *option-slot collisions* (two unrelated settings sharing one storage slot in the positioning code), but none of these fixes alters the output of any shipped `conf/` sample or default configuration.
+- **The generated config reference is now CI-gated.** `docs/reference/config-options.md` is produced by `scripts/docs/gen_config_ref.py`, and a new `config-ref` CI job fails the build if the committed reference drifts from a fresh generator run.
 
-Alongside the configuration work, v0.7.6 also ships two positioning features:
-**receiver code-bias support** plus an opt-in uncorrected-pseudorange gate for
-IGS PPP-AR ([#263](https://github.com/h-shiono/MRTKLIB/issues/263)), and the
-**claslib periodic full-filter reset** ported to post-processing PPP-RTK
-([#264](https://github.com/h-shiono/MRTKLIB/issues/264)).
+Alongside the configuration work, v0.7.6 also ships two positioning features: **receiver code-bias support** plus an opt-in uncorrected-pseudorange gate for IGS PPP-AR ([#263](https://github.com/h-shiono/MRTKLIB/issues/263)), and the **claslib periodic full-filter reset** ported to post-processing PPP-RTK ([#264](https://github.com/h-shiono/MRTKLIB/issues/264)).
 
-This is the largest configuration-facing release to date. If you author or
-maintain `conf/` files by hand, read section 4 — every old path still loads, but
-re-saving a config always writes the new layout.
+This is the largest configuration-facing release to date. If you author or maintain `conf/` files by hand, read section 4 — every old path still loads, but re-saving a config always writes the new layout.
 
 ---
 
@@ -49,24 +27,16 @@ re-saving a config always writes the new layout.
 
 #### Sections regrouped by consumer
 
-The historical grab-bag `[receiver]` and `[server]` sections are dismantled and
-re-grouped by the engine that actually consumes each setting:
+The historical grab-bag `[receiver]` and `[server]` sections are dismantled and re-grouped by the engine that actually consumes each setting:
 
-- `[positioning.ppp]` — PPP-family options (satellite clock / phase bias, clock
-  jump, uncorrected-code gate, `options`, …).
+- `[positioning.ppp]` — PPP-family options (satellite clock / phase bias, clock jump, uncorrected-code gate, `options`, …).
 - `[positioning.relative]` — baseline / max-age / time-interpolation options.
 - `[positioning.spp]` — single-point-positioning options.
 - `[positioning.madoca]` — MADOCA-PPP options.
-- `[positioning.clas.*]` — CLAS PPP-RTK / VRS options, including
-  `[positioning.clas.ambiguities]`, `[positioning.clas.resilience]`, and
-  `[positioning.clas.adaptive_filter]`.
-- `[input.*]` — stream/format inputs (`[input.rinex]`, `[input.rtcm]`,
-  `[input.sbas]`).
+- `[positioning.clas.*]` — CLAS PPP-RTK / VRS options, including `[positioning.clas.ambiguities]`, `[positioning.clas.resilience]`, and `[positioning.clas.adaptive_filter]`.
+- `[input.*]` — stream/format inputs (`[input.rinex]`, `[input.rtcm]`, `[input.sbas]`).
 
-The former `[adaptive_filter]` section is nested as
-`[positioning.clas.adaptive_filter]` because it is consumed by the CLAS
-PPP-RTK / VRS engines only. All shipped `conf/` samples and docs use the new
-layout; old paths continue to load via the aliases in section 4.
+The former `[adaptive_filter]` section is nested as `[positioning.clas.adaptive_filter]` because it is consumed by the CLAS PPP-RTK / VRS engines only. All shipped `conf/` samples and docs use the new layout; old paths continue to load via the aliases in section 4.
 
 #### Other key changes
 
@@ -84,31 +54,21 @@ layout; old paths continue to load via the aliases in section 4.
 
 #### Receiver code bias in IGS PPP-AR ([#263](https://github.com/h-shiono/MRTKLIB/issues/263))
 
-Station-level OSB records in a Bias-SINEX product (matched against the RINEX
-marker name) are now applied to pseudoranges in the uncombined PPP-AR engine,
-with satellite-specific and system-wide fallback paths. Products without station
-records are unaffected.
+Station-level OSB records in a Bias-SINEX product (matched against the RINEX marker name) are now applied to pseudoranges in the uncombined PPP-AR engine, with satellite-specific and system-wide fallback paths. Products without station records are unaffected.
 
 #### `[positioning.ppp].drop_uncorrected_code` (opt-in, default off)
 
-A port of the MADOCALIB unbias gate: pseudoranges without an applicable code bias
-are excluded from the solution instead of entering it uncorrected. Carrier phase
-is retained. Off by default, so existing IGS PPP-AR runs are unchanged unless the
-option is enabled.
+A port of the MADOCALIB unbias gate: pseudoranges without an applicable code bias are excluded from the solution instead of entering it uncorrected. Carrier phase is retained. Off by default, so existing IGS PPP-AR runs are unchanged unless the option is enabled.
 
 #### `[positioning.clas.resilience].reset_interval` (opt-in, default off) ([#264](https://github.com/h-shiono/MRTKLIB/issues/264))
 
-claslib's periodic full-filter reset, ported into post-processing
-`ppp_rtk_pos()` and covered by a trace-checked regression test. Off by default.
+claslib's periodic full-filter reset, ported into post-processing `ppp_rtk_pos()` and covered by a trace-checked regression test. Off by default.
 
 ---
 
 ### 3. Option-slot collision fixes
 
-Several unrelated settings shared a single storage slot in the positioning code;
-each now has its own. **None of these changes the results of shipped/default
-configurations** — the fixes prevent cross-contamination that only manifested
-under non-default combinations.
+Several unrelated settings shared a single storage slot in the positioning code; each now has its own. **None of these changes the results of shipped/default configurations** — the fixes prevent cross-contamination that only manifested under non-default combinations.
 
 | Collision | Fix |
 |---|---|
@@ -118,18 +78,13 @@ under non-default combinations.
 | PPP day-boundary clock-jump compensation shared a slot with CLAS `iono_compensation`. | Now its own `[positioning.ppp].clock_jump` option (default off, as before) ([PR #278](https://github.com/h-shiono/MRTKLIB/pull/278)). |
 | CLAS atmosphere variance terms shared slots with the SPP C/N0 error model (`snr_max` / `snr_error`). | Now dedicated `[kalman_filter.measurement_error].ionosphere` / `troposphere` options; the ionosphere variance is applied in `est-adaptive` mode too ([PR #279](https://github.com/h-shiono/MRTKLIB/pull/279)). |
 
-An additional fix: rtkrcv previously printed every unknown-key warning twice (it
-loads the options file once for server options and once for system options). The
-unknown-key sweep now runs once per file fingerprint
-([PR #290](https://github.com/h-shiono/MRTKLIB/pull/290)).
+An additional fix: rtkrcv previously printed every unknown-key warning twice (it loads the options file once for server options and once for system options). The unknown-key sweep now runs once per file fingerprint ([PR #290](https://github.com/h-shiono/MRTKLIB/pull/290)).
 
 ---
 
 ### 4. Deprecated: old → new migration table
 
-The old paths below still load with a one-line warning; they are planned for
-removal in a future minor release. Re-saving a config always writes the new
-layout.
+The old paths below still load with a one-line warning; they are planned for removal in a future minor release. Re-saving a config always writes the new layout.
 
 | Old path | New path |
 |---|---|
@@ -154,11 +109,7 @@ layout.
 
 ### 5. Removed dead keys
 
-The keys below had no effect (or, for `position_uncertainty_*`, a wrong one), so
-there is no replacement; setting them now triggers the unknown-key warning
-([PR #271](https://github.com/h-shiono/MRTKLIB/pull/271),
-[#280](https://github.com/h-shiono/MRTKLIB/pull/280),
-[#283](https://github.com/h-shiono/MRTKLIB/pull/283)):
+The keys below had no effect (or, for `position_uncertainty_*`, a wrong one), so there is no replacement; setting them now triggers the unknown-key warning ([PR #271](https://github.com/h-shiono/MRTKLIB/pull/271), [#280](https://github.com/h-shiono/MRTKLIB/pull/280), [#283](https://github.com/h-shiono/MRTKLIB/pull/283)):
 
 | Removed key | Note |
 |---|---|
@@ -173,47 +124,22 @@ there is no replacement; setting them now triggers the unknown-key warning
 
 ### 6. Validation
 
-A five-perspective pre-release review (config loader, algorithm safety,
-config-sweep, docs, tests) was run against the series. The deprecation aliases
-and unknown-key warning are locked in by a new `t_toml` unit test
-([#286](https://github.com/h-shiono/MRTKLIB/issues/286),
-[PR #288](https://github.com/h-shiono/MRTKLIB/pull/288)–[#290](https://github.com/h-shiono/MRTKLIB/pull/290)),
-and the new `[positioning.clas.resilience].reset_interval` path is covered by a
-trace-checked regression test.
+A five-perspective pre-release review (config loader, algorithm safety, config-sweep, docs, tests) was run against the series. The deprecation aliases and unknown-key warning are locked in by a new `t_toml` unit test ([#286](https://github.com/h-shiono/MRTKLIB/issues/286), [PR #288](https://github.com/h-shiono/MRTKLIB/pull/288)–[#290](https://github.com/h-shiono/MRTKLIB/pull/290)), and the new `[positioning.clas.resilience].reset_interval` path is covered by a trace-checked regression test.
 
-**Test suite:** 114/115 on the release gate — the only failure is the known
-environment-dependent `madocalib_pppar_ion_check` (LAPACK-vs-reference
-tolerance), which reproduces on a clean `develop` build. The RT CLAS reference
-relocation ([PR #282](https://github.com/h-shiono/MRTKLIB/pull/282)) removes the
-parallel-`ctest` port-collision false failures previously seen in `rtkrcv_rt`
-tests.
+**Test suite:** 114/115 on the release gate — the only failure is the known environment-dependent `madocalib_pppar_ion_check` (LAPACK-vs-reference tolerance), which reproduces on a clean `develop` build. The RT CLAS reference relocation ([PR #282](https://github.com/h-shiono/MRTKLIB/pull/282)) removes the parallel-`ctest` port-collision false failures previously seen in `rtkrcv_rt` tests.
 
 ---
 
 ### Compatibility & migration
 
-No positioning-algorithm, matrix, physical-constant, or test-tolerance changes.
-Existing configurations continue to run: every renamed path loads through a
-deprecation alias (with a one-line warning pointing at the new location), and the
-option-slot collision fixes leave shipped/default configurations bit-for-bit
-unchanged. To migrate, either follow the table in
-[section 4](#4-deprecated-old-new-migration-table) or simply re-save each config
-— saved configs always use the new layout. See the
-[configuration guide's migration section](../guide/configuration.md) for a
-worked walkthrough.
+No positioning-algorithm, matrix, physical-constant, or test-tolerance changes. Existing configurations continue to run: every renamed path loads through a deprecation alias (with a one-line warning pointing at the new location), and the option-slot collision fixes leave shipped/default configurations bit-for-bit unchanged. To migrate, either follow the table in [section 4](#4-deprecated-old-new-migration-table) or simply re-save each config — saved configs always use the new layout. See the [configuration guide's migration section](../guide/configuration.md) for a worked walkthrough.
 
 ### Issues / PRs
 
-- [PR #291](https://github.com/h-shiono/MRTKLIB/pull/291) — release PR for
-  v0.7.6.
-- Series [PRs #256–#290](https://github.com/h-shiono/MRTKLIB/pull/290) — the TOML
-  configuration redesign, config-reference CI gate, IGS PPP-AR receiver code bias
-  ([#263](https://github.com/h-shiono/MRTKLIB/issues/263)), and the CLAS periodic
-  filter reset ([#264](https://github.com/h-shiono/MRTKLIB/issues/264)).
+- [PR #291](https://github.com/h-shiono/MRTKLIB/pull/291) — release PR for v0.7.6.
+- Series [PRs #256–#290](https://github.com/h-shiono/MRTKLIB/pull/290) — the TOML configuration redesign, config-reference CI gate, IGS PPP-AR receiver code bias ([#263](https://github.com/h-shiono/MRTKLIB/issues/263)), and the CLAS periodic filter reset ([#264](https://github.com/h-shiono/MRTKLIB/issues/264)).
 
 ### References
 
-- [Configuration guide](../guide/configuration.md) — including the migration
-  section for the v0.7.6 layout.
-- `docs/reference/config-options.md` — the CI-gated generated configuration
-  reference.
+- [Configuration guide](../guide/configuration.md) — including the migration section for the v0.7.6 layout.
+- `docs/reference/config-options.md` — the CI-gated generated configuration reference.

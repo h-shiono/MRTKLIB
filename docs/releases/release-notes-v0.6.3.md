@@ -10,14 +10,9 @@
 
 ### Overview
 
-MRTKLIB now supports the NTRIP v2 protocol (RTCM 10410.1) alongside the
-existing v1 implementation. NTRIP v2 uses standard HTTP/1.1 with chunked
-transfer encoding, replacing the non-standard ICY/HTTP/1.0 protocol of v1.
+MRTKLIB now supports the NTRIP v2 protocol (RTCM 10410.1) alongside the existing v1 implementation. NTRIP v2 uses standard HTTP/1.1 with chunked transfer encoding, replacing the non-standard ICY/HTTP/1.0 protocol of v1.
 
-By default, new connections use **auto-detection**: the client sends a v2
-request first and transparently falls back to v1 if the caster does not
-support it. Per-stream version override is available via the `?ver=N`
-query parameter.
+By default, new connections use **auto-detection**: the client sends a v2 request first and transparently falls back to v1 if the caster does not support it. Per-stream version override is available via the `?ver=N` query parameter.
 
 ---
 
@@ -60,8 +55,7 @@ query parameter.
 
 #### Documentation
 
-- New **NTRIP Streams** guide (`docs/guide/ntrip.md`) covering path format,
-  version selection, TLS tunnel setup with stunnel/socat, and troubleshooting
+- New **NTRIP Streams** guide (`docs/guide/ntrip.md`) covering path format, version selection, TLS tunnel setup with stunnel/socat, and troubleshooting
 
 ---
 

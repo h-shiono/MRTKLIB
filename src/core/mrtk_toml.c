@@ -119,6 +119,7 @@ static const toml_map_t toml_mapping[] = {
 
     /* ── rejection ─────────────────────────────────────────────────────────── */
     {"rejection", "innovation", "pos2-rejionno"},
+    {"rejection", "code_innovation", "pos2-rejcode"},
     {"rejection", "l1_l2_residual", "pos2-rejionno1"},
     {"rejection", "dispersive", "pos2-rejionno2"},
     {"rejection", "non_dispersive", "pos2-rejionno3"},
@@ -141,6 +142,7 @@ static const toml_map_t toml_mapping[] = {
     {"kalman_filter.measurement_error", "code_phase_ratio_L1", "stats-eratio1"},
     {"kalman_filter.measurement_error", "code_phase_ratio_L2", "stats-eratio2"},
     {"kalman_filter.measurement_error", "code_phase_ratio_L5", "stats-eratio3"},
+    {"kalman_filter.measurement_error", "semicodeless_code_factor", "stats-semicodeless"},
     {"kalman_filter.measurement_error", "phase", "stats-errphase"},
     {"kalman_filter.measurement_error", "phase_elevation", "stats-errphaseel"},
     {"kalman_filter.measurement_error", "phase_baseline", "stats-errphasebl"},

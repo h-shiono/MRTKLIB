@@ -1,0 +1,5 @@
+# Test overlay for the GPS-only IGS PPP-AR cases (#616): 3034 tracks L2 as
+# semi-codeless C2W, ~1.7x noisier than C1C. Equal code weights shift the
+# WL-only position by ~5 cm on the sparse GPS-only geometry.
+[kalman_filter.measurement_error]
+semicodeless_code_factor = 1.5

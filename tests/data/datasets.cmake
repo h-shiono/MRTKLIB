@@ -11,6 +11,11 @@
 # section of CMakeLists.txt and docs/design/gal-has.md §11.
 mrtk_dataset(has-v1 SHA256 15d2723e6c9d0cea4ca26ec9af2d3a4776b62dda1efadd1b52b4a1cdbd2d5022)
 
+# Galileo HAS v2: has-v1 (G5P3162a_15m.sbf, byte-identical) plus one hour of the
+# kubolab mosaic-G5 capture of 2026-10-23 for the post and real-time tests
+# (G5P3296u_has.sbf + .tag); see tests/data/has/README.md (#473).
+mrtk_dataset(has-v2 SHA256 da75f5e8ab2cafe3c150d498b8dfa5a901fe32bebe5bfbc96e9cc3a0f2bf581b)
+
 # QZSS L6 handover: five 15-min windows (NEO-D9C UBX + mosaic-G5 SBF, mosaic-CLAS
 # SBF), DOY 2026-286; see tests/data/handover/README.md (#372).
 mrtk_dataset(handover-v1 SHA256 2690ac610a3696731dcfa629d2f98a9dfd54fef9126ae9b6de5c3349a3792fe9)
@@ -39,3 +44,8 @@ mrtk_dataset(southpan-v1 SHA256 cf55f6ce2ffb900606078cd2366d0ccf4a843fb7707c8709
 # 2026-10-11, 200 s around a ~50 s signal blockage); see
 # tests/data/rtksvr_empty/README.md (#382).
 mrtk_dataset(rtksvr_empty-v1 SHA256 3ccc8f3ca8b4711356f41ce9ba6ba43ea5823fbb022452480e88b8b49ce01f0a)
+
+# DATAGNSS MA-10P (D10P RTCM3 + QZS-6C DGS L6): CLAS L6D, vendor station 203,
+# 2026-11-25 (30 min + the 5 min test cut), and a 5 min MADOCA-PPP L6E capture,
+# both recorded by DATAGNSS; see tests/data/ma10p_dgs/README.md (#570).
+mrtk_dataset(ma10p_dgs-v1 SHA256 72c325c2359c745359a207e2b88acf70a226c59dcafedc83813cce0d29232442)

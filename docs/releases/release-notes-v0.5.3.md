@@ -8,9 +8,7 @@
 
 ## Overview
 
-v0.5.3 applies `clang-format` to the entire codebase (116 files) to establish
-a consistent, machine-enforced code style.  No functional or algorithmic changes.
-All 56/56 non-realtime tests pass with identical output.
+v0.5.3 applies `clang-format` to the entire codebase (116 files) to establish a consistent, machine-enforced code style.  No functional or algorithmic changes. All 56/56 non-realtime tests pass with identical output.
 
 ---
 
@@ -18,8 +16,7 @@ All 56/56 non-realtime tests pass with identical output.
 
 ### Style — Full clang-format application
 
-All `.c` and `.h` files under `src/`, `apps/`, and `include/` have been
-formatted with `clang-format` using the project's `.clang-format` configuration:
+All `.c` and `.h` files under `src/`, `apps/`, and `include/` have been formatted with `clang-format` using the project's `.clang-format` configuration:
 
 ```yaml
 BasedOnStyle: Google
@@ -38,8 +35,7 @@ Key formatting effects:
 
 ### Idempotency verified
 
-Re-running `clang-format --dry-run --Werror` on all files produces zero
-violations, confirming the formatting is stable.
+Re-running `clang-format --dry-run --Werror` on all files produces zero violations, confirming the formatting is stable.
 
 ---
 

@@ -193,12 +193,18 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "PPP-RTK, VRS",
         "Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections.",
     ),
-    "pos1-posopt11": ("PPP-RTK, VRS", "GPS frequency pair selection for CLAS processing."),
+    "pos1-posopt11": (
+        "PPP-RTK, VRS",
+        "GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2).",
+    ),
     "pos1-posopt12": (
         "SSR2OSR",
         "Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model.",
     ),
-    "pos1-posopt13": ("PPP-RTK, VRS", "QZS frequency pair selection for CLAS processing."),
+    "pos1-posopt13": (
+        "PPP-RTK, VRS",
+        "QZS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists QZS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2).",
+    ),
     "pos1-tidecorr": (
         "PPP, PPP-RTK, VRS",
         "Tidal displacement correction. Option `solid+otl-clasgrid+pole` uses CLAS grid-based ocean tide loading.",
@@ -299,13 +305,25 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "pos2-arfilter": ("RTK, PPP-RTK", "Exclude newly-locked satellites that degrade the AR ratio."),
     # ── ambiguity_resolution.hold ────────────────────────────────────────────
     "pos2-varholdamb": (
-        "PPP-RTK, VRS",
-        "Variance of held ambiguity pseudo-observation (cyc\u00b2). Controls how tightly held ambiguities constrain the filter.",
+        "RTK, PPP-RTK, VRS",
+        "Variance of held ambiguity pseudo-observation (cyc\u00b2). Controls how tightly held"
+        " ambiguities constrain the filter. Unset: 0.001. RTK and PPP-RTK use 0.001 for values"
+        " <= 0 (a `.conf` saved by an older `mrtk run` may carry 0); VRS uses the value as given.",
     ),
     # ── rejection ────────────────────────────────────────────────────────────
     "pos2-rejionno": (
-        "RTK, PPP",
-        "Innovation (pre-fit residual) threshold (m). Observations exceeding this are rejected.",
+        "RTK, PPP, PPP-RTK",
+        "Innovation (pre-fit residual) threshold. Observations exceeding this are rejected."
+        " RTK (m): carrier phase, and pseudorange unless `code_innovation` is set; 0 disables"
+        " the test. PPP (m): all residuals. PPP-RTK: fallback (\u03c3) for each of"
+        " `l1_l2_residual`, `dispersive` and `non_dispersive` left at 0; positive per-component"
+        " thresholds stay active when this is 0."
+        " Legacy names `pos2-rejionno`, `pos2-rejphase` (demo5, read only).",
+    ),
+    "pos2-rejcode": (
+        "DGPS, RTK",
+        "Pseudorange double-difference innovation threshold (m). Unset: same as `innovation`;"
+        " 0: no pseudorange innovation test.",
     ),
     "pos2-rejionno1": ("PPP-RTK, VRS", "L1/L2 residual rejection threshold (\u03c3)."),
     "pos2-rejionno2": (
@@ -350,6 +368,13 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "stats-eratio2": ("All", "Code/phase measurement error ratio for L2."),
     "stats-eratio3": ("All", "Code/phase measurement error ratio for L5."),
+    "stats-semicodeless": (
+        "PPP",
+        "Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), "
+        "applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with "
+        '`ionosphere = "dual-freq"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is '
+        "clearly noisier than C1C in the data (#616).",
+    ),
     "stats-errphase": (
         "All",
         "Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + phase_elevation / sin(el).",
@@ -594,7 +619,7 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "the dual-channel correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) "
         "and VRS-RTK, and to real-time `mrtk run` "
         "([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an "
-        "L6 transmit pattern — two `clas` input streams, or one UBX/SBF stream carrying both "
+        "L6 transmit pattern — two `clas` input streams, or one UBX/SBF/DGS stream carrying both "
         "patterns. Enabled by default in the real-time CLAS configs; an epoch in which only one "
         "channel has corrections is served from that channel, so a satellite handover on one "
         "pattern does not interrupt positioning.",
@@ -892,7 +917,7 @@ def main() -> int:
     )
     lines.append("| `path` | string | Stream path (serial device, file path, or URL) |")
     lines.append(
-        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` |"
+        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |"
     )
     lines.append("| `nmeareq` | boolean | Send NMEA position request to stream |")
     lines.append("| `nmealat` | float | NMEA request latitude (degrees) |")

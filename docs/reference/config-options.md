@@ -106,9 +106,9 @@ TOML section: `[positioning.corrections]`
 | `shapiro_delay` | boolean | PPP-RTK, VRS | Apply relativistic Shapiro time delay correction. |
 | `exclude_qzs_ref` | boolean | PPP-RTK, VRS | Exclude QZS satellites from reference satellite selection in DD processing. |
 | `no_phase_bias_adj` | boolean | PPP-RTK, VRS | Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections. |
-| `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
+| `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `snr_fixed` | integer | SSR2OSR | Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model. |
-| `qzs_frequency` | enum | PPP-RTK, VRS | QZS frequency pair selection for CLAS processing. `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
+| `qzs_frequency` | enum | PPP-RTK, VRS | QZS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists QZS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `tidal_correction` | enum | PPP, PPP-RTK, VRS | Tidal displacement correction. Option `solid+otl-clasgrid+pole` uses CLAS grid-based ocean tide loading. `off` · `on` · `otl` · `solid+otl-clasgrid+pole` |
 
 ## Positioning — SPP
@@ -193,7 +193,7 @@ TOML section: `[positioning.clas.resilience]`
 |:---------|:-----|:------|:------------|
 | `max_obs_loss` | float | PPP-RTK | Maximum observation gap duration before filter reset (s). |
 | `float_count` | integer | PPP-RTK, VRS | Number of float epochs before triggering filter reset. |
-| `l6_merge` | integer | PPP-RTK, VRS | L6 message merge mode for CLAS corrections, across the two CLAS transmit pattern channels. `0` = off (channel 0 only). `1` = merge, choosing the per-satellite channel with more valid observations. `2` = merge with load-balanced channel choice. Applies to post-processing PPP-RTK (since the dual-channel correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) and VRS-RTK, and to real-time `mrtk run` ([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an L6 transmit pattern — two `clas` input streams, or one UBX/SBF stream carrying both patterns. Enabled by default in the real-time CLAS configs; an epoch in which only one channel has corrections is served from that channel, so a satellite handover on one pattern does not interrupt positioning. |
+| `l6_merge` | integer | PPP-RTK, VRS | L6 message merge mode for CLAS corrections, across the two CLAS transmit pattern channels. `0` = off (channel 0 only). `1` = merge, choosing the per-satellite channel with more valid observations. `2` = merge with load-balanced channel choice. Applies to post-processing PPP-RTK (since the dual-channel correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) and VRS-RTK, and to real-time `mrtk run` ([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an L6 transmit pattern — two `clas` input streams, or one UBX/SBF/DGS stream carrying both patterns. Enabled by default in the real-time CLAS configs; an epoch in which only one channel has corrections is served from that channel, so a satellite handover on one pattern does not interrupt positioning. |
 | `reset_interval` | integer | PPP-RTK, VRS | Regular filter reset interval (s). 0 = disabled. |
 
 ## Positioning — CLAS Adaptive Filter
@@ -269,7 +269,7 @@ TOML section: `[ambiguity_resolution.hold]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `variance` | float | PPP-RTK, VRS | Variance of held ambiguity pseudo-observation (cyc²). Controls how tightly held ambiguities constrain the filter. |
+| `variance` | float | RTK, PPP-RTK, VRS | Variance of held ambiguity pseudo-observation (cyc²). Controls how tightly held ambiguities constrain the filter. Unset: 0.001. RTK and PPP-RTK use 0.001 for values <= 0 (a `.conf` saved by an older `mrtk run` may carry 0); VRS uses the value as given. |
 
 ## Rejection Criteria
 
@@ -277,7 +277,8 @@ TOML section: `[rejection]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `innovation` | float | RTK, PPP | Innovation (pre-fit residual) threshold (m). Observations exceeding this are rejected. |
+| `innovation` | float | RTK, PPP, PPP-RTK | Innovation (pre-fit residual) threshold. Observations exceeding this are rejected. RTK (m): carrier phase, and pseudorange unless `code_innovation` is set; 0 disables the test. PPP (m): all residuals. PPP-RTK: fallback (σ) for each of `l1_l2_residual`, `dispersive` and `non_dispersive` left at 0; positive per-component thresholds stay active when this is 0. Legacy names `pos2-rejionno`, `pos2-rejphase` (demo5, read only). |
+| `code_innovation` | float | DGPS, RTK | Pseudorange double-difference innovation threshold (m). Unset: same as `innovation`; 0: no pseudorange innovation test. |
 | `l1_l2_residual` | float | PPP-RTK, VRS | L1/L2 residual rejection threshold (σ). |
 | `dispersive` | float | PPP-RTK, VRS | Dispersive (ionospheric) residual rejection threshold (σ). |
 | `non_dispersive` | float | PPP-RTK, VRS | Non-dispersive (geometric) residual rejection threshold (σ). |
@@ -315,6 +316,7 @@ TOML section: `[kalman_filter.measurement_error]`
 | `code_phase_ratio_L1` | float | All | Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100. |
 | `code_phase_ratio_L2` | float | All | Code/phase measurement error ratio for L2. |
 | `code_phase_ratio_L5` | float | All | Code/phase measurement error ratio for L5. |
+| `semicodeless_code_factor` | float | PPP | Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with `ionosphere = "dual-freq"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than C1C in the data (#616). |
 | `phase` | float | All | Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + phase_elevation / sin(el). |
 | `phase_elevation` | float | All | Elevation-dependent carrier phase error coefficient (m). |
 | `phase_baseline` | float | RTK | Baseline-length-dependent phase error (m/10km). Proportional to rover–base distance. |
@@ -508,7 +510,7 @@ path = "rover.log"
 |:----|:-----|:------------|
 | `type` | string | Stream type: `serial` · `file` · `tcpsvr` · `tcpcli` · `ntrip` · `off` |
 | `path` | string | Stream path (serial device, file path, or URL) |
-| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` |
+| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |
 | `nmeareq` | boolean | Send NMEA position request to stream |
 | `nmealat` | float | NMEA request latitude (degrees) |
 | `nmealon` | float | NMEA request longitude (degrees) |

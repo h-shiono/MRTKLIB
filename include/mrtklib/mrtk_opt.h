@@ -199,6 +199,8 @@ typedef struct prcopt_t {         /* processing options type */
                                   /* (0:pos in prcopt,  1:average of single pos, */
                                   /*  2:read from file, 3:rinex header, 4:rtcm pos) */
     double eratio[NFREQ];         /* code/phase error ratio */
+    double semicodeless_fact;     /* PPP code sigma factor for GPS semi-codeless P(Y) */
+                                  /* tracking (L1P/Y/W, L2P/Y/W/D) (1.0: off) */
     double err[8];                /* measurement error factor */
                                   /* [0]:reserved */
                                   /* [1-3]:error factor a/b/c of phase (m) */
@@ -335,6 +337,10 @@ typedef struct prcopt_t {         /* processing options type */
     char bds3igso[256]; /* BDS-3 IGSO satellites ("": C06-C08) */
     int bds2prn_set;    /* bds2prn given by the configuration (0: not given, see bds2prn_warning()) */
     char bdsgeo[256];   /* BDS-3 GEO satellites, PPP-B2b transmitters ("": C01-C04; #417, appended) */
+
+    /* RTK code innovation threshold (#563, appended for ABI stability). maxinno is the
+     * phase threshold in RTK; PPP / PPP-RTK keep using maxinno for all residuals. */
+    double maxinno_code; /* reject threshold of code DD innovation (m); <0: same as maxinno, 0: off */
 } prcopt_t;
 
 /* enhanced_spp_seed profiles (applied to the PPP-RTK/VRS a-priori SPP seed only).

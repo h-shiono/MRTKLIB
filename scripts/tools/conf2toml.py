@@ -117,6 +117,8 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("pos2-varholdamb", "ambiguity_resolution.hold", "variance", "float"),
     # ── rejection ────────────────────────────────────────────────────────────
     ("pos2-rejionno", "rejection", "innovation", "float"),
+    ("pos2-rejphase", "rejection", "innovation", "float"),  # alias (demo5)
+    ("pos2-rejcode", "rejection", "code_innovation", "float"),
     ("pos2-rejionno1", "rejection", "l1_l2_residual", "float"),
     ("pos2-rejionno2", "rejection", "dispersive", "float"),
     ("pos2-rejionno3", "rejection", "non_dispersive", "float"),
@@ -136,6 +138,7 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("stats-eratio1", "kalman_filter.measurement_error", "code_phase_ratio_L1", "float"),
     ("stats-eratio2", "kalman_filter.measurement_error", "code_phase_ratio_L2", "float"),
     ("stats-eratio3", "kalman_filter.measurement_error", "code_phase_ratio_L5", "float"),
+    ("stats-semicodeless", "kalman_filter.measurement_error", "semicodeless_code_factor", "float"),
     ("stats-errphase", "kalman_filter.measurement_error", "phase", "float"),
     ("stats-errphaseel", "kalman_filter.measurement_error", "phase_elevation", "float"),
     ("stats-errphasebl", "kalman_filter.measurement_error", "phase_baseline", "float"),
@@ -295,7 +298,7 @@ ENUM_DEFS: dict[str, dict[int, str]] = {}
 _ENUM_STRINGS = {
     "MODOPT": "0:single,1:dgps,2:kinematic,3:static,4:movingbase,5:fixed,6:ppp-kine,7:ppp-static,8:ppp-fixed,9:ppp-rtk,10:ssr2osr,11:ssr2osr-fixed,12:vrs-rtk",
     "FRQOPT": "1:l1,2:l1+2,3:l1+2+3,4:l1+2+3+4,5:l1+2+3+4+5",
-    "FRQOPT2": "1:l1,2:l1+l2,3:l1+l5,4:l1+l2+l5,5:l1+l5(l2)",
+    "FRQOPT2": "0:auto,1:l1,2:l1+l2,3:l1+l5,4:l1+l2+l5,5:l1+l5(l2)",
     "TYPOPT": "0:forward,1:backward,2:combined",
     "IONOPT": "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc,9:est-adaptive",
     "TRPOPT": "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad",

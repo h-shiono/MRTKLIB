@@ -1,4 +1,4 @@
-# Kinematic Positioning Benchmark (PPC-Dataset)
+# Kinematic Positioning Benchmark (PPC-Dataset, UrbanNav, GICI)
 
 This benchmark evaluates MRTKLIB's kinematic (vehicle-mounted) positioning
 performance using the open-data [PPC2024 (Precise Positioning Challenge)][ppc]
@@ -13,6 +13,10 @@ config sets the [`correction`](../design/configuration.md) axis explicitly:
 | MADOCA | PPP | `qzs-madoca` | QZSS L6E (MADOCA-PPP) |
 | RTK | Kinematic RTK | `none` | Rover + base station RINEX |
 | single | SPP (single-point) | `none` | Broadcast ephemeris only (`base.nav`) |
+
+RTK is also benchmarked on the UrbanNav Tokyo drives and, held out, on the
+GICI Shanghai drives; see [UrbanNav Tokyo (RTK)](#urbannav-tokyo-rtk) and
+[GICI Shanghai (RTK, validation and held out)](#gici-shanghai-rtk-validation-and-held-out).
 
 > **Note:** This benchmark is intentionally excluded from the regular CTest
 > suite because it requires large external datasets.  Run it on demand.
@@ -215,6 +219,405 @@ was added in v0.7.7, so the earlier tables below do not carry it.
 **TTFF column:**
 - CLAS / RTK: first epoch of a ≥30-consecutive Q=4 run (shown on FIX row)
 - MADOCA: first epoch of a ≥30-consecutive sub-30 cm run (shown on PPP row)
+
+### PPC official score
+
+After the tier table, `run_benchmark.py` prints the **PPC official score**
+for each case and an overall score per mode. `compare_ppc.py` prints the same
+score for a single file. It is the metric of the PPC-Dataset rules, so use it
+when comparing with other libraries.
+
+- At each reference epoch, the latest solution at or before that epoch is
+  held, whatever its quality flag. Epochs with no solution yet count as
+  failures.
+- The score is the share of the travelled reference distance on which the 3D
+  error is at most 0.5 m.
+- The distance of each epoch is the distance from the previous reference
+  position. The PPC2024 organizers use reference speed × time; on the six runs
+  the two give per-run scores within 0.1 pt.
+- Two overall scores are printed. `overall, sum` divides summed distances,
+  treating the six runs as one long drive, as rtklibexplorer's
+  `score_ppc_sol.py` does (the convention of published comparison tables).
+  `overall, mean` averages the per-run scores, as the PPC2024 organizers
+  describe. With `rtk.toml` on develop 30fc0c01 they are 47.1 % and 44.5 %
+  (37.6 % and 37.1 % on 9b3a220, before the RTK SPP-seed fix #577).
+- `--skip-epochs` does not apply.
+
+The tier metrics are 2D, quality-filtered and skip the first epochs, so they
+do not reproduce this number.
+
+The same table carries three reliability columns. Holding the latest solution
+hides a solver that stopped, so these are counted on the epochs at which a new
+solution was expected: the reference epochs that fall on the rover
+observation grid, its interval and epoch phase read from the rover RINEX file
+(`--obs`, or `--interval` / `--phase`, in `compare_ppc.py`). The grid never
+comes from the solutions, which would hide gaps. A gap in the reference
+itself also ends a `longest` run.
+
+| Column | Meaning |
+|--------|---------|
+| `missing` | Share of expected-solution epochs without a solution |
+| `misfix3d` | Share of integer-fixed epochs (NMEA GGA quality 4) with 3D error > 0.5 m. Not the 2D 30 cm `misfix` of the progress line. |
+| `longest` | Longest run of consecutive `misfix3d` epochs, in seconds. A missing epoch ends a run. |
+
+#### Fix reliability table
+
+An epoch rate counts one long misfix as many failures (a 20 s misfix at
+10 Hz is 200 epochs), and `misfix3d` is conditional on a fix, so a solver
+that rarely fixes can look reliable. A second table, **Fix reliability**,
+gives the fixes as a share of all expected epochs and counts misfixes as
+events. It uses the same grid and the same 0.5 m 3D bound, and covers the
+integer-fixing modes (RTK, CLAS).
+
+"Misfix" here means a fixed solution beyond 0.5 m. It is a position-error
+proxy: the benchmark does not check the integer ambiguities themselves.
+
+A **misfix event** starts at a misfixed epoch and lasts until the next correct
+fix. Float, missing and further misfixed epochs in between belong to the same
+event, so a float epoch inside a long misfix does not split it. An event ends
+in one of three ways:
+
+- **recovered** at a correct fix;
+- **censored** by a gap in the reference (grid epochs more than 1.5 intervals
+  apart), where recovery cannot be observed;
+- **unrecovered**, still open at the end of the run (at most one per run).
+
+Time and distance across a reference gap are not evaluated.
+
+| Column | Meaning |
+|--------|---------|
+| `cfix` | Correct-fix rate: fixed epochs with 3D error ≤ 0.5 m, as a share of all expected epochs (missing epochs included) |
+| `mfixdst` | Share of the evaluated trajectory length on misfixed epochs. The distance between consecutive grid epochs is credited to the later epoch, as in the score. |
+| `events` | Misfix events |
+| `ev/h` | Misfix events per evaluated hour (grid epochs × grid interval) |
+| `span50` / `span95` / `spanmax` | Event span, from its first to its last misfixed epoch (one interval for a single misfixed epoch): median, 95th percentile (nearest rank), maximum |
+| `rec50` / `recmax` | Recovery time, from an event's last misfixed epoch to the correct fix that ends it: median and maximum over the recovered events |
+| `cens` | Events censored by a reference gap |
+| `unrec` | Events still open at the end of the run |
+
+`longest` in the score table keeps its definition (consecutive misfixed
+epochs only), so it can be shorter than `spanmax`. The `overall (pooled)` row
+adds up the scored runs, weighting epochs by the grid interval (5 Hz and 10 Hz
+runs count by time). Like the score, it is shown as `incomplete` when a run of
+the mode was not scored.
+
+#### Run records (JSON)
+
+Each run writes two files to `--out-dir`, named `<dataset>_<mode>`, plus
+`_subset` for a `--case` run, so that a partial run does not overwrite the
+records of a full one:
+
+- `<stem>_manifest.json` records what produced the numbers:
+  - the MRTKLIB state at the start of the run: commit, `git describe`, and the
+    modified tracked files;
+  - the solver binary of this run: path, `--version` and SHA-256;
+  - the SHA-256 of the benchmark scripts, the command-line options, and
+    whether the run completed;
+  - per case and mode: the status (`ok` / `fail` / `skip`, with the reason
+    and the missing inputs of a skip), whether the solution came from the
+    cache, its solver record (below), the reference with its SHA-256 and the
+    offset applied, and the solution file with its SHA-256.
+
+  Failed and skipped cases are listed, not dropped. A run that stops early
+  still writes its records, marked incomplete.
+- `<stem>_results.json` holds every scalar metric per case and mode:
+  - the score and its reference variants, as good and total distance;
+  - the grid interval and phase;
+  - the reliability metrics above, including the list of misfix events
+    (start, span, misfix time, recovery time, how it ended);
+  - the tier statistics.
+
+  NaN is written as `null`.
+
+Each solution also gets a **solver record**, `<solution>.run.json`, written when
+it is solved. It holds:
+
+- the solver binary (`--version`, SHA-256);
+- each configuration, and each file named inside it (antenna, grid and table
+  files), with its SHA-256;
+- the input files with their SHA-256;
+- the time span.
+
+Without `--force`, a cached solution is reused only when its record equals the
+one of the current run. Otherwise the case is solved again (`[stale]`), so a
+rebuilt solver never inherits old solutions. The manifest copies the record of
+the solution actually scored. Solutions from before this record existed are
+solved again once.
+
+Runs that do not produce a score are not dropped from the overall:
+
+- A run that completes without a usable solution scores 0 over its full
+  distance.
+- If a run fails (solver error, no output, or skipped for missing inputs),
+  the overall of its mode is shown as `incomplete` instead of a number over
+  the remaining runs.
+
+---
+
+## UrbanNav Tokyo (RTK)
+
+A second RTK data set next to PPC: the Tokyo drives of
+[UrbanNav](https://github.com/IPNL-POLYU/UrbanNavDataset) (MIT licence), two
+drives (Odaiba, Shinjuku, 2018-12-19), each recorded with two rover receivers
+against one Trimble NetR9 base. PPC uses a single receiver pair; UrbanNav adds
+a low-cost receiver.
+
+| Case | Rover | Observation rate | Reference |
+|------|-------|------------------|-----------|
+| `odaiba_f9p`, `shinjuku_f9p` | u-blox F9P | 5 Hz | 10 Hz |
+| `odaiba_trimble`, `shinjuku_trimble` | Trimble NetR9 | 10 Hz | 10 Hz |
+
+### Getting the data
+
+The archive (`Tokyo_Data.zip`, ~6.4 GB) is mostly LiDAR bags.
+`download_urbannav.py` reads it over HTTP range requests and extracts only the
+GNSS files (~290 MB) into `data/benchmark/urbannav/Tokyo_Data/`. The data are
+not redistributed by MRTKLIB.
+
+```bash
+python scripts/benchmark/download_urbannav.py
+python scripts/benchmark/run_benchmark.py --dataset urbannav
+```
+
+`--dataset urbannav` runs RTK (or `--mode single`); the data predate the L6
+archives.
+
+### Configuration
+
+The cases use the same `rtk.toml` as PPC, plus:
+
+- `urbannav.toml`: the base coordinate and antenna types come from the RINEX
+  headers.
+- `urbannav_f9p.toml` (F9P cases only): the F9P's own signal list.
+  `rtk.toml`'s list (GPS L2W, Galileo E5a) does not match the F9P, and a
+  configured code the rover does not track drops that band for the rover, so
+  with `rtk.toml`'s list the F9P runs on L1 for most satellites and fixes
+  poorly. The base does not track L2L, so GPS / QZS RTK on these cases uses
+  L1 only even with this list. The file is a workaround, not a tuned setting;
+  it goes once RTK falls back to an available code of the band (#193).
+
+### Score
+
+UrbanNav has no official scoring rule. The benchmark reports the PPC metric
+(distance-weighted share of 3D error ≤ 0.5 m, hold-based) under the name
+"UrbanNav score", with three conditions:
+
+1. **Offset-corrected reference.** The reference trajectory has a constant
+   offset of about 0.7 m from the solutions. The benchmark adds
+   `URBANNAV_OFFSET_ENU` = (E −0.717, N −0.020, U −0.079) m, solution minus
+   reference in the local ENU frame of each reference point, to the reference
+   positions before scoring (`scripts/benchmark/cases.py`).
+2. **Rover observation grid.** Each rover is scored on the reference epochs of
+   its own observation grid: the F9P on the 10 Hz reference decimated to
+   5 Hz, the NetR9 on every epoch. Scoring a 5 Hz solver at 10 Hz holds every
+   other position 0.1 s late, which at driving speed alone exceeds 0.5 m.
+3. **NMEA times.** Solutions are read from NMEA GGA, whose times are rounded
+   to 0.01 s, so the receiver-clock fraction of `mrtk post` epoch times
+   (e.g. `.001`) does not shift the hold.
+
+Two reference columns show what the conditions change: `no-offset` (the
+reference as published) and `all-ref` (every 10 Hz epoch, which costs the F9P
+every other epoch).
+
+#### Where the offset comes from
+
+The value was estimated from another solver's solutions, not from an
+independent survey:
+
+- **Source.** RTKLIB-EX 2.5.1 (demo5) solutions of the four cases, run with
+  the `f9p_urban` / `trimble_urban` configurations published with
+  rtklibexplorer's UrbanNav benchmark (as first published).
+- **Estimate.** For every reference epoch with a solution at the same time
+  (any quality) and a 3D difference below 2 m, the solution-minus-reference
+  vector in the local ENU frame; the per-component median over the four
+  cases pooled (42,217 epochs). Per-case medians lie within E −0.703 to
+  −0.734, N −0.009 to −0.034 and U −0.053 to −0.086 m.
+
+Two checks support treating it as a constant of the data set rather than of a
+solver or a case:
+
+- Estimated from one area's demo5 solutions only and used to score the other
+  area, it changes no case score of the MRTKLIB run (develop 9a5bc66) by more
+  than 0.1 pt; the overall is 59.1 % either way.
+- In ECEF it is (+0.503, +0.514, −0.062) m. The per-case offsets in
+  rtklibexplorer's post of 2026-08-31 ("Updates to urban RTK benchmarking
+  with RTKLIB") are 0.49–0.51, 0.50–0.52 and −0.06 to −0.07 m, within 0.02 m
+  of these ECEF components. The post labels them East / North / Up and does
+  not state a sign convention.
+
+The cause is not known; the post does not identify it either. All four cases
+share one base station and its RINEX-header coordinate, so an error in that
+coordinate would produce a common offset of this kind, but this has not been
+verified. The corrected score therefore measures agreement with the reference
+trajectory up to this constant, not absolute accuracy; without the correction
+every solver scores near 0 % (`no-offset`).
+
+### Results (develop 30fc0c01)
+
+| Case | score | no-offset | all-ref | missing | misfix3d | longest |
+|------|------:|----------:|--------:|--------:|---------:|--------:|
+| odaiba_f9p | 57.6 % | 0.1 % | 31.4 % | 3.4 % | 3.1 % | 7.4 s |
+| odaiba_trimble | 59.7 % | 0.9 % | 59.7 % | 3.3 % | 3.0 % | 4.5 s |
+| shinjuku_f9p | 57.9 % | 1.3 % | 35.2 % | 5.7 % | 5.7 % | 14.0 s |
+| shinjuku_trimble | 55.1 % | 1.0 % | 55.1 % | 5.3 % | 7.4 % | 10.4 s |
+| overall, sum | 57.5 % | 0.8 % | 45.3 % | | | |
+| overall, mean | 57.6 % | 0.8 % | 45.4 % | | | |
+
+On develop 9a5bc66, before the RTK fixes #562 and #577, the overall was
+59.1 % (sum); #577 lowers shinjuku_f9p most and raises `misfix3d` by about
+1 pt per case.
+
+---
+
+## GICI Shanghai (RTK, validation and held out)
+
+A third RTK data set: the
+[GICI open dataset](https://github.com/chichengcn/gici-open-dataset)
+(Shanghai, 2023). It checks RTK changes and configuration defaults that were
+developed on PPC and UrbanNav, and is not used to tune them.
+
+- **Validation cases** (the table below): run with every `--dataset gici`. They
+  were looked at while evaluating #565, so they are no longer unseen data.
+- **Held-out cases**: frozen and left out of every normal run.
+  `run_benchmark.py --dataset gici --held-out` runs them alone, for the release
+  decision on a change of a benchmark default, and not while choosing one. A
+  held-out run can veto such a change; it cannot confirm one.
+
+| Item | Content |
+|------|---------|
+| Rover | Tersus David30, NovAtel OEM binary, 10 Hz; GPS L1C/L2W/L2C/L5, GLONASS L1/L2, Galileo E1/E5a/E5b, QZSS L1/L5/L2C, BeiDou B1I/B3I/B2I/B2a |
+| Base | Qianxun network VRS, RTCM3 MSM4 with 1005, 1 Hz; GPS L1C/L2W/L5, GLONASS code only; baseline 0.2–3.7 km in the benchmark cases |
+| Navigation | RTCM3 broadcast ephemerides recorded from the same stream |
+| Reference | Inertial Explorer GNSS / fibre-optic-IMU smoothed solution, 100 Hz, at the IMU |
+
+| Case | Scene | Date | Duration |
+|------|-------|------|---------:|
+| `gici_3.1` | typical urban | 2023-03-27 | 8 min |
+| `gici_3.2` | typical urban | 2023-03-27 | 7 min |
+| `gici_3.3` | typical urban | 2023-03-27 | 9 min |
+| `gici_4.1` | dense urban | 2023-05-21 | 6 min |
+| `gici_4.2` | dense urban | 2023-03-27 | 4 min |
+| `gici_4.3` | dense urban | 2023-03-27 | 8 min |
+| `gici_5.2` | long-term, city centre | 2023-05-21 | 28 min |
+
+Held-out case:
+
+| Case | Scene | Date | Duration |
+|------|-------|------|---------:|
+| `gici_5.1` | long-term, city centre | 2023-05-21 | 40 min |
+
+5.1 drives 16.2 km, about as far as the seven validation cases together
+(17.4 km). It was frozen in #583 without being scored, and its results are not
+published here.
+
+The open-sky (1.x) and tree-lined (2.x) sequences are not included: they do
+not separate the configurations.
+
+### Getting the data
+
+The sequences are shared as one zip each on OneDrive / BaiduCloud (links in
+the GICI README) and must be downloaded by hand. A zip is 0.8–8.8 GB, almost
+all camera images; the benchmark reads four files of 10–90 MB in total
+(`gnss_rover.bin`, `gnss_reference.bin`, `gnss_ephemeris.bin`,
+`ground_truth.txt`). `prepare_gici.py` reads them straight from the zip and
+writes `data/benchmark/gici/<sequence>/`. With `--reference-only` it rewrites
+only `reference.csv`, from the zip's `ground_truth.txt` and the existing
+`rover.obs`:
+
+```bash
+python scripts/benchmark/prepare_gici.py ~/Downloads/{3.1,3.2,3.3,4.1,4.2,4.3,5.1,5.2}.zip
+python scripts/benchmark/run_benchmark.py --dataset gici
+python scripts/benchmark/run_benchmark.py --dataset gici --held-out  # release decision only
+```
+
+The GICI repository is GPL-3.0 and states no separate terms for the data.
+MRTKLIB does not redistribute them.
+
+`prepare_gici.py` does four things besides the `mrtk convert` runs:
+
+- **Reference at the antenna.** `ground_truth.txt` is the IMU position. The
+  script reads the lever arm from the file's header, "IMU to GNSS Antenna
+  Lever Arms: x=−0.356, y=0.278, z=0.049 m (x-right, y-fwd, z-up)". It turns
+  that vector by the attitude of each epoch, using the Inertial Explorer
+  convention C = Rz(−heading) · Rx(pitch) · Ry(roll), adds it, and writes the
+  result as `reference.csv` on the rover's 0.1 s grid.
+  - The reported roll is about 181° in every sequence, so the turned offset is
+    (right 0.355, forward 0.277, up −0.061) m in the vehicle frame (3.1).
+  - The header's "Body to IMU Rotations: yRot=90" is not applied to the lever
+    arm. With it, the offset would be (−0.057, 0.273, −0.358) m, 0.3 m from
+    every fixed solution.
+  - Cross-check: the mean of fixed RTK solutions minus ground truth in the
+    vehicle frame is (0.361, 0.274, −0.060) on 1.1, (0.364, 0.259, −0.061) on
+    3.1 and (0.361, 0.273, −0.060) on 5.2. Until #583 the reference used their
+    mean, `LEVER_RFU` = (0.362, 0.269, −0.060), turned by the heading only.
+    That value was measured from the solutions the benchmark scores, so it is
+    no longer the default (`--lever-rfu` reproduces it).
+  - Sensitivity (develop e524ca2d, `rtk.toml`): moving from the measured
+    offset to the header lever arm changes no case score by more than 0.1 pt
+    (overall sum 25.7 → 25.6 %, mean 34.3 % unchanged). Correct-fix rates and
+    `misfix3d` are unchanged. The median residual of correct fixes stays
+    within 1.7 cm per axis on 3.1, 3.3 and 4.1–4.3 with either reference.
+  - Without any correction, a correct fix is about 0.45 m off.
+- **Reference span.** The ground truth runs on after the GNSS recordings of
+  3.2 and 4.2 end (by 12 s and 35 s). The reference is clipped to the first
+  and last rover epoch, so that no case scores data that do not exist.
+- **BeiDou ephemerides.** The streams of 4.1 and 5.2 (2023-05-21) send
+  BeiDou ephemerides (RTCM3 1042) as BDT week 906 with toe = toc = 626400 or
+  630000 s instead of week 907, 21600 or 25200 s, outside the range the
+  standard allows (0–604792 s). The orbit computation subtracts ωe × toe, so
+  the extra week turns every satellite by 6.9° (ωe × 604800 s = 7.02 turns),
+  and BeiDou-only SPP on 5.2 comes out at longitude 114.4° instead of
+  121.48°. The script rewrites such messages (week + 1, toe and toc −
+  604800 s, new CRC) before conversion; MRTKLIB's decoder is not changed.
+- **RTCM3 week.** RTCM3 MSM messages carry no week number; `mrtk convert -tr`
+  resolves it from the first reference epoch.
+
+### Configuration and score
+
+The cases use `rtk.toml` without a site layer; the base coordinate comes from
+the RINEX header (1005). `rtk.toml` selects GPS L2W, which the base sends on
+every satellite, but the rover's L2W carrier phase is sparse (0 % of its GPS
+L1 phase observations on 3.2, 9.5 % on 3.1, 22 % on 5.2; its L2 phase is
+mostly L2C, which the base does not send), so GPS runs mostly on L1 here. The
+score is the UrbanNav score (PPC metric on the rover observation grid,
+10 Hz), on the antenna reference, with no offset correction.
+
+The VRS base differs from PPC's real stations: the baseline is short and the
+base observations are generated by the network. A configuration that scores
+well here is not shown to work on a long baseline.
+
+### Results (develop 30fc0c01)
+
+`python scripts/benchmark/run_benchmark.py --dataset gici`, header lever arm
+(scores identical on e524ca2d), default preset build on macOS arm64 with
+Accelerate as BLAS / LAPACK (not a `MRTK_DETERMINISTIC_BLAS` build). A
+different BLAS / LAPACK backend can move marginal fix decisions (see the PPC
+results below).
+
+| Case | score | missing | misfix3d | longest |
+|------|------:|--------:|---------:|--------:|
+| gici_3.1 | 98.4 % | 0.2 % | 0.0 % | 0.0 s |
+| gici_3.2 | 0.0 % | 2.7 % | 100.0 % | 5.4 s |
+| gici_3.3 | 61.5 % | 1.4 % | 17.3 % | 9.3 s |
+| gici_4.1 | 32.6 % | 0.0 % | 9.4 % | 2.3 s |
+| gici_4.2 | 29.0 % | 2.4 % | 6.4 % | 0.8 s |
+| gici_4.3 | 18.3 % | 6.9 % | 27.5 % | 5.5 s |
+| gici_5.2 | 0.0 % | 0.0 % | 100.0 % | 0.6 s |
+| overall, sum | 25.6 % | | | |
+| overall, mean | 34.3 % | | | |
+
+On 3.2 and 5.2 every `rtk.toml` fix is wrong. On 5.2 the whole solution is
+off (median 3D error 64 m, against 9.5 m for SPP of the same rover); on 3.2
+fixed and float solutions share an offset of about (E −0.3, N +0.6, U +2.0) m.
+The inputs are not the cause on 5.2: `mrtk post` in DGPS mode on the same
+files (GPS L1 C/A and BeiDou B1I, 1 Hz) has a median horizontal error of
+0.49 m. On 3.2 the cause was found in #586: `rtk.toml` leaves BeiDou
+ambiguity resolution off (`[ambiguity_resolution] bds_ar`, off by default as
+in MALIB), so partial AR fixes the other systems while BeiDou stays float, and
+the fix follows the biased float. With `bds_ar = true` 3.2 scores 39.1 % with
+no wrong fix, but on its own it lowers the correct-fix rate of most other runs.
+A change of the benchmark configuration goes through #565 / #589 and the
+held-out case; the benchmark only reports the current one.
 
 ---
 
@@ -880,6 +1283,22 @@ The PPC-Dataset was collected for the **Precise Positioning Challenge 2024
 We gratefully acknowledge the Institute of Navigation Japan for organising PPC2024
 and Prof. Suzuki for making the dataset publicly available.  Please cite the
 PPC2024 materials when publishing results derived from this dataset.
+
+The UrbanNav Tokyo drives are part of the **UrbanNav** dataset, released under
+the MIT licence by the Intelligent Positioning and Navigation Laboratory of The
+Hong Kong Polytechnic University:
+
+> <https://github.com/IPNL-POLYU/UrbanNavDataset>
+>
+> L.-T. Hsu, N. Kubo, W. Wen, W. Chen, Z. Liu, T. Suzuki, J. Meguro,
+> "UrbanNav: An Open-Sourced Multisensory Dataset for Benchmarking Positioning
+> Algorithms Designed for Urban Areas", ION GNSS+ 2021, pp. 226–256,
+> doi:[10.33012/2021.17895](https://doi.org/10.33012/2021.17895)
+
+The GICI Shanghai drives are from the **GICI open dataset**, collected for the
+development of GICI-LIB and published in a GPL-3.0 repository:
+
+> <https://github.com/chichengcn/gici-open-dataset>
 
 ---
 

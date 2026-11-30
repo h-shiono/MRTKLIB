@@ -85,6 +85,7 @@ static sta_t stas[MAXRCV];                     /* station information */
 static int nepoch = 0;                         /* number of observation epochs */
 static int iobsu = 0;                          /* current rover observation data index */
 static int iobsr = 0;                          /* current reference observation data index */
+static int iobsr2 = 0;                         /* current 2nd reference index (l6mrg VRS, rcv 3) */
 static int isbs = 0;                           /* current sbas message index */
 static int ipvs = 0;                           /* current sbas message index for SouthPAN PVS */
 static int revs = 0;                           /* analysis direction (0:forward,1:backward) */
@@ -661,9 +662,9 @@ static void update_clas(gtime_t time) {
 /* input obs data, navigation messages and sbas correction -------------------*/
 static int inputobs(obsd_t* obs, int solq, const prcopt_t* popt) {
     gtime_t time = {0};
-    int i, nu, nr, n = 0;
+    int i, nu, nr, nr2, n = 0;
 
-    trace(NULL, 3, "infunc  : revs=%d iobsu=%d iobsr=%d isbs=%d\n", revs, iobsu, iobsr, isbs);
+    trace(NULL, 3, "infunc  : revs=%d iobsu=%d iobsr=%d iobsr2=%d isbs=%d\n", revs, iobsu, iobsr, iobsr2, isbs);
 
     if (0 <= iobsu && iobsu < obss.n) {
         settime((time = obss.data[iobsu].time));
@@ -683,10 +684,24 @@ static int inputobs(obsd_t* obs, int solq, const prcopt_t* popt) {
                     break;
                 }
             }
+            if (popt->l6mrg) {
+                for (; (nr2 = nextobsf(&obss, &iobsr2, 3)) > 0; iobsr2 += nr2) {
+                    if (timediff(obss.data[iobsr2].time, obss.data[iobsu].time) > -DTTOL) {
+                        break;
+                    }
+                }
+            }
         } else {
             for (i = iobsr; (nr = nextobsf(&obss, &i, 2)) > 0; iobsr = i, i += nr) {
                 if (timediff(obss.data[i].time, obss.data[iobsu].time) > DTTOL) {
                     break;
+                }
+            }
+            if (popt->l6mrg) {
+                for (i = iobsr2; (nr2 = nextobsf(&obss, &i, 3)) > 0; iobsr2 = i, i += nr2) {
+                    if (timediff(obss.data[i].time, obss.data[iobsu].time) > DTTOL) {
+                        break;
+                    }
                 }
             }
         }
@@ -694,11 +709,18 @@ static int inputobs(obsd_t* obs, int solq, const prcopt_t* popt) {
         if (nr <= 0) {
             nr = nextobsf(&obss, &iobsr, 2);
         }
-        for (i = 0; i < nu && n < MAXOBS * 2; i++) {
+        for (i = 0; i < nu && n < MAXOBS * 3; i++) {
             obs[n++] = obss.data[iobsu + i];
         }
-        for (i = 0; i < nr && n < MAXOBS * 2; i++) {
+        for (i = 0; i < nr && n < MAXOBS * 3; i++) {
             obs[n++] = obss.data[iobsr + i];
+        }
+        /* two-channel VRS: the second VRS observation file is receiver 3 */
+        if (popt->l6mrg) {
+            nr2 = nextobsf(&obss, &iobsr2, 3);
+            for (i = 0; i < nr2 && n < MAXOBS * 3; i++) {
+                obs[n++] = obss.data[iobsr2 + i];
+            }
         }
         iobsu += nu;
 
@@ -779,19 +801,39 @@ static int inputobs(obsd_t* obs, int solq, const prcopt_t* popt) {
                     break;
                 }
             }
+            if (popt->l6mrg) {
+                for (; (nr2 = nextobsb(&obss, &iobsr2, 3)) > 0; iobsr2 -= nr2) {
+                    if (timediff(obss.data[iobsr2].time, obss.data[iobsu].time) < DTTOL) {
+                        break;
+                    }
+                }
+            }
         } else {
             for (i = iobsr; (nr = nextobsb(&obss, &i, 2)) > 0; iobsr = i, i -= nr) {
                 if (timediff(obss.data[i].time, obss.data[iobsu].time) < -DTTOL) {
                     break;
                 }
             }
+            if (popt->l6mrg) {
+                for (i = iobsr2; (nr2 = nextobsb(&obss, &i, 3)) > 0; iobsr2 = i, i -= nr2) {
+                    if (timediff(obss.data[i].time, obss.data[iobsu].time) < -DTTOL) {
+                        break;
+                    }
+                }
+            }
         }
         nr = nextobsb(&obss, &iobsr, 2);
-        for (i = 0; i < nu && n < MAXOBS * 2; i++) {
+        for (i = 0; i < nu && n < MAXOBS * 3; i++) {
             obs[n++] = obss.data[iobsu - nu + 1 + i];
         }
-        for (i = 0; i < nr && n < MAXOBS * 2; i++) {
+        for (i = 0; i < nr && n < MAXOBS * 3; i++) {
             obs[n++] = obss.data[iobsr - nr + 1 + i];
+        }
+        if (popt->l6mrg) {
+            nr2 = nextobsb(&obss, &iobsr2, 3);
+            for (i = 0; i < nr2 && n < MAXOBS * 3; i++) {
+                obs[n++] = obss.data[iobsr2 - nr2 + 1 + i];
+            }
         }
         iobsu -= nu;
 
@@ -820,7 +862,7 @@ static void procpos(mrtk_ctx_t* ctx, FILE* fp, const prcopt_t* popt, const solop
     gtime_t time = {0};
     sol_t sol = {{0}};
     rtk_t rtk;
-    obsd_t obs[MAXOBS * 2]; /* for rover and base */
+    obsd_t obs[MAXOBS * 3]; /* for rover, base and the 2nd VRS base (l6mrg) */
     double rb[3] = {0};
     int i, nobs, n, solstatic, pri[] = {6, 1, 2, 3, 4, 5, 1, 6};
 
@@ -1935,7 +1977,7 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
         freeobsnav(&obss, &navs);
         return 0;
     }
-    iobsu = iobsr = isbs = ipvs = revs = aborts = 0;
+    iobsu = iobsr = iobsr2 = isbs = ipvs = revs = aborts = 0;
 
     /* check and set station name */
     if (strlen(popt_.staname) == 0) {
@@ -1951,7 +1993,7 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
     } else if (popt_.soltype == 1) {
         if ((fp = openfile(outfile))) {
             revs = 1;
-            iobsu = iobsr = obss.n - 1;
+            iobsu = iobsr = iobsr2 = obss.n - 1;
             isbs = sbss.n - 1;
             procpos(ctx, fp, &popt_, sopt, 0); /* backward */
             fclose(fp);
@@ -1966,7 +2008,7 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
             isolf = isolb = 0;
             procpos(ctx, NULL, &popt_, sopt, 1); /* forward */
             revs = 1;
-            iobsu = iobsr = obss.n - 1;
+            iobsu = iobsr = iobsr2 = obss.n - 1;
             isbs = sbss.n - 1;
             procpos(ctx, NULL, &popt_, sopt, 1); /* backward */
 

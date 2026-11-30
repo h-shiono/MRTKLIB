@@ -103,11 +103,12 @@ nav:
     - NTRIP Streams: guide/ntrip.md
   - Hardware:
     - CLAS Positioning with mosaic-G5: hardware/cssr2rtcm3-mosaic-g5.md
+    - CLAS Positioning with MA-10P: hardware/clas-ma10p.md
   - Reference:
     - Correction Services: reference/correction-services.md
     - Configuration Options: reference/config-options.md
     - API Reference (Doxygen): reference/api.md
-    - Benchmark (PPC kinematic): reference/benchmark.md
+    - "Benchmark (kinematic: PPC, UrbanNav, GICI)": reference/benchmark.md
     - Benchmark (GSDC smartphone): reference/benchmark-gsdc.md
     - Real-Time CLAS: reference/rtkrcv-clas-realtime.md
     - Test Methodology: reference/test-accuracy-methodology.md
@@ -120,6 +121,7 @@ nav:
     - CLAS SSR Orbit / Clock Validity: design/clas-ssr-validity.md
   - Releases:
     - Changelog: releases/changelog.md
+    - v0.7.19: releases/release-notes-v0.7.19.md
     - v0.7.18: releases/release-notes-v0.7.18.md
     - v0.7.17: releases/release-notes-v0.7.17.md
     - v0.7.16: releases/release-notes-v0.7.16.md
