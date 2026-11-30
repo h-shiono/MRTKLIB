@@ -82,13 +82,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     changes on 7 station-days, the largest by +4.3 pt fix rate and −0.44 cm
     RMS on one of them.
   - CLAS PPP-RTK and VRS-RTK go through `filter()` only in their hold step, so
-    their post-processed output moves by at most 1 mm; their float update
-    (`filter2_()`) is unchanged.
+    their post-processed output moves by at most 1 mm. Their float update
+    (`filter2_()`) is changed separately, see the next entry
+    ([#617](https://github.com/h-shiono/MRTKLIB/issues/617)).
 
   The update costs one more n×n×n product. `mrtk post` wall time was +0–19 %
   with single-threaded OpenBLAS (the default Accelerate backend was not
   timed), and +18–56 % with the internal LU fallback (no LAPACK).
   Contributed by TengdaHuang.
+
+- **CLAS PPP-RTK / VRS-RTK float update in Joseph form**
+  ([#617](https://github.com/h-shiono/MRTKLIB/issues/617)). `filter2_()`,
+  the float measurement update of both engines, now computes
+  `Pp = A*P*A' + K*R*K'` with `A = I - K*H'` (R of the measurements that pass
+  the residual test), as `filter()` does since #602. Upstream claslib uses
+  the simple form `(I - K*H')*P`.
+
+  The simple form lost positive definiteness when the prior position
+  variance is large: with dynamics on, the bundled accel noise
+  (0.2 / 0.1 m/s², `conf/claslib/rnx2rtkp.toml`) gives about 1.8e5 m² at a
+  30 s interval, and one update reduces it about 1e9-fold. The minimum
+  eigenvalue of the correlation-scaled posterior was −5e-3 to −0.1 at 15 s
+  and −4.7 to −68 at 30 s, with negative position variances after up to 72 %
+  of the updates. At 1 s it stayed positive, at 10 s in all but one update.
+  With the Joseph form it is ≥ 1e-8 at every interval.
+
+  At 30 s the fixed epochs scattered over the BLAS backend with the simple
+  form. With the Joseph form the fix / float sequence is the same on
+  Accelerate, OpenBLAS and the internal LU (fixed epochs, simple form on the
+  three backends → Joseph form):
+  - PPP-RTK 2019/239 (1 h): 2–59 → 114 of 119;
+  - VRS-RTK 2019/239 (1 h): 41–68 → 114 of 119;
+  - PPP-RTK 2025/157 two-channel (1 h): 106–108 → 115 of 120;
+  - VRS-RTK 2025/157 two-channel (1 h): 95–114 → 114 of 119;
+  - PPP-RTK on the 2023/309 storm day (24 h, #225; measured before #622 on
+    the same engine code): 2050–2216 → 2674 of 2880 (92.85 %). With accel
+    noise 0.01 / 0.005 (upstream `kinematic_p30.conf`) the simple form gave
+    92.36 %, so the result no longer depends on that setting.
+
+  At 1 s the NMEA output moves by one epoch in the last printed digit in four
+  regression cases (`claslib_ppp_rtk_l6mrg_1file`, `claslib_ppp_rtk_sf`,
+  `claslib_vrs_rtk`, `claslib_vrs_rtk_l1cl5`; single-thread OpenBLAS, the
+  Accelerate output varies between runs); fix rates are unchanged,
+  `claslib_vrs_rtk_2ch` is byte-identical, and the PPC CLAS benchmark
+  metrics are identical. The
+  claslib comparisons stay within their tolerances; none was changed. New
+  `claslib_ppp_rtk_30s` gates the fixed epochs of 2019/239 at 30 s (≥ 100 of
+  120). Wall time +0–2 % with Accelerate and OpenBLAS, +4–13 % with the
+  internal LU fallback.
+
+  Open: VRS-RTK on the storm day at 30 s holds more partial-AR fixes through
+  the storm peak, among them more misfixes (#624).
 
 ### Fixed
 

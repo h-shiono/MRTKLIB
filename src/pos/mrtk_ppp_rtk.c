@@ -1274,7 +1274,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
  */
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
-    double *K, *v_, *Q_, *F_, *H_, *I, *F, *Q;
+    double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q;
     int i, j, k, info = 0, *iv, nn[6];
 
     Q = mat(m, m);
@@ -1326,8 +1326,18 @@ static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* 
     if (!(info = matinv(Q_, k))) {
         matmul("NN", n, k, k, 1.0, F_, Q_, 0.0, K); /* K=P*H*Q^-1 */
         matmul("NN", n, 1, k, 1.0, K, v_, 1.0, xp); /* xp=x+K*v */
-        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* I=I-K*H' */
-        matmul("NN", n, n, n, 1.0, I, P, 0.0, Pp);  /* Pp=(I-K*H')*P */
+        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* A=I-K*H' */
+        AP = mat(n, n);
+        matmul("NN", n, n, n, 1.0, I, P, 0.0, AP);
+        matmul("NT", n, n, n, 1.0, AP, I, 0.0, Pp);
+        free(AP);
+        for (i = 0; i < k; i++) { /* Q_ <- R of the accepted rows, F_ <- K*R */
+            for (j = 0; j < k; j++) {
+                Q_[i + j * k] = R[iv[i] + iv[j] * m];
+            }
+        }
+        matmul("NN", n, k, k, 1.0, K, Q_, 0.0, F_);
+        matmul("NT", n, n, k, 1.0, F_, K, 1.0, Pp); /* Pp=A*P*A'+K*R*K' */
 
         /* innovation covariance Qp = K*v * (K*v)^T for adaptive noise, in the
            compacted (k) state space; filter2() scatters it back to full nx. */
