@@ -8,10 +8,7 @@
 
 ## Overview
 
-v0.3.0 completes the CLASLIB integration, bringing full QZSS CLAS L6D augmentation
-support to MRTKLIB. This release adds two new positioning engines (PPP-RTK and
-VRS DD-RTK), a complete CSSR decoder for IS-QZSS-L6-007 two-channel L6 input,
-and three utility applications for SSR/OSR processing and stream inspection.
+v0.3.0 completes the CLASLIB integration, bringing full QZSS CLAS L6D augmentation support to MRTKLIB. This release adds two new positioning engines (PPP-RTK and VRS DD-RTK), a complete CSSR decoder for IS-QZSS-L6-007 two-channel L6 input, and three utility applications for SSR/OSR processing and stream inspection.
 
 The test suite grows from 30 to **53 tests**, all passing.
 
@@ -60,48 +57,37 @@ All results match upstream CLASLIB ver.0.8.2 within regression tolerances.
 | `posopt[10]`–`posopt[12]` | Per-system frequency selection (GPS / GLONASS / Galileo+QZSS) |
 | `floatcnt` | VRS-RTK float epoch threshold for filter reset |
 
-Configuration keys: `pos1-errratio4`, `pos1-errratio5`, `pos2-floatcnt`,
-`pos1-posopt10` – `pos1-posopt12`.
+Configuration keys: `pos1-errratio4`, `pos1-errratio5`, `pos2-floatcnt`, `pos1-posopt10` – `pos1-posopt12`.
 
 ---
 
 ## Bug Fixes
 
-- **`set_ssr_ch_idx()` / `set_mcssr_ch()`**: added `[0, SSR_CH_NUM)` bounds guard
-  to prevent out-of-bounds memory access when an invalid channel index is passed.
-- **`memset` sizeof targets**: `biaosb->spb` and `biaosb->vspb` now correctly
-  reference their own member size instead of the sibling member.
+- **`set_ssr_ch_idx()` / `set_mcssr_ch()`**: added `[0, SSR_CH_NUM)` bounds guard to prevent out-of-bounds memory access when an invalid channel index is passed.
+- **`memset` sizeof targets**: `biaosb->spb` and `biaosb->vspb` now correctly reference their own member size instead of the sibling member.
 - **ST12 fix rate** (93% → 98.75%): two root causes fixed:
   - `obs_code_for_freq(QZS, f=1)` now returns `CODE_L5Q` (not `CODE_L2S`)
-  - SIS/IODE boundary detection uses `prev_orb_tow` instead of requiring
-    `orb_tow == clk_tow` (ST12 orbit epoch always leads clock epoch by 5 s)
-- **PPP-RTK fix rate** (97% → 99.86%): `sat_lambda()` switched from obsdef table
-  to direct obs-code→frequency mapping, fixing QZS L2 wavelength = 0 caused by
-  `apply_pppsig()` reordering the obsdef table for MADOCA signal selection.
-- **`compensatedisp()` crash**: fixed null-pointer dereference when SSR
-  corrections are not yet available at epoch start.
-- **`clas_mode` gate**: `PMODE_SSR2OSR` now included in CLAS context
-  initialisation check inside `postpos()`.
+  - SIS/IODE boundary detection uses `prev_orb_tow` instead of requiring `orb_tow == clk_tow` (ST12 orbit epoch always leads clock epoch by 5 s)
+- **PPP-RTK fix rate** (97% → 99.86%): `sat_lambda()` switched from obsdef table to direct obs-code→frequency mapping, fixing QZS L2 wavelength = 0 caused by `apply_pppsig()` reordering the obsdef table for MADOCA signal selection.
+- **`compensatedisp()` crash**: fixed null-pointer dereference when SSR corrections are not yet available at epoch start.
+- **`clas_mode` gate**: `PMODE_SSR2OSR` now included in CLAS context initialisation check inside `postpos()`.
 
 ---
 
 ## License & Attribution Updates
 
 All ~112 source files (library + apps) have been updated with:
-- Full 9-party copyright stack (H.SHIONO, Cabinet Office, Lighthouse Technology,
-  JAXA, TOSHIBA, Mitsubishi Electric Corp., GSI, T.SUZUKI, T.TAKASU)
+- Full 9-party copyright stack (H.SHIONO, Cabinet Office, Lighthouse Technology, JAXA, TOSHIBA, Mitsubishi Electric Corp., GSI, T.SUZUKI, T.TAKASU)
 - `SPDX-License-Identifier: BSD-2-Clause`
 - Doxygen `@file` blocks separated from license comments
 
-`LICENSE.txt` and `README.md` updated to reflect Mitsubishi Electric Corp. and
-Geospatial Information Authority of Japan contributions.
+`LICENSE.txt` and `README.md` updated to reflect Mitsubishi Electric Corp. and Geospatial Information Authority of Japan contributions.
 
 ---
 
 ## Known Limitations
 
-- **Real-time CLAS channel**: `rtkrcv` currently processes only channel 0.
-  Dual-channel real-time switching is not yet implemented.
+- **Real-time CLAS channel**: `rtkrcv` currently processes only channel 0. Dual-channel real-time switching is not yet implemented.
 - **Real-time L6D**: Ionospheric STEC correction (L6D) is post-processing only.
 - **Static mode**: PPP-RTK/VRS-RTK in static receiver mode is not yet validated.
 
@@ -109,6 +95,4 @@ Geospatial Information Authority of Japan contributions.
 
 ## Upgrade Notes
 
-`prcopt_t` has been extended (`err[5→8]`, `posopt[6→13]`). A **full rebuild
-from source** is required. No configuration file changes are needed for existing
-MADOCALIB PPP workflows; CLAS-specific options default to safe values.
+`prcopt_t` has been extended (`err[5→8]`, `posopt[6→13]`). A **full rebuild from source** is required. No configuration file changes are needed for existing MADOCALIB PPP workflows; CLAS-specific options default to safe values.

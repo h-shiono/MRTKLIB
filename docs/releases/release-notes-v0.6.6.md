@@ -10,20 +10,11 @@
 
 ### Overview
 
-v0.6.6 is a CLI-ergonomics release. Every `mrtk` subcommand now opens its
-help with `mrtk <subcommand>:` instead of the legacy binary name
-(`rtkrcv`, `rnx2rtkp`, `str2str`, `convbin`, `ssr2osr`, `recvbias`,
-`dumpcssr`), and every help screen follows the same Usage / Options /
-Examples layout.
+v0.6.6 is a CLI-ergonomics release. Every `mrtk` subcommand now opens its help with `mrtk <subcommand>:` instead of the legacy binary name (`rtkrcv`, `rnx2rtkp`, `str2str`, `convbin`, `ssr2osr`, `recvbias`, `dumpcssr`), and every help screen follows the same Usage / Options / Examples layout.
 
-GNU-style long aliases — `--config`, `--output`, `--start`, `--end`,
-`--interval`, `--trace`, `--input`, `--nav`, `--device`, `--port`,
-`--freq`, `--help` — are now available alongside the existing short
-flags. All existing scripts continue to work unchanged.
+GNU-style long aliases — `--config`, `--output`, `--start`, `--end`, `--interval`, `--trace`, `--input`, `--nav`, `--device`, `--port`, `--freq`, `--help` — are now available alongside the existing short flags. All existing scripts continue to work unchanged.
 
-No positioning-engine numerics are modified; the CTest suite passes
-unchanged relative to the v0.6.5 baseline (61/63; same two pre-existing
-failures, same numerical signatures).
+No positioning-engine numerics are modified; the CTest suite passes unchanged relative to the v0.6.5 baseline (61/63; same two pre-existing failures, same numerical signatures).
 
 ---
 
@@ -48,10 +39,7 @@ Examples:
   mrtk <subcommand> --config conf/foo.toml --output out.pos input.obs
 ```
 
-Defaults are shown in `[bracket]` notation, argument placeholders use
-`UPPER CASE`, and every help block ends with at least one `Examples:`
-section. The legacy headers (`usage: rtkrcv`, `usage: rnx2rtkp`,
-`Synopsis convbin`, `NAME: recvbias`, etc.) are gone.
+Defaults are shown in `[bracket]` notation, argument placeholders use `UPPER CASE`, and every help block ends with at least one `Examples:` section. The legacy headers (`usage: rtkrcv`, `usage: rnx2rtkp`, `Synopsis convbin`, `NAME: recvbias`, etc.) are gone.
 
 #### GNU-style long-option aliases
 
@@ -76,31 +64,21 @@ The most-used short flags now have long aliases:
 | `-f` | `--freq` | `post`, `convert` |
 | `-h` | `--help` | All except `post` and `convert` (see below) |
 
-Aliases are implemented as a pre-pass that swaps `argv[i]` pointers to
-their existing short forms before per-subcommand parsing runs, so
-existing scripts that use the short flags are bit-identical in behavior.
+Aliases are implemented as a pre-pass that swaps `argv[i]` pointers to their existing short forms before per-subcommand parsing runs, so existing scripts that use the short flags are bit-identical in behavior.
 
 #### `-h` exceptions (backward compatibility)
 
-Two subcommands intentionally do **not** rebind `-h` to help, because
-`-h` already means something else there:
+Two subcommands intentionally do **not** rebind `-h` to help, because `-h` already means something else there:
 
-- **`mrtk post`** — `-h` is the **fix-and-hold integer ambiguity
-  resolution** flag (inherited from upstream `rnx2rtkp`). Help is
-  available via `--help` or the legacy `-?`.
-- **`mrtk convert`** — `-h FILE` is the **HNAV output file** flag
-  (inherited from upstream `convbin`). Help is available via `--help`.
+- **`mrtk post`** — `-h` is the **fix-and-hold integer ambiguity resolution** flag (inherited from upstream `rnx2rtkp`). Help is available via `--help` or the legacy `-?`.
+- **`mrtk convert`** — `-h FILE` is the **HNAV output file** flag (inherited from upstream `convbin`). Help is available via `--help`.
 
-Both exceptions are documented at the top of `docs/guide/cli.md` and
-inside each subcommand's `--help` output.
+Both exceptions are documented at the top of `docs/guide/cli.md` and inside each subcommand's `--help` output.
 
 #### Documentation refresh
 
-- [`docs/guide/cli.md`](../guide/cli.md) — option tables now show both
-  `-short` and `--long` forms; `-h` exceptions called out explicitly.
-- [`docs/reference/rtkrcv-clas-realtime.md`](../reference/rtkrcv-clas-realtime.md)
-  — retitled to "via `mrtk run`"; all in-text references to legacy
-  `rtkrcv` / `rnx2rtkp` binaries updated to the unified-CLI form.
+- [`docs/guide/cli.md`](../guide/cli.md) — option tables now show both `-short` and `--long` forms; `-h` exceptions called out explicitly.
+- [`docs/reference/rtkrcv-clas-realtime.md`](../reference/rtkrcv-clas-realtime.md) — retitled to "via `mrtk run`"; all in-text references to legacy `rtkrcv` / `rnx2rtkp` binaries updated to the unified-CLI form.
 
 #### Implementation: shared CLI helper
 
@@ -111,17 +89,12 @@ Two new files:
 
 Expose two small helpers:
 
-- `mrtk_normalize_args(argc, argv, optmap)` — long→short alias pre-pass
-  (pointer swap only; no string mutation).
-- `mrtk_is_help_flag(arg)` — recognises `-h` / `--help`. The two
-  exception subcommands match `--help` (and `-?` in `mrtk post`)
-  manually instead.
+- `mrtk_normalize_args(argc, argv, optmap)` — long→short alias pre-pass (pointer swap only; no string mutation).
+- `mrtk_is_help_flag(arg)` — recognises `-h` / `--help`. The two exception subcommands match `--help` (and `-?` in `mrtk post`) manually instead.
 
 #### Other
 
-- [`scripts/analysis/compare_rtcm3.py`](../../scripts/analysis/compare_rtcm3.py)
-  — RTCM3 byte-level diff utility preserved from the cssr2rtcm3
-  development workflow (PR #103).
+- [`scripts/analysis/compare_rtcm3.py`](../../scripts/analysis/compare_rtcm3.py) — RTCM3 byte-level diff utility preserved from the cssr2rtcm3 development workflow (PR #103).
 
 ---
 
@@ -153,35 +126,22 @@ Expose two small helpers:
 
 ### Upgrade notes
 
-- **All existing short flags continue to work** in every subcommand;
-  this is verified by CTest. Scripts that use `-k`, `-o`, `-ts`, `-x`
-  etc. need no changes.
-- **`mrtk post -h`** still triggers fix-and-hold AR (not help) —
-  unchanged from v0.6.5.
-- **`mrtk convert -h FILE`** still sets the HNAV output path —
-  unchanged from v0.6.5.
-- **No positioning-engine numerics changed.** The CLI refactor does not
-  touch any `.c` file under `src/{pos,clas,madoca,models,rtcm,stream}/`.
+- **All existing short flags continue to work** in every subcommand; this is verified by CTest. Scripts that use `-k`, `-o`, `-ts`, `-x` etc. need no changes.
+- **`mrtk post -h`** still triggers fix-and-hold AR (not help) — unchanged from v0.6.5.
+- **`mrtk convert -h FILE`** still sets the HNAV output path — unchanged from v0.6.5.
+- **No positioning-engine numerics changed.** The CLI refactor does not touch any `.c` file under `src/{pos,clas,madoca,models,rtcm,stream}/`.
 
 ### Test Results
 
-61/63 tests pass — identical to the develop baseline (`6fcb496`). The
-two pre-existing failures (`rtkrcv_rt`, `madocalib_pppar_ion_check`)
-reproduce on baseline with the same numerical signatures (3D RMS
-0.016186 m on baseline vs 0.016324 m on this release, well within
-numerical noise). Verified by re-running the same two tests in a
-worktree at the pre-refactor commit. **Zero regressions.**
+61/63 tests pass — identical to the develop baseline (`6fcb496`). The two pre-existing failures (`rtkrcv_rt`, `madocalib_pppar_ion_check`) reproduce on baseline with the same numerical signatures (3D RMS 0.016186 m on baseline vs 0.016324 m on this release, well within numerical noise). Verified by re-running the same two tests in a worktree at the pre-refactor commit. **Zero regressions.**
 
 ---
 
 ### PRs
 
-- [#103](https://github.com/h-shiono/MRTKLIB/pull/103) —
-  `chore: preserve scripts/analysis/compare_rtcm3.py used during cssr2rtcm3 dev`
-- [#104](https://github.com/h-shiono/MRTKLIB/pull/104) —
-  `refactor(cli): unify subcommand help format and add long-option aliases`
+- [#103](https://github.com/h-shiono/MRTKLIB/pull/103) — `chore: preserve scripts/analysis/compare_rtcm3.py used during cssr2rtcm3 dev`
+- [#104](https://github.com/h-shiono/MRTKLIB/pull/104) — `refactor(cli): unify subcommand help format and add long-option aliases`
 
 ### Closes
 
-- [#77](https://github.com/h-shiono/MRTKLIB/issues/77) —
-  `refactor: unify CLI help output format across all subcommands`
+- [#77](https://github.com/h-shiono/MRTKLIB/issues/77) — `refactor: unify CLI help output format across all subcommands`

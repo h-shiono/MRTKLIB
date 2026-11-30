@@ -8,10 +8,7 @@
 
 ## Overview
 
-v0.6.1 improves the TOML configuration experience with human-readable string
-lists for constellation selection (`systems`) and satellite exclusion
-(`excluded_sats`), reorganizes config sections for clarity, and introduces the
-`taplo` TOML formatter with VSCode integration.
+v0.6.1 improves the TOML configuration experience with human-readable string lists for constellation selection (`systems`) and satellite exclusion (`excluded_sats`), reorganizes config sections for clarity, and introduces the `taplo` TOML formatter with VSCode integration.
 
 ---
 

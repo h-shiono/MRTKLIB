@@ -8,11 +8,7 @@
 
 ## Overview
 
-v0.6.0 consolidates all eight MRTKLIB console applications into a single
-BusyBox/Git-style binary called `mrtk`.  Instead of building separate
-executables (`rnx2rtkp`, `rtkrcv`, `str2str`, `convbin`, `ssr2obs`, `ssr2osr`,
-`recvbias`, `dumpcssr`), CMake now produces a single `mrtk` binary that
-dispatches subcommands via `argv[1]`.
+v0.6.0 consolidates all eight MRTKLIB console applications into a single BusyBox/Git-style binary called `mrtk`.  Instead of building separate executables (`rnx2rtkp`, `rtkrcv`, `str2str`, `convbin`, `ssr2obs`, `ssr2osr`, `recvbias`, `dumpcssr`), CMake now produces a single `mrtk` binary that dispatches subcommands via `argv[1]`.
 
 ---
 
@@ -74,8 +70,7 @@ mrtk convert raw.ubx                     # Convert to RINEX
 
 ## BSS Reduction
 
-Converting large static variables to heap allocation dramatically reduced the
-binary's data segment:
+Converting large static variables to heap allocation dramatically reduced the binary's data segment:
 
 | Variable | File | BSS Size | Fix |
 |----------|------|----------|-----|
