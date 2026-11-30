@@ -1252,6 +1252,7 @@ endforeach()
 #
 # Tests (8/8 upstream claslib coverage):
 #   claslib_ppp_rtk         PPP-RTK with L6 (RINEX obs, 2019/239)
+#   claslib_ppp_rtk_30s     Same at 30 s, fixed-epoch gate (#617)
 #   claslib_ppp_rtk_bnx     PPP-RTK with L6 (BINEX obs, 2019/239)
 #   claslib_ppp_rtk_2ch     PPP-RTK with 2-channel L6 (2025/157)
 #   claslib_ppp_rtk_2ch_merge_diff_check
@@ -1433,6 +1434,44 @@ set_tests_properties(claslib_ppp_rtk_abs_check PROPERTIES
     DEPENDS           claslib_ppp_rtk
     FIXTURES_REQUIRED claslib_data
     LABELS            "absolute;claslib;ppp-rtk"
+)
+
+# Same data at 30 s (#617). With the bundled accel noise (0.2/0.1 m/s^2) the
+# prior position variance reaches ~1.8e5 m^2 at 30 s, and the simple
+# covariance update (I-K*H')*P in filter2_() lost positive definiteness:
+# 2-59 of 119 epochs fixed depending on the BLAS backend. The Joseph form fixes
+# 114 of 119 on Accelerate, OpenBLAS and the internal LU alike (gate 100).
+add_test(NAME claslib_ppp_rtk_30s
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 30
+        -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_30s.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/2019239Q.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_ppp_rtk_30s PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    TIMEOUT           120
+    LABELS            "regression;claslib;ppp-rtk"
+)
+
+add_test(NAME claslib_ppp_rtk_30s_check
+    COMMAND ${Python3_EXECUTABLE} -c "
+import sys
+q=[line.split(',')[6] for line in open(sys.argv[1]) if line.startswith(('$GNGGA','$GPGGA'))]
+nfix=q.count('4')
+print(f'fixed epochs: {nfix} of {len(q)} (120 expected)')
+assert len(q)>=115, f'{len(q)} epochs output, expected about 120'
+assert nfix>=100, f'{nfix} fixed epochs at 30 s, expected >= 100 (filter2_ covariance update?)'
+print('OK: PPP-RTK fixes at 30 s')
+" ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_30s.nmea
+)
+set_tests_properties(claslib_ppp_rtk_30s_check PROPERTIES
+    DEPENDS           claslib_ppp_rtk_30s
+    FIXTURES_REQUIRED claslib_data
+    LABELS            "regression;claslib;ppp-rtk"
 )
 
 # ── CLAS PPP-RTK 2023 dataset: .l6d input + upstream 0.9.0 parity (#351) ─────
