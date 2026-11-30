@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.7.19] - 2026-11-30
+
+**RTK, kinematic benchmarks and Kalman-filter stability.** Kinematic RTK is
+aligned with RTKLIB 2.4.3 / demo5 where MRTKLIB had drifted: relative modes
+seed with the broadcast ionosphere model, so a rover with sparse L2 gets a
+solution ([#577](https://github.com/h-shiono/MRTKLIB/issues/577)),
+`glonass_ar = "off"` keeps GLONASS out of the integer search, the first
+pre-fit pass gets the predicted covariance, hold reads
+`[ambiguity_resolution.hold] variance`, an unset third-frequency ratio no
+longer weights L5 phase like a pseudorange, and the new `[rejection]
+code_innovation` separates the pseudorange threshold from the phase one. The
+kinematic benchmark adds UrbanNav Tokyo and GICI Shanghai (with a frozen
+held-out sequence), the PPC official score and fix-reliability metrics. The
+Kalman covariance update is in Joseph form in `filter()` and in the CLAS /
+VRS-RTK `filter2_()`, which keeps the covariance positive definite where the
+simple form lost it: uncombined PPP-AR, and CLAS at 30 s (2019/239 PPP-RTK:
+2–59 → 114 of 119 fixed epochs, now the same on every BLAS backend)
+([#602](https://github.com/h-shiono/MRTKLIB/issues/602),
+[#617](https://github.com/h-shiono/MRTKLIB/issues/617)). PPP applies the
+satellite PCV again and, in uncombined IGS PPP, a per-frequency satellite PCO
+(200 station-days, PPP-AR medians: fixed epochs 77.74 → 99.44 %, 3D RMS after
+2 h 3.49 → 2.32 cm); `semicodeless_code_factor` de-weights the GPS P(Y) codes
+([#616](https://github.com/h-shiono/MRTKLIB/issues/616)). Galileo HAS uses
+Galileo again: its code biases had never been applied since v0.7.0
+([#473](https://github.com/h-shiono/MRTKLIB/issues/473)), and HAS has its
+first real-time replay test. CLAS: DATAGNSS DGS L6 input (MA-10P), one
+observation-slot layout for `mrtk run` and `mrtk post`
+([#535](https://github.com/h-shiono/MRTKLIB/issues/535)), and two-channel
+VRS-RTK post-processing on both VRS files
+([#622](https://github.com/h-shiono/MRTKLIB/issues/622)). Six contributions
+by @thetengda (among them the Joseph form and the PPP PCV / PCO) and two by
+@hal1278. New datasets `has-v2` and
+`ma10p_dgs-v1`. `prcopt_t` gains two fields (ABI change).
+
 ### Added
 
 - **DGS QZSS L6 input (DATAGNSS QZS-6C / MA-10P).** DGS is the vendor's name
@@ -87,6 +121,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the antenna with the lever arm of the `ground_truth.txt` header, turned by
   the attitude of each epoch.
 
+- **Plotting: RTKLIB `.pos` input and a fixed ENU origin**
+  ([#630](https://github.com/h-shiono/MRTKLIB/pull/630)).
+  `scripts/plotting/plot_pos.py` reads RTKLIB / MRTKLIB `.pos` solutions in
+  lat/lon degrees besides NMEA and SBF, in either time format, with or
+  without a header; UTC / JST times are shifted to GPST with the same fixed
+  18 s as the NMEA reader. A `.pos` that is not WGS84 with ellipsoidal height,
+  or in DMS / ECEF / ENU, is rejected with a message. The format is detected
+  from the content (an SBF sync anywhere in the first 4 KiB, `$`, `%` or a
+  leading digit), since receiver logs saved as `.nmea` often hold `.pos`
+  records; before, a `.pos` file went to the NMEA reader. DGPS / SBAS and PPP
+  points are plotted in their own colours. `--llh` / `--xyz` set the ENU
+  origin, so several plots share one origin (default: the median of the
+  reference file). Tooling only.
+
 ### Changed
 
 - **Kalman covariance update in Joseph form**
@@ -126,7 +174,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The update costs one more n×n×n product. `mrtk post` wall time was +0–19 %
   with single-threaded OpenBLAS (the default Accelerate backend was not
   timed), and +18–56 % with the internal LU fallback (no LAPACK).
-  Contributed by TengdaHuang.
+  Contributed by @thetengda.
 
 - **CLAS PPP-RTK / VRS-RTK float update in Joseph form**
   ([#617](https://github.com/h-shiono/MRTKLIB/issues/617)). `filter2_()`,

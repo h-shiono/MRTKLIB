@@ -78,17 +78,17 @@ parity with the upstream CLASLIB / MADOCALIB outputs. See the
 
 | Service | Post-processing | Real-time (replay) |
 |---------|-----------------|--------------------|
-| **QZSS CLAS** | `claslib_ppp_rtk*` (1ch, 2ch, merge, ST12, L1C/L5, single-frequency, F9P, BINEX), `claslib_vrs_rtk*`, `claslib_ssr2obs*`, `claslib_ssr2osr*`, `post_handover_*` | `rtkrcv_rt_clas`, `rtkrcv_rt_clas_2ch`, `rtkrcv_rt_clas_2ch_merge`, `rtkrcv_rt_clas_sf1gap`, `rtkrcv_rt_clas_rtcm3`, `rtkrcv_handover_*`, `rtkrcv_clas_l6gap_*`, `cssr2rtcm3_clas_l6gap*` |
+| **QZSS CLAS** | `claslib_ppp_rtk*` (1ch, 2ch, merge, ST12, L1C/L5, single-frequency, 30 s, F9P, BINEX, MA-10P DGS), `claslib_vrs_rtk*`, `claslib_ssr2obs*`, `claslib_ssr2osr*`, `post_handover_*` | `rtkrcv_rt_clas`, `rtkrcv_rt_clas_2ch`, `rtkrcv_rt_clas_2ch_merge`, `rtkrcv_rt_clas_sf1gap`, `rtkrcv_rt_clas_rtcm3`, `rtkrcv_rt_dgs_clas`, `rtkrcv_handover_*`, `rtkrcv_clas_l6gap_*`, `cssr2rtcm3_clas_l6gap*` |
 | **QZSS MADOCA-PPP** | `madocalib_ppp`, `madocalib_pppar`, `madocalib_pppar_003`, `madocalib_pppar_ion`, `madocalib_mdc005_*` | `rtkrcv_rt` (PPP-AR) |
-| **Galileo HAS** | `has_ppp` | — |
+| **Galileo HAS** | `has_ppp`, `has296_ppp` | `rtkrcv_has` |
 | **BeiDou PPP-B2b** | `b2b_ppp` | `rtkrcv_b2b` |
 | **SouthPAN PVS** | `pvs_ppp`, `pvs_alby_static`, `pvs_alby_kin`, `pvs_alic_kin` | `rtkrcv_pvs` |
 | **IGS products** | `igs_ppp`, `igs_iflc_ppp`, `igs_pppar_gps`, `igs_pppar_ge`, `igs_pppar_gps_recvbias*` | — |
 | **IGS-RTS** | `igsrts_ppp` | — |
 
-Real-time paths with no replay test: Galileo HAS, MADOCA-PPP PPP-AR +
-ionosphere and IGS-RTS over NTRIP. They were validated on live or recorded
-data when they were added (see the release notes).
+Real-time paths with no replay test: MADOCA-PPP PPP-AR + ionosphere and
+IGS-RTS over NTRIP. They were validated on live or recorded data when they
+were added (see the release notes).
 
 ## Notes
 
