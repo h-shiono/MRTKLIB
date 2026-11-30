@@ -149,6 +149,14 @@ def parse_pos(path):
                     raise ValueError(
                         f"{path}: .pos must be in lat/lon degrees (DMS/ECEF/ENU output is not supported)"
                     )
+                # outsol() subtracts the geoid height for "geodetic" and
+                # writes Tokyo-datum coordinates for "Tokyo"; neither can be
+                # compared with WGS84 ellipsoidal NMEA / SBF positions here.
+                if "lat/lon/height=" in line and "WGS84/ellipsoidal" not in line:
+                    raise ValueError(
+                        f"{path}: .pos must be WGS84 with ellipsoidal height"
+                        " (out-height = ellipsoidal, out-datum = wgs84)"
+                    )
                 if "UTC" in line:
                     shift = timedelta(seconds=18)
                 elif "JST" in line:
@@ -163,7 +171,8 @@ def parse_pos(path):
                     t = datetime.strptime(f"{parts[0]} {hms}", "%Y/%m/%d %H:%M:%S.%f")
                     t = t.replace(tzinfo=timezone.utc) + shift
                 else:
-                    t = _GPS_EPOCH + timedelta(weeks=int(parts[0]), seconds=float(parts[1]))
+                    # outsol() converts the time to UTC / JST in both formats
+                    t = _GPS_EPOCH + timedelta(weeks=int(parts[0]), seconds=float(parts[1])) + shift
                 lat, lon, hgt = float(parts[2]), float(parts[3]), float(parts[4])
                 q, ns = int(parts[5]), int(parts[6])
             except ValueError:
@@ -372,14 +381,19 @@ def enu2xyz(posenu_rover: npt.NDArray, posxyz_base: npt.NDArray) -> npt.NDArray:
 # CLI
 # ---------------------------------------------------------------------------
 def _detect_format(path):
-    """Detect file format ("sbf", "nmea" or "pos") from content.
+    """Detect file format ("sbf", "nmea" or "pos").
 
-    The extension is only a fallback: receiver logs are routinely saved as
-    .nmea while holding .pos records.
+    A .sbf extension or an SBF sync in the first 4 KiB means SBF. Otherwise the
+    first text line decides, since receiver logs are routinely saved as .nmea
+    while holding .pos records.
     """
+    if Path(path).suffix.lower() == ".sbf":
+        return "sbf"
     with open(path, "rb") as f:
         head = f.read(4096)
-    if head[:2] == SBF_SYNC:
+    # A raw SBF log may start inside a block (parse_sbf resynchronizes), so
+    # look for a sync anywhere; NMEA sentences never start with "$@".
+    if SBF_SYNC in head:
         return "sbf"
     for raw in head.splitlines():
         line = raw.strip()
@@ -389,7 +403,7 @@ def _detect_format(path):
             return "nmea"
         if line.startswith(b"%") or line[:1].isdigit():
             return "pos"
-    return "sbf" if Path(path).suffix.lower() == ".sbf" else "nmea"
+    return "nmea"
 
 
 def parse_solution(path):

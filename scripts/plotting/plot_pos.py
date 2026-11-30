@@ -8,10 +8,11 @@ import pandas as pd
 from matplotlib.gridspec import GridSpec
 from parse_pvt import _detect_format, blh2xyz, parse_solution, xyz2enu
 
-QUALITY_NUM = [1, 4, 5]
-QUALITY_LABEL = ["Single", "Fix", "Float"]
-COLORS_REF = ["r", "green", "orange"]
-COLORS_TRG = ["#ff6347", "#90ee90", "#f0e68c"]
+# GGA-style modes of parse_pvt (.pos Q is mapped onto them): 2 = DGPS / SBAS, 6 = PPP
+QUALITY_NUM = [1, 2, 4, 5, 6]
+QUALITY_LABEL = ["Single", "DGPS", "Fix", "Float", "PPP"]
+COLORS_REF = ["r", "blue", "green", "orange", "purple"]
+COLORS_TRG = ["#ff6347", "#87cefa", "#90ee90", "#f0e68c", "#dda0dd"]
 
 
 class Plotter:
