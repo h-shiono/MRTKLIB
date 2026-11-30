@@ -50,6 +50,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prcopt_t` gains `semicodeless_fact` (ABI change). New
   `utest_t_ppp_varerr` checks which code variances the factor scales.
 
+- **RTK: separate innovation thresholds for carrier phase and pseudorange**
+  ([#563](https://github.com/h-shiono/MRTKLIB/issues/563)). New `[rejection]
+  code_innovation` (`pos2-rejcode`, `prcopt_t.maxinno_code`) is the pseudorange
+  double-difference threshold; `innovation` (`maxinno`) stays the phase
+  threshold in RTK and also accepts demo5's `pos2-rejphase`. Unset (default)
+  inherits `innovation`, so existing configurations are unchanged; an explicit 0
+  disables the pseudorange test only (before, a zero threshold disabled both).
+  PPP and PPP-RTK keep one threshold. `prcopt_t` gains one field (ABI change).
+  Phase 1 m / code 10 m against a single 1 m: PPC 58.9 → 61.0 %, UrbanNav 56.0 →
+  63.3 %; no benchmark default changes (#565).
+
+- **Benchmark: PPC official score and fix reliability**
+  ([#559](https://github.com/h-shiono/MRTKLIB/issues/559),
+  [#582](https://github.com/h-shiono/MRTKLIB/issues/582)). `run_benchmark.py`
+  and `compare_ppc.py` print the PPC-Dataset official score (hold-based,
+  distance-weighted share of 3D error ≤ 0.5 m, `overall, sum` and `overall,
+  mean`) with `missing` / `misfix3d` / `longest` counted on the rover
+  observation grid, and a fix-reliability table (correct-fix rate, misfixed
+  distance, misfix events with span and recovery time). Each run writes JSON run
+  records (solver, configuration and input hashes). The GSDC benchmark scores
+  every ground-truth epoch.
+
+- **Benchmark: UrbanNav Tokyo RTK cases**
+  ([#560](https://github.com/h-shiono/MRTKLIB/issues/560)). Odaiba and Shinjuku,
+  u-blox F9P and Trimble NetR9 rovers (`--dataset urbannav`,
+  `download_urbannav.py`). The reference is corrected by a constant offset of
+  about 0.7 m, estimated from demo5 solutions and documented with its checks.
+
+- **Benchmark: GICI Shanghai RTK cases**
+  ([#580](https://github.com/h-shiono/MRTKLIB/issues/580),
+  [#583](https://github.com/h-shiono/MRTKLIB/issues/583)). Seven validation
+  sequences (3.1–3.3, 4.1–4.3, 5.2) and one frozen held-out sequence (5.1,
+  `--held-out`, run only for the release decision on a benchmark default).
+  `prepare_gici.py` converts the hand-downloaded zips and moves the ground truth
+  to the antenna with the lever arm of the `ground_truth.txt` header, turned by
+  the attitude of each epoch.
+
 ### Changed
 
 - **Kalman covariance update in Joseph form**
@@ -134,6 +171,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Open: VRS-RTK on the storm day at 30 s holds more partial-AR fixes through
   the storm peak, among them more misfixes (#624).
 
+- **RTK: relative modes seed with the broadcast ionosphere model**
+  ([#577](https://github.com/h-shiono/MRTKLIB/issues/577)). The SPP seed of DGPS
+  / kinematic / static / moving-base / fixed used the ionosphere-free
+  combination whenever two frequencies were configured (the MADOCALIB choice),
+  so a rover with sparse L2 got no seed and RTK no solution (UrbanNav F9P with
+  `rtk.toml`: 0 %). It now uses the broadcast model, as RTKLIB 2.4.3, MALIB and
+  demo5 do; PPP, PPP-RTK and VRS keep the ionosphere-free seed. PPC (`rtk.toml`)
+  37.7 → 47.1 %, UrbanNav 58.5 → 57.5 % (misfix3d about +1 pt per case); demo5
+  configurations PPC 82.7 → 83.0 %, UrbanNav 64.1 → 70.2 %.
+
 ### Fixed
 
 - **CLAS VRS-RTK: two-channel post-processing uses both VRS files**
@@ -201,6 +248,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pseudorange (reporter's 1.2 m static baseline: 0/258 → 255/258 Fixed). Phase
   now falls back to 1.0, as before v0.4.1; code still falls back to
   `eratio[0]`. Regression from v0.4.1, `mrtk post` and `mrtk run`.
+
+- **RTK: `glonass_ar = "off"` keeps GLONASS out of the integer search**
+  ([#561](https://github.com/h-shiono/MRTKLIB/issues/561)). `ddidx()` skipped
+  GLONASS only through an argument that fix-and-hold sets to 1, so `off` behaved
+  like `on` (inherited from demo5). The RTKLIB 2.4.3 / MALIB check on the option
+  is restored; GLONASS stays in the float solution. PPC with GLONASS (AR off)
+  25.0 → 36.8 %; the benchmark configurations (no GLONASS) are unchanged.
+
+- **RTK: the first pre-fit pass gets the predicted covariance**
+  ([#562](https://github.com/h-shiono/MRTKLIB/issues/562)). `relpos()` passed an
+  all-zero covariance to the first `ddres()` pass, so the 10× phase innovation
+  gate for newly initialized biases never opened there. `rtk->P` is now copied
+  first, as in demo5; the moving-base baseline constraint sees the values it saw
+  before. A mechanism fix: PPC 37.6 → 37.7 %, UrbanNav 59.1 → 58.5 %, single
+  runs both ways.
+
+- **RTK: fix-and-hold uses `[ambiguity_resolution.hold] variance`**
+  ([#564](https://github.com/h-shiono/MRTKLIB/issues/564)). RTK `holdamb()` used
+  the constant 0.001 cycle² and ignored the option. It now reads the option,
+  whose default is 0.001 (was 0, unused), and falls back to 0.001 for values ≤ 0
+  or not finite. VRS-RTK configurations without the key now hold with 0.001
+  instead of 0; the bundled ones set it. Benchmark results without the key are
+  unchanged.
 
 - **`mrtk post`: `[positioning].signals` takes precedence over `pppsig`**
   ([#555](https://github.com/h-shiono/MRTKLIB/issues/555)). `apply_pppsig()`
@@ -285,6 +355,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   down-weighted by mistake and the fallback one kept its precise-clock
   weight. Fujisawa 3034 float PPP with one satellite's SP3 clock removed:
   3D RMS 7.43 → 5.69 cm; unchanged when no clock is missing.
+
+- **RTCM3 MSM: a signal whose band is not in obsdef is dropped**
+  ([#548](https://github.com/h-shiono/MRTKLIB/issues/548), PR
+  [#549](https://github.com/h-shiono/MRTKLIB/pull/549)). `sigindex()` used the
+  −1 that `code2freq_idx()` returns for such a band as an index into its local
+  arrays (out of bounds under ASan; in a GCC build the signal landed in slot
+  5). It now leaves the signal unsaved, as the NovAtel decoder and
+  `mrtk_sigcfg_freq_idx()` do, and the cells after it stay aligned. The RINEX
+  reader still keeps such a code in an extended slot. `rtkrcv_rt_clas_rtcm3`
+  (GPS 5X / Galileo 8X outside obsdef) is byte-identical. New
+  `utest_msm_unselected_band`.
+
+- **Galileo E5a+b I is named `8I`, not `8L`**
+  ([#550](https://github.com/h-shiono/MRTKLIB/pull/550)). `obscodes[]`
+  mapped `CODE_L8I` to `"8L"`, which is not a RINEX code, so `obs2code("8I")`
+  returned `CODE_NONE`: RTCM3 MSM signal ID 18 was skipped on decoding,
+  `CODE_L8I` observations were left out of encoded MSM, RINEX / Bias-SINEX
+  `C8I` / `L8I` columns were not read, and RINEX output wrote `C8L`. Inherited
+  from RTKLIB 2.4.3 and MALIB; demo5 made the same correction. The numeric code
+  is unchanged. No test input carries this signal; `t_freqidx` checks the
+  mapping.
+
+- **PPP-AR: partial-AR exclusion flag no longer truncated to 0**
+  ([#609](https://github.com/h-shiono/MRTKLIB/pull/609), contributed by
+  @thetengda). When the two LAMBDA candidates differed by one cycle,
+  `lambda()` could return the difference as 0.99999… and `(int)fabs()` cast it
+  to 0, so the conflicting satellite was not flagged. Partial AR then excluded
+  the first pair of the list and searched the same subset again on every later
+  iteration. The flag is now set to 1. This intentionally differs from upstream
+  MADOCALIB, which keeps the cast. `madocalib_pppar` gains one Q=1 epoch
+  (fix rate 98.28 → 100 %; parity vs the upstream reference 0.40 → 1.22 cm 3D
+  RMS, tolerance 2.0 cm). On the IGS PPP-AR cases only the ratio and iteration
+  columns change.
 
 ### Documentation
 
