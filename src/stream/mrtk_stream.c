@@ -16,6 +16,8 @@
 #include "mrtklib/mrtk_stream.h"
 
 #include <ctype.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,9 +28,9 @@
 #include "mrtklib/mrtk_sys.h"
 #include "mrtklib/mrtk_time.h"
 #include "mrtklib/mrtk_version.h"
-
-/* Forward declarations for functions in rtklib (resolved at link time) */
-#include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -43,6 +45,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <termios.h>
+#endif
 
 #include "mrtklib/mrtk_trace.h"
 #include "ntrip_chunk.h"
@@ -99,10 +102,23 @@ const char* formatstrs[32] = {                  /* stream format strings */
                               NULL};
 
 /* macros --------------------------------------------------------------------*/
+#ifdef _WIN32
+#define stream_ftell _ftelli64
+#define stream_fseek _fseeki64
+#else
+#define stream_ftell ftello
+#define stream_fseek fseeko
+#endif
 
-#define dev_t int
+#ifdef _WIN32
+#define serial_dev_t HANDLE
+#define socket_t SOCKET
+typedef int socklen_t;
+#else
+#define serial_dev_t int
 #define socket_t int
 #define closesocket close
+#endif
 
 /* type definition -----------------------------------------------------------*/
 
@@ -122,7 +138,7 @@ typedef struct {               /* file control type */
     gtime_t wtime;             /* write time */
     uint32_t tick;             /* start tick */
     uint32_t tick_f;           /* start tick in file */
-    long fpos_n;               /* next file position */
+    int64_t fpos_n;            /* next file position */
     uint32_t tick_n;           /* next tick */
     double start;              /* start offset (s) */
     double speed;              /* replay speed (time factor) */
@@ -153,8 +169,16 @@ typedef struct { /* tcp cilent type */
 } tcpcli_t;
 
 typedef struct {      /* serial control type */
-    dev_t dev;        /* serial device */
+    serial_dev_t dev; /* serial device */
     int error;        /* error state */
+#ifdef _WIN32
+    volatile LONG running; /* serial writer state */
+    int wp, rp;            /* write/read pointer */
+    int buffsize;          /* write buffer size (bytes) */
+    HANDLE thread;         /* write thread */
+    rtk_lock_t lock;       /* lock flag */
+    uint8_t* buff;         /* write buffer */
+#endif
     tcpsvr_t* tcpsvr; /* tcp server for received stream */
 } serial_t;
 
@@ -247,6 +271,71 @@ static int ntrip_ver_default = NTRIP_VER_AUTO; /* default ntrip version */
 static uint32_t tick_master = 0;               /* time tick master for replay */
 static int fswapmargin = 30;                   /* file swap margin (s) */
 
+/* read/write serial buffer --------------------------------------------------*/
+#ifdef _WIN32
+static int readseribuff(serial_t* serial, uint8_t* buff, int nmax) {
+    int ns;
+
+    tracet(NULL, 5, "readseribuff: dev=%" PRIuPTR "\n", (uintptr_t)serial->dev);
+
+    rtk_lock(&serial->lock);
+    for (ns = 0; serial->rp != serial->wp && ns < nmax; ns++) {
+        buff[ns] = serial->buff[serial->rp];
+        if (++serial->rp >= serial->buffsize) serial->rp = 0;
+    }
+    rtk_unlock(&serial->lock);
+    tracet(NULL, 5, "readseribuff: ns=%d rp=%d wp=%d\n", ns, serial->rp, serial->wp);
+    return ns;
+}
+static int writeseribuff(serial_t* serial, uint8_t* buff, int n) {
+    int ns, wp;
+
+    tracet(NULL, 5, "writeseribuff: dev=%" PRIuPTR " n=%d\n", (uintptr_t)serial->dev, n);
+
+    rtk_lock(&serial->lock);
+    for (ns = 0; ns < n; ns++) {
+        serial->buff[wp = serial->wp] = buff[ns];
+        if (++wp >= serial->buffsize) wp = 0;
+        if (wp != serial->rp)
+            serial->wp = wp;
+        else {
+            tracet(NULL, 2, "serial buffer overflow: size=%d\n", serial->buffsize);
+            break;
+        }
+    }
+    rtk_unlock(&serial->lock);
+    tracet(NULL, 5, "writeseribuff: ns=%d rp=%d wp=%d\n", ns, serial->rp, serial->wp);
+    return ns;
+}
+#endif /* _WIN32 */
+
+/* write serial thread -------------------------------------------------------*/
+#ifdef _WIN32
+static DWORD WINAPI serialthread(void* arg) {
+    serial_t* serial = (serial_t*)arg;
+    uint8_t buff[128];
+    uint32_t tick;
+    DWORD ns;
+    int n;
+
+    tracet(NULL, 3, "serialthread:\n");
+
+    while (1) {
+        tick = tickget();
+        while ((n = readseribuff(serial, buff, sizeof(buff))) > 0) {
+            if (!WriteFile(serial->dev, buff, n, &ns, NULL) || ns != (DWORD)n) {
+                rtk_lock(&serial->lock);
+                serial->error = 1;
+                rtk_unlock(&serial->lock);
+            }
+        }
+        if (!InterlockedCompareExchange(&serial->running, 0, 0)) break;
+        sleepms(10 - (int)(tickget() - tick)); /* cycle=10ms */
+    }
+    return 0;
+}
+#endif /* _WIN32 */
+
 /* open serial ---------------------------------------------------------------*/
 static serial_t* openserial(const char* path, int mode, char* msg) {
     const int br[] = {300,
@@ -260,11 +349,11 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
                       57600,
                       115200,
                       230400
-#ifdef B460800
+#if defined(_WIN32) || defined(B460800)
                       ,
                       460800
 #endif
-#ifdef B921600
+#if defined(_WIN32) || defined(B921600)
                       ,
                       921600
 #endif
@@ -273,6 +362,12 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     serial_t* serial;
     int i, brate = 9600, bsize = 8, stopb = 1, tcp_port = 0;
     char *p, parity = 'N', dev[128], port[128], fctr[64] = "", path_tcp[32], msg_tcp[128];
+#ifdef _WIN32
+    DWORD error, rw = 0, siz = sizeof(COMMCONFIG);
+    COMMCONFIG cc = {0};
+    COMMTIMEOUTS co = {MAXDWORD, 0, 0, 20, 2000}; /* non-blocking read, bounded write */
+    char dcb[64] = "";
+#else
     const speed_t bs[] = {B300,
                           B600,
                           B1200,
@@ -295,6 +390,7 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     };
     struct termios ios = {0};
     int rw = 0;
+#endif
     tracet(NULL, 3, "openserial: path=%s mode=%d\n", path, mode);
 
     if (!(serial = (serial_t*)calloc(1, sizeof(serial_t)))) {
@@ -325,6 +421,61 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     }
     parity = (char)toupper((int)parity);
 
+#ifdef _WIN32
+    sprintf(dev, "\\\\.\\%.120s", port);
+    if (mode & STR_MODE_R) rw |= GENERIC_READ;
+    if (mode & STR_MODE_W) rw |= GENERIC_WRITE;
+
+    serial->dev = CreateFileA(dev, rw, 0, 0, OPEN_EXISTING, 0, NULL);
+    if (serial->dev == INVALID_HANDLE_VALUE) {
+        sprintf(msg, "%s open error (%d)", port, (int)GetLastError());
+        tracet(NULL, 1, "openserial: %s path=%s\n", msg, path);
+        free(serial);
+        return NULL;
+    }
+    if (!GetCommConfig(serial->dev, &cc, &siz)) {
+        sprintf(msg, "%s getconfig error (%d)", port, (int)GetLastError());
+        tracet(NULL, 1, "openserial: %s\n", msg);
+        CloseHandle(serial->dev);
+        free(serial);
+        return NULL;
+    }
+    sprintf(dcb, "baud=%d parity=%c data=%d stop=%d", brate, parity, bsize, stopb);
+    if (!BuildCommDCBA(dcb, &cc.dcb)) {
+        sprintf(msg, "%s buiddcb error (%d)", port, (int)GetLastError());
+        tracet(NULL, 1, "openserial: %s\n", msg);
+        CloseHandle(serial->dev);
+        free(serial);
+        return NULL;
+    }
+    if (!strcmp(fctr, "rts")) {
+        cc.dcb.fRtsControl = RTS_CONTROL_HANDSHAKE;
+    }
+    SetCommConfig(serial->dev, &cc, siz); /* ignore error to support novatel */
+    SetCommTimeouts(serial->dev, &co);
+    ClearCommError(serial->dev, &error, NULL);
+    PurgeComm(serial->dev, PURGE_TXABORT | PURGE_RXABORT | PURGE_TXCLEAR | PURGE_RXCLEAR);
+
+    /* create write thread */
+    serial->buffsize = buffsize;
+    if (!(serial->buff = (uint8_t*)malloc(buffsize))) {
+        CloseHandle(serial->dev);
+        free(serial);
+        return NULL;
+    }
+    rtk_initlock(&serial->lock);
+    serial->running = 1;
+    if (!(serial->thread = CreateThread(NULL, 0, serialthread, serial, 0, NULL))) {
+        sprintf(msg, "%s serial thread error (%d)", port, (int)GetLastError());
+        tracet(NULL, 1, "openserial: %s\n", msg);
+        CloseHandle(serial->dev);
+        DeleteCriticalSection(&serial->lock);
+        free(serial->buff);
+        free(serial);
+        return NULL;
+    }
+    sprintf(msg, "%s", port);
+#else
     sprintf(dev, "/dev/%.*s", (int)sizeof(port) - 6, port);
 
     if ((mode & STR_MODE_R) && (mode & STR_MODE_W)) {
@@ -360,6 +511,7 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     tcsetattr(serial->dev, TCSANOW, &ios);
     tcflush(serial->dev, TCIOFLUSH);
     sprintf(msg, "%s", dev);
+#endif
     serial->tcpsvr = NULL;
 
     /* open tcp sever to output received stream */
@@ -367,17 +519,23 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
         sprintf(path_tcp, ":%d", tcp_port);
         serial->tcpsvr = opentcpsvr(path_tcp, msg_tcp);
     }
-    tracet(NULL, 3, "openserial: dev=%d\n", serial->dev);
+    tracet(NULL, 3, "openserial: dev=%" PRIuPTR "\n", (uintptr_t)serial->dev);
     return serial;
 }
 /* close serial --------------------------------------------------------------*/
 static void closeserial(serial_t* serial) {
-    tracet(NULL, 3, "closeserial: dev=%d\n", serial->dev);
-
-    if (!serial) {
-        return;
-    }
+    if (!serial) return;
+    tracet(NULL, 3, "closeserial: dev=%" PRIuPTR "\n", (uintptr_t)serial->dev);
+#ifdef _WIN32
+    InterlockedExchange(&serial->running, 0);
+    WaitForSingleObject(serial->thread, INFINITE);
+    DeleteCriticalSection(&serial->lock);
+    free(serial->buff);
+    CloseHandle(serial->dev);
+    CloseHandle(serial->thread);
+#else
     close(serial->dev);
+#endif
     if (serial->tcpsvr) {
         closetcpsvr(serial->tcpsvr);
     }
@@ -386,15 +544,19 @@ static void closeserial(serial_t* serial) {
 /* read serial ---------------------------------------------------------------*/
 static int readserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
     char msg_tcp[128];
+#ifdef _WIN32
+    DWORD nr;
+#else
     int nr;
-    tracet(NULL, 4, "readserial: dev=%d n=%d\n", serial->dev, n);
-    if (!serial) {
-        return 0;
-    }
-    if ((nr = read(serial->dev, buff, n)) < 0) {
-        return 0;
-    }
-    tracet(NULL, 5, "readserial: exit dev=%d nr=%d\n", serial->dev, nr);
+#endif
+    if (!serial) return 0;
+    tracet(NULL, 4, "readserial: dev=%" PRIuPTR " n=%d\n", (uintptr_t)serial->dev, n);
+#ifdef _WIN32
+    if (!ReadFile(serial->dev, buff, n, &nr, NULL)) return 0;
+#else
+    if ((nr = read(serial->dev, buff, n)) < 0) return 0;
+#endif
+    tracet(NULL, 5, "readserial: exit dev=%" PRIuPTR " nr=%d\n", (uintptr_t)serial->dev, nr);
 
     /* write received stream to tcp server port */
     if (serial->tcpsvr && nr > 0) {
@@ -409,8 +571,11 @@ static int writeserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
     if (!serial) {
         return 0;
     }
-    tracet(NULL, 3, "writeserial: dev=%d n=%d\n", serial->dev, n);
+    tracet(NULL, 3, "writeserial: dev=%" PRIuPTR " n=%d\n", (uintptr_t)serial->dev, n);
 
+#ifdef _WIN32
+    ns = writeseribuff(serial, buff, n);
+#else
     /* non-blocking port: a full output buffer (EAGAIN) or a short write is not
      * a device error; the unsent part is not resent */
     if ((ns = (int)write(serial->dev, buff, n)) < 0) {
@@ -419,7 +584,8 @@ static int writeserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
         }
         ns = 0;
     }
-    tracet(NULL, 5, "writeserial: exit dev=%d ns=%d\n", serial->dev, ns);
+#endif
+    tracet(NULL, 5, "writeserial: exit dev=%" PRIuPTR " ns=%d\n", (uintptr_t)serial->dev, ns);
     return ns;
 }
 /* get state serial ----------------------------------------------------------*/
@@ -434,8 +600,17 @@ static int statexserial(serial_t* serial, char* msg) {
     if (!state) {
         return 0;
     }
+#ifdef _WIN32
+    p += sprintf(p, "  dev     = %p\n", serial->dev);
+#else
     p += sprintf(p, "  dev     = %d\n", serial->dev);
+#endif
     p += sprintf(p, "  error   = %d\n", serial->error);
+#ifdef _WIN32
+    p += sprintf(p, "  buffsize= %d\n", serial->buffsize);
+    p += sprintf(p, "  wp      = %d\n", serial->wp);
+    p += sprintf(p, "  rp      = %d\n", serial->rp);
+#endif
     return state;
 }
 /* open file -----------------------------------------------------------------*/
@@ -456,6 +631,9 @@ static int openfile_(file_t* file, gtime_t time, char* msg) {
     /* use stdin or stdout if file path is null */
     if (!*file->path) {
         file->fp = file->mode & STR_MODE_R ? stdin : stdout;
+#ifdef _WIN32
+        _setmode(_fileno(file->fp), _O_BINARY);
+#endif
         return 1;
     }
     /* replace keywords */
@@ -689,11 +867,13 @@ static int statexfile(file_t* file, char* msg) {
 }
 /* read file -----------------------------------------------------------------*/
 static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
+#ifndef _WIN32
     struct timeval tv = {0};
     fd_set rs;
+#endif
     uint64_t fpos_8B;
     uint32_t t, tick, fpos_4B;
-    long pos, n;
+    int64_t pos, n;
     int nr = 0;
 
     tracet(NULL, 4, "readfile: fp=%d nmax=%d\n", file->fp, nmax);
@@ -703,6 +883,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     }
 
     if (file->fp == stdin) {
+#ifndef _WIN32
         /* input from stdin */
         FD_ZERO(&rs);
         FD_SET(0, &rs);
@@ -713,6 +894,18 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
             return 0;
         }
         return nr;
+#else
+        HANDLE input = (HANDLE)_get_osfhandle(_fileno(stdin));
+        DWORD count = 0;
+        if (GetFileType(input) == FILE_TYPE_PIPE) {
+            DWORD available;
+            if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL) || !available) return 0;
+            if (available < (DWORD)nmax) nmax = (int)available;
+        } else if (GetFileType(input) != FILE_TYPE_DISK) {
+            return 0;
+        }
+        return ReadFile(input, buff, nmax, &count, NULL) ? (int)count : 0;
+#endif
     }
     if (file->fp_tag) {
         /* target tick */
@@ -728,13 +921,13 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
                 fread((file->size_fpos == 4) ? (void*)&fpos_4B : (void*)&fpos_8B, file->size_fpos, 1, file->fp_tag) <
                     1) {
                 file->tick_n = (uint32_t)(-1);
-                pos = ftell(file->fp);
-                fseek(file->fp, 0L, SEEK_END);
-                file->fpos_n = ftell(file->fp);
-                fseek(file->fp, pos, SEEK_SET);
+                pos = stream_ftell(file->fp);
+                stream_fseek(file->fp, 0L, SEEK_END);
+                file->fpos_n = stream_ftell(file->fp);
+                stream_fseek(file->fp, pos, SEEK_SET);
                 break;
             }
-            file->fpos_n = (long)((file->size_fpos == 4) ? fpos_4B : fpos_8B);
+            file->fpos_n = (int64_t)((file->size_fpos == 4) ? fpos_4B : fpos_8B);
         }
         if (file->tick_n == (uint32_t)(-1)) {
             sprintf(msg, "end");
@@ -743,8 +936,8 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
             file->wtime = timeadd(file->time, (int)t * 0.001);
             timeset(timeadd(gpst2utc(file->time), (int)file->tick_n * 0.001));
         }
-        if ((n = file->fpos_n - ftell(file->fp)) < nmax) {
-            nmax = n;
+        if ((n = file->fpos_n - stream_ftell(file->fp)) < nmax) {
+            nmax = (int)n;
         }
     }
     if (nmax > 0) {
@@ -763,7 +956,7 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
     uint32_t tick = tickget(), fpos_4B;
     int week1, week2, ns;
     double tow1, tow2, intv;
-    long fpos, fpos_tmp = 0;
+    int64_t fpos, fpos_tmp = 0;
 
     tracet(NULL, 4, "writefile: fp=%d n=%d\n", file->fp, n);
 
@@ -794,13 +987,13 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
     }
 
     ns = (int)fwrite(buff, 1, n, file->fp);
-    fpos = ftell(file->fp);
+    fpos = stream_ftell(file->fp);
     fflush(file->fp);
     file->wtime = wtime;
 
     if (file->fp_tmp) {
         fwrite(buff, 1, n, file->fp_tmp);
-        fpos_tmp = ftell(file->fp_tmp);
+        fpos_tmp = stream_ftell(file->fp_tmp);
         fflush(file->fp_tmp);
     }
     if (file->fp_tag) {
@@ -941,12 +1134,20 @@ static void decodetcppath(const char* path, char* addr, char* port, char* user, 
     }
 }
 /* get socket error ----------------------------------------------------------*/
+#ifdef _WIN32
+static int errsock(void) { return WSAGetLastError(); }
+#else
 static int errsock(void) { return errno; }
+#endif
 
 /* set socket option ---------------------------------------------------------*/
 static int setsock(socket_t sock, char* msg) {
     int bs = buffsize, mode = 1;
+#ifdef _WIN32
+    int tv = 0;
+#else
     struct timeval tv = {0};
+#endif
     tracet(NULL, 3, "setsock: sock=%d\n", sock);
 
     if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) == -1 ||
@@ -983,6 +1184,17 @@ static socket_t accept_nb(socket_t sock, struct sockaddr* addr, socklen_t* len) 
 }
 /* non-block connect ---------------------------------------------------------*/
 static int connect_nb(socket_t sock, struct sockaddr* addr, socklen_t len) {
+#ifdef _WIN32
+    u_long mode = 1;
+    int err;
+
+    ioctlsocket(sock, FIONBIO, &mode);
+    if (connect(sock, addr, len) == -1) {
+        err = errsock();
+        if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS || err == WSAEALREADY || err == WSAEINVAL) return 0;
+        if (err != WSAEISCONN) return -1;
+    }
+#else
     struct timeval tv = {0};
     fd_set rs, ws;
     int err, flag;
@@ -1001,6 +1213,7 @@ static int connect_nb(socket_t sock, struct sockaddr* addr, socklen_t len) {
             return 0;
         }
     }
+#endif
     return 1;
 }
 /* non-block receive ---------------------------------------------------------*/
@@ -2741,7 +2954,12 @@ static gtime_t nextdltime(const int* topts, int stat) {
     return time;
 }
 /* ftp thread ----------------------------------------------------------------*/
-static void* ftpthread(void* arg) {
+#ifdef _WIN32
+static DWORD WINAPI ftpthread(void* arg)
+#else
+static void* ftpthread(void* arg)
+#endif
+{
     ftp_t* ftp = (ftp_t*)arg;
     FILE* fp;
     gtime_t time;
@@ -2878,12 +3096,19 @@ static int readftp(ftp_t* ftp, uint8_t* buff, int n, char* msg) {
         ftp->state = 1;
         sprintf(msg, "%s://%s", ftp->proto ? "http" : "ftp", ftp->addr);
 
+#ifdef _WIN32
+        if (!(ftp->thread = CreateThread(NULL, 0, ftpthread, ftp, 0, NULL))) {
+#else
         if (pthread_create(&ftp->thread, NULL, ftpthread, ftp)) {
+#endif
             tracet(NULL, 2, "readftp: ftp thread create error\n");
             ftp->state = 3;
             strcpy(msg, "ftp thread error");
             return 0;
         }
+#ifdef _WIN32
+        CloseHandle(ftp->thread);
+#endif
     }
     if (ftp->state <= 1) {
         return 0; /* ftp/http on going? */
@@ -3041,18 +3266,39 @@ static int statexmembuf(membuf_t* membuf, char* msg) {
     p += sprintf(p, "  rp      = %d\n", membuf->rp);
     return state;
 }
+#ifdef _WIN32
+static BOOL CALLBACK start_winsock(PINIT_ONCE once, PVOID param, PVOID* context) {
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+}
+#endif
+
 /* initialize stream environment -----------------------------------------------
  * initialize stream environment
  * args   : none
  * return : none
  *-----------------------------------------------------------------------------*/
-extern void strinitcom(void) { tracet(NULL, 3, "strinitcom:\n"); }
+extern void strinitcom(void) {
+#ifdef _WIN32
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+#endif
+    tracet(NULL, 3, "strinitcom:\n");
+
+#ifdef _WIN32
+    if (!InitOnceExecuteOnce(&once, start_winsock, NULL, NULL)) {
+        tracet(NULL, 1, "strinitcom: Winsock initialization failed\n");
+    }
+#endif
+}
 /* initialize stream -----------------------------------------------------------
  * initialize stream struct
  * args   : stream_t *stream IO  stream
  * return : none
  *-----------------------------------------------------------------------------*/
 extern void strinit(stream_t* stream) {
+#ifdef _WIN32
+    strinitcom();
+#endif
     tracet(NULL, 3, "strinit:\n");
 
     stream->type = 0;

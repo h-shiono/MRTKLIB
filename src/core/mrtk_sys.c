@@ -26,14 +26,17 @@
 #include "mrtklib/mrtk_sys.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#endif
 
 #include "mrtklib/mrtk_trace.h"
 
@@ -41,11 +44,13 @@
  * Forward Declarations (resolved at link time from rtkcmn.c)
  *===========================================================================*/
 
-/*============================================================================
- * Platform Constants
- *===========================================================================*/
-
-#define FILEPATHSEP '/'
+#ifdef _WIN32
+static char* last_separator(const char* path) {
+    char* slash = strrchr(path, '/');
+    char* backslash = strrchr(path, '\\');
+    return backslash && (!slash || backslash > slash) ? backslash : slash;
+}
+#endif
 
 /*============================================================================
  * String Conversion Functions
@@ -81,9 +86,27 @@ extern double str2num(const char* s, int i, int n) {
  * return : execution status (0:ok,0>:error)
  *-----------------------------------------------------------------------------*/
 extern int execcmd(const char* cmd) {
+#ifdef _WIN32
+    PROCESS_INFORMATION info;
+    STARTUPINFOA si = {0};
+    DWORD stat;
+    char cmds[1024];
+
+    trace(NULL, 3, "execcmd: cmd=%s\n", cmd);
+
+    si.cb = sizeof(si);
+    if (snprintf(cmds, sizeof(cmds), "cmd /c %s", cmd) >= sizeof(cmds)) return -1;
+    if (!CreateProcessA(NULL, cmds, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &info)) return -1;
+    WaitForSingleObject(info.hProcess, INFINITE);
+    if (!GetExitCodeProcess(info.hProcess, &stat)) stat = -1;
+    CloseHandle(info.hProcess);
+    CloseHandle(info.hThread);
+    return (int)stat;
+#else
     trace(NULL, 3, "execcmd: cmd=%s\n", cmd);
 
     return system(cmd);
+#endif
 }
 /* expand file path ------------------------------------------------------------
  * expand file path with wild-card (*) in file
@@ -96,6 +119,24 @@ extern int execcmd(const char* cmd) {
 extern int expath(const char* path, char* paths[], int nmax) {
     int i, j, n = 0;
     char tmp[1024];
+#ifdef _WIN32
+    WIN32_FIND_DATAA file;
+    HANDLE h;
+    char dir[1024] = "", *p;
+
+    trace(NULL, 3, "expath  : path=%s nmax=%d\n", path, nmax);
+
+    if ((p = last_separator(path))) {
+        strncpy(dir, path, p - path + 1);
+        dir[p - path + 1] = '\0';
+    }
+    if (nmax <= 0 || (h = FindFirstFileA(path, &file)) == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        sprintf(paths[n++], "%s%s", dir, file.cFileName);
+    } while (n < nmax && FindNextFileA(h, &file));
+    FindClose(h);
+#else
     struct dirent* d;
     DIR* dp;
     const char* file = path;
@@ -136,6 +177,7 @@ extern int expath(const char* path, char* paths[], int nmax) {
         }
     }
     closedir(dp);
+#endif
     /* sort paths in alphabetical order */
     for (i = 0; i < n - 1; i++) {
         for (j = i + 1; j < n; j++) {
@@ -155,6 +197,25 @@ extern int expath(const char* path, char* paths[], int nmax) {
 /* generate local directory recursively --------------------------------------*/
 static int mkdir_r(const char* dir) {
     char pdir[1024], *p;
+
+#ifdef _WIN32
+    if (!*dir) return 1;
+    const DWORD attributes = GetFileAttributesA(dir);
+    if (attributes != INVALID_FILE_ATTRIBUTES) return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+    snprintf(pdir, sizeof(pdir), "%s", dir);
+    if ((p = last_separator(pdir))) {
+        /* Retain the separator in a drive root such as C:\\. */
+        if (p == pdir + 2 && pdir[1] == ':') p++;
+        *p = '\0';
+        if (strcmp(dir, pdir) && !mkdir_r(pdir)) return 0;
+    }
+    if (CreateDirectoryA(dir, NULL)) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        const DWORD existing = GetFileAttributesA(dir);
+        return existing != INVALID_FILE_ATTRIBUTES && (existing & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+#else
     FILE* fp;
 
     if (!*dir) {
@@ -175,6 +236,7 @@ static int mkdir_r(const char* dir) {
     if (!mkdir(dir, 0777) || errno == EEXIST) {
         return 1;
     }
+#endif
     trace(NULL, 2, "directory generation error: dir=%s\n", dir);
     return 0;
 }
@@ -190,7 +252,12 @@ extern void createdir(const char* path) {
     tracet(NULL, 3, "createdir: path=%s\n", path);
 
     strcpy(buff, path);
-    if (!(p = strrchr(buff, FILEPATHSEP))) {
+#ifdef _WIN32
+    p = last_separator(buff);
+#else
+    p = strrchr(buff, FILEPATHSEP);
+#endif
+    if (!p) {
         return;
     }
     *p = '\0';
@@ -395,12 +462,22 @@ extern int rtk_uncompress(const char* file, char* uncfile) {
         uncfile[p - tmpfile] = '\0';
         strcpy(buff, tmpfile);
         fname = buff;
+#ifdef _WIN32
+        dir = ".";
+        if ((p = last_separator(buff))) {
+            *p = '\0';
+            dir = fname;
+            fname = p + 1;
+        }
+        sprintf(cmd, "set \"PATH=%%CD%%;%%PATH%%\" && cd /D \"%s\" && tar -xf \"%s\"", dir, fname);
+#else
         if ((p = strrchr(buff, '/'))) {
             *p = '\0';
             dir = fname;
             fname = p + 1;
         }
         sprintf(cmd, "tar -C \"%s\" -xf \"%s\"", dir, tmpfile);
+#endif
         if (execcmd(cmd)) {
             if (stat) {
                 remove(tmpfile);

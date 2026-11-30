@@ -875,7 +875,12 @@ static void send_nmea(rtksvr_t* svr, uint32_t* tickreset) {
     }
 }
 /* rtk server thread ---------------------------------------------------------*/
-static void* rtksvrthread(void* arg) {
+#ifdef _WIN32
+static DWORD WINAPI rtksvrthread(void* arg)
+#else
+static void* rtksvrthread(void* arg)
+#endif
+{
     rtksvr_t* svr = (rtksvr_t*)arg;
     mrtk_ctx_t* ctx = svr->ctx;
     obs_t obs;
@@ -1466,20 +1471,23 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         writesolhead(svr->stream + i, svr->solopt + i - 3);
     }
     /* create rtk server thread */
-    {
-        pthread_attr_t attr;
-        int rc;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 8 * 1024 * 1024); /* 8 MB (match Linux default) */
-        rc = pthread_create(&svr->thread, &attr, rtksvrthread, svr);
-        pthread_attr_destroy(&attr);
-        if (rc) {
-            for (i = 0; i < MAXSTRRTK; i++) {
-                strclose(svr->stream + i);
-            }
-            sprintf(errmsg, "thread create error\n");
-            return 0;
+    int thread_error;
+#ifdef _WIN32
+    svr->thread = CreateThread(NULL, 8 * 1024 * 1024, rtksvrthread, svr, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    thread_error = !svr->thread;
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
+    thread_error = pthread_create(&svr->thread, &attr, rtksvrthread, svr);
+    pthread_attr_destroy(&attr);
+#endif
+    if (thread_error) {
+        for (i = 0; i < MAXSTRRTK; i++) {
+            strclose(svr->stream + i);
         }
+        sprintf(errmsg, "thread create error\n");
+        return 0;
     }
     return 1;
 }
@@ -1510,7 +1518,12 @@ extern void rtksvrstop(rtksvr_t* svr, char** cmds) {
     svr->state = 0;
 
     /* free rtk server thread */
+#ifdef _WIN32
+    WaitForSingleObject(svr->thread, INFINITE);
+    CloseHandle(svr->thread);
+#else
     pthread_join(svr->thread, NULL);
+#endif
 }
 /* open output/log stream ------------------------------------------------------
  * open output/log stream

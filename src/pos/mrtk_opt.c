@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 /*--- local constants (duplicated to avoid rtklib.h dependency) -------------*/
-static const double D2R = 3.1415926535897932 / 180.0;
+#define D2R (3.1415926535897932 / 180.0)
 
 #define SYS_GPS 0x01
 #define SYS_GAL 0x08
@@ -36,7 +36,7 @@ const prcopt_t prcopt_default = {
     2,
     SYS_GPS, /* mode,soltype,nf,navsys */
     15.0 * D2R,
-    {{0, 0}}, /* elmin,snrmask */
+    {0}, /* elmin,snrmask */
     0,
     1,
     0,

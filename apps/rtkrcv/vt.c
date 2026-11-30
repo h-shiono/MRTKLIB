@@ -24,22 +24,16 @@
 #define _POSIX_C_SOURCE 2
 #include "vt.h"
 
-#include <arpa/inet.h>
 #include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/types.h>
-#include <termios.h>
 #include <unistd.h>
+#endif
 
 #define DEF_DEV "/dev/tty" /* default console device */
 
@@ -62,17 +56,16 @@
 /* open virtual console --------------------------------------------------------
  * open virtual console
  * args   : vt_t   *vt       I   virtual console
- *          int    sock      I   socket (0:use device)
+ *          vt_socket_t sock I   socket (VT_INVALID_SOCKET: use local console)
  *          char   *dev      I   device ("": standard tty)
  * return : virtual console (NULL: error)
  *-----------------------------------------------------------------------------*/
-extern vt_t* vt_open(int sock, const char* dev) {
+extern vt_t* vt_open(vt_socket_t sock, const char* dev) {
     const char mode[] = {C_IAC, C_WILL, C_SUPPGA, C_IAC, C_WILL, C_ECHO};
-    struct termios tio = {0};
     vt_t* vt;
     int i;
 
-    trace(NULL, 3, "vt_open: sock=%d dev=%s\n", sock, dev);
+    trace(NULL, 3, "vt_open: sock=%" PRIuPTR " dev=%s\n", (uintptr_t)sock, dev);
 
     if (!(vt = (vt_t*)malloc(sizeof(vt_t)))) {
         return NULL;
@@ -82,7 +75,24 @@ extern vt_t* vt_open(int sock, const char* dev) {
     for (i = 0; i < MAXHIST; i++) {
         vt->hist[i] = NULL;
     }
-    if (!sock) {
+    vt->socket = sock;
+    if (sock == VT_INVALID_SOCKET) {
+#ifdef _WIN32
+        vt->pending_count = 0;
+        vt->in = GetStdHandle(STD_INPUT_HANDLE);
+        vt->out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (*dev || !GetConsoleMode(vt->in, &vt->input_mode) || !GetConsoleMode(vt->out, &vt->output_mode) ||
+            !SetConsoleMode(vt->in, 0)) {
+            free(vt);
+            return NULL;
+        }
+        if (!SetConsoleMode(vt->out, vt->output_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+            SetConsoleMode(vt->in, vt->input_mode);
+            free(vt);
+            return NULL;
+        }
+#else
+        struct termios tio = {0};
         if ((vt->in = vt->out = open(*dev ? dev : DEF_DEV, O_RDWR)) < 0) {
             free(vt);
             return 0;
@@ -90,12 +100,12 @@ extern vt_t* vt_open(int sock, const char* dev) {
         /* set terminal mode echo-off */
         tcgetattr(vt->in, &vt->tio);
         tcsetattr(vt->in, TCSANOW, &tio);
+#endif
     } else {
         vt->type = 1;
-        vt->in = vt->out = sock;
 
         /* send telnet character mode */
-        if (write(sock, mode, 6) != 6) {
+        if (send(sock, mode, sizeof(mode), 0) != 6) {
             free(vt);
             return NULL;
         }
@@ -114,10 +124,21 @@ extern void vt_close(vt_t* vt) {
     trace(NULL, 3, "vt_close:\n");
 
     /* restore terminal mode */
-    if (!vt->type) {
+    if (vt->type) {
+#ifdef _WIN32
+        closesocket(vt->socket);
+#else
+        close(vt->socket);
+#endif
+    } else {
+#ifdef _WIN32
+        SetConsoleMode(vt->in, vt->input_mode);
+        SetConsoleMode(vt->out, vt->output_mode);
+#else
         tcsetattr(vt->in, TCSANOW, &vt->tio);
+        close(vt->in);
+#endif
     }
-    close(vt->in);
     if (vt->logfp) {
         fclose(vt->logfp);
     }
@@ -126,6 +147,16 @@ extern void vt_close(vt_t* vt) {
     }
     free(vt);
 }
+static int vt_write(vt_t* vt, const char* data, int size) {
+    if (vt->type) return send(vt->socket, data, size, 0);
+#ifdef _WIN32
+    DWORD count;
+    return WriteFile(vt->out, data, size, &count, NULL) ? (int)count : -1;
+#else
+    return (int)write(vt->out, data, size);
+#endif
+}
+
 /* clear line buffer ---------------------------------------------------------*/
 static int clear_buff(vt_t* vt) {
     char buff[MAXBUFF * 3], *p = buff;
@@ -140,7 +171,7 @@ static int clear_buff(vt_t* vt) {
         *p++ = '\b';
     }
     vt->n = vt->nesc = vt->cur = 0;
-    return write(vt->out, buff, p - buff) == p - buff;
+    return vt_write(vt, buff, p - buff) == p - buff;
 }
 /* refresh line buffer -------------------------------------------------------*/
 static int ref_buff(vt_t* vt) {
@@ -153,14 +184,14 @@ static int ref_buff(vt_t* vt) {
     for (; i >= vt->cur; i--) {
         *p++ = '\b';
     }
-    return write(vt->out, buff, p - buff) == p - buff;
+    return vt_write(vt, buff, p - buff) == p - buff;
 }
 /* move cursor right ---------------------------------------------------------*/
 static int right_cur(vt_t* vt) {
     if (vt->cur >= vt->n) {
         return 1;
     }
-    if (write(vt->out, vt->buff + vt->cur, 1) < 1) {
+    if (vt_write(vt, vt->buff + vt->cur, 1) < 1) {
         return 0;
     }
     vt->cur++;
@@ -172,7 +203,7 @@ static int left_cur(vt_t* vt) {
         return 1;
     }
     vt->cur--;
-    return write(vt->out, "\b", 1) == 1;
+    return vt_write(vt, "\b", 1) == 1;
 }
 /* delete character before cursor --------------------------------------------*/
 static int del_cur(vt_t* vt) {
@@ -196,7 +227,7 @@ static int ins_cur(vt_t* vt, char c) {
         vt->buff[i] = vt->buff[i - 1];
     }
     vt->buff[vt->cur++] = c;
-    if (write(vt->out, vt->blind ? "*" : &c, 1) < 1) {
+    if (vt_write(vt, vt->blind ? "*" : &c, 1) < 1) {
         return 0;
     }
     return ref_buff(vt);
@@ -259,7 +290,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[2] == C_ECHO || vt->esc[2] == C_SUPPGA ? C_DO : C_DONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (vt_write(vt, msg, 3) < 3) {
             return 0;
         }
     } else if (vt->esc[1] == C_DO) { /* option negotiation */
@@ -268,7 +299,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[2] == C_ECHO || vt->esc[2] == C_SUPPGA ? C_WILL : C_WONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (vt_write(vt, msg, 3) < 3) {
             return 0;
         }
     } else if (vt->esc[1] == C_WONT || vt->esc[1] == C_DONT) { /* option negotiation */
@@ -277,7 +308,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[1] == C_WONT ? C_DONT : C_WONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (vt_write(vt, msg, 3) < 3) {
             return 0;
         }
     } else if (vt->esc[1] == C_BRK || vt->esc[1] == C_IP) { /* break or interrupt */
@@ -330,14 +361,53 @@ extern int vt_getc(vt_t* vt, char* c) {
         return 0;
     }
 
-    /* read character with timeout */
-    FD_ZERO(&rs);
-    FD_SET(vt->in, &rs);
-    if (!(stat = select(vt->in + 1, &rs, NULL, NULL, &tv))) {
-        return 1; /* no data */
-    }
-    if (stat < 0 || read(vt->in, c, 1) != 1) {
-        return 0; /* error */
+    /* Winsock select accepts sockets only. */
+#ifdef _WIN32
+    if (!vt->type) {
+        if (vt->pending_count) {
+            *c = vt->pending_input[2 - vt->pending_count--];
+        } else {
+            INPUT_RECORD input;
+            DWORD count;
+            const DWORD ready = WaitForSingleObject(vt->in, 1);
+            if (ready == WAIT_TIMEOUT) return 1;
+            if (ready != WAIT_OBJECT_0 || !ReadConsoleInputW(vt->in, &input, 1, &count)) return 0;
+            if (!count || input.EventType != KEY_EVENT || !input.Event.KeyEvent.bKeyDown) return 1;
+
+            const KEY_EVENT_RECORD* key = &input.Event.KeyEvent;
+            const WORD vk = key->wVirtualKeyCode;
+            if (vk >= VK_LEFT && vk <= VK_DOWN) {
+                static const char arrows[] = {'D', 'A', 'C', 'B'};
+                *c = C_ESC;
+                vt->pending_input[0] = '[';
+                vt->pending_input[1] = arrows[vk - VK_LEFT];
+                vt->pending_count = 2;
+            } else if (vk == VK_DELETE) {
+                *c = C_DEL;
+            } else if (key->uChar.UnicodeChar <= 127) {
+                *c = (char)key->uChar.UnicodeChar;
+            }
+        }
+    } else
+#endif
+    {
+        vt_socket_t input = vt->socket;
+#ifdef _WIN32
+        const int nfds = 0;
+#else
+        if (!vt->type) input = vt->in;
+        const int nfds = input + 1;
+#endif
+        FD_ZERO(&rs);
+        FD_SET(input, &rs);
+        stat = select(nfds, &rs, NULL, NULL, &tv);
+        if (!stat) return 1;
+        if (stat < 0) return 0;
+#ifdef _WIN32
+        if (recv(input, c, 1, 0) != 1) return 0;
+#else
+        if (read(input, c, 1) != 1) return 0;
+#endif
     }
 
     if ((vt->type && *c == C_IAC) || *c == C_ESC) { /* escape or telnet */
@@ -419,7 +489,7 @@ static int vt_putchar(vt_t* vt, char c) {
     if (vt->logfp) {
         fwrite(&c, 1, 1, vt->logfp);
     }
-    return write(vt->out, &c, 1) == 1;
+    return vt_write(vt, &c, 1) == 1;
 }
 /* put character to console ----------------------------------------------------
  * put a character to virtual console

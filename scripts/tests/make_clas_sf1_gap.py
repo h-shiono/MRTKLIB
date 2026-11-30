@@ -83,7 +83,7 @@ def main() -> int:
     if l6_path not in conf:
         print(f"ERROR: {l6_path} not in {args.conf}", file=sys.stderr)
         return 1
-    conf = conf.replace(l6_path, f'"{out_l6}::T::x10"')
+    conf = conf.replace(l6_path, f'"{out_l6.as_posix()}::T::x10"')
     conf = conf.replace("::T::x10", f"::T::+{args.offset}::x10")
     out_conf = args.out_dir / "rtkrcv_sf1gap.toml"
     out_conf.write_text(conf)

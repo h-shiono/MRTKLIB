@@ -506,7 +506,11 @@ static void periodic_cmd(int cycle, const char* cmd, stream_t* stream) {
     }
 }
 /* stream server thread ------------------------------------------------------*/
+#ifdef _WIN32
+static DWORD WINAPI strsvrthread(void* arg) {
+#else
 static void* strsvrthread(void* arg) {
+#endif
     strsvr_t* svr = (strsvr_t*)arg;
     sol_t sol_nmea = {{0}};
     uint32_t tick, tick_nmea;
@@ -717,7 +721,11 @@ extern int strsvrstart(strsvr_t* svr, int* opts, int* strs, char** paths, char**
     svr->state = 1;
 
     /* create stream server thread */
+#ifdef _WIN32
+    if (!(svr->thread = CreateThread(NULL, 0, strsvrthread, svr, 0, NULL))) {
+#else
     if (pthread_create(&svr->thread, NULL, strsvrthread, svr)) {
+#endif
         for (i = 0; i < svr->nstr; i++) strclose(svr->stream + i);
         svr->state = 0;
         return 0;
@@ -745,7 +753,12 @@ extern void strsvrstop(strsvr_t* svr, char** cmds) {
     }
     svr->state = 0;
 
+#ifdef _WIN32
+    WaitForSingleObject(svr->thread, INFINITE);
+    CloseHandle(svr->thread);
+#else
     pthread_join(svr->thread, NULL);
+#endif
 }
 /* get stream server status ----------------------------------------------------
  * get status of stream server

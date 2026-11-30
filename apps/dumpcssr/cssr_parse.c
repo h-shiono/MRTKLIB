@@ -25,7 +25,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/time.h>
+#endif
 #include <time.h>
 
 /* ---- rtklib.h vendored macros --------------------------------------------*/
@@ -540,6 +544,16 @@ static gtime_t timeadd(gtime_t t, double sec) {
 static double timediff(gtime_t t1, gtime_t t2) { return difftime(t1.time, t2.time) + t1.sec - t2.sec; }
 static gtime_t timeget(void) {
     double ep[6] = {0};
+#ifdef _WIN32
+    SYSTEMTIME ts;
+    GetSystemTime(&ts);
+    ep[0] = ts.wYear;
+    ep[1] = ts.wMonth;
+    ep[2] = ts.wDay;
+    ep[3] = ts.wHour;
+    ep[4] = ts.wMinute;
+    ep[5] = ts.wSecond + ts.wMilliseconds * 1E-3;
+#else
     struct timeval tv;
     struct tm* tt;
     if (!gettimeofday(&tv, NULL) && (tt = gmtime(&tv.tv_sec))) {
@@ -550,6 +564,7 @@ static gtime_t timeget(void) {
         ep[4] = tt->tm_min;
         ep[5] = tt->tm_sec + tv.tv_usec * 1E-6;
     }
+#endif
     return timeadd(epoch2time(ep), 0.0);
 }
 static void time2str(gtime_t t, char* s, int n) {

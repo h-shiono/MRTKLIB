@@ -18,7 +18,7 @@ To our knowledge, MRTKLIB is the first open-source positioning engine that runs 
 MRTKLIB keeps the RTKLIB algorithms and data structures where they work, and changes the parts that limited reuse:
 
 * **Per-instance state:** a context structure (`mrtk_ctx_t`) holds state, error handling and logging for each instance, in place of global variables in the main processing paths, so that several solvers can run in one process (for example, several streams in one server).
-* **POSIX / C11:** the library does not use the Win32 API. CI builds it and runs the regression tests, without the real-time replays, on Linux (Ubuntu, x86-64); the full suite, including the replays, is run on macOS (Apple Silicon).
+* **Platform support:** the C11 library uses Win32 threads, serial I/O and Winsock on Windows, and POSIX APIs on Linux and macOS. CI runs the regression tests without real-time replays on Linux (Ubuntu, x86-64). The full suite, including the replays, is run on macOS (Apple Silicon).
 * **CMake build:** a single CMake build replaces the per-platform Makefiles. LAPACK is located with `find_package(LAPACK)` instead of the bundled Intel MKL binaries; without it, the internal LU solver is used.
 * **Source layout by function:** the flat source directory is split into `src/core/`, `src/pos/`, `src/rtcm/`, `src/models/` and others.
 
@@ -137,7 +137,17 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-The unified `mrtk` binary will be located in the `build/` directory.
+The unified `mrtk` binary will be located in the `build/` directory for single-configuration generators.
+
+For native Windows x64 builds with Visual Studio 2026, use PowerShell:
+
+```powershell
+cmake -S . -B build/windows -G "Visual Studio 18 2026" -A x64
+cmake --build build/windows --config Release --target mrtk
+.\build\windows\Release\mrtk.exe --version
+```
+
+For Windows serial input, pass a COM port such as `serial://COM3:115200` to `mrtk relay`. Run the local `mrtk run` console in a Windows terminal, or pass `--port` to use its remote console.
 
 ### Running Applications
 Configuration files (TOML) are stored in the `conf/` directory. The repository includes a one-hour CLAS sample (2019-08-27, a station in Japan), which the commands below use:

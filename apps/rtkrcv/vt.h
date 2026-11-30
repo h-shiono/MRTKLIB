@@ -16,24 +16,39 @@
  *-----------------------------------------------------------------------------*/
 #ifndef VT_H
 #define VT_H
-#include <termios.h>
-
 #include "rtklib.h"
+
+#ifdef _WIN32
+typedef SOCKET vt_socket_t;
+#define VT_INVALID_SOCKET INVALID_SOCKET
+#else
+#include <termios.h>
+typedef int vt_socket_t;
+#define VT_INVALID_SOCKET (-1)
+#endif
 
 #define MAXBUFF 4096 /* size of line buffer */
 #define MAXHIST 256  /* size of history buffer */
 
 /* type definitions ----------------------------------------------------------*/
-typedef struct vt_tag {  /* virtual console type */
-    int state;           /* state(0:close,1:open) */
-    int type;            /* type (0:dev,1:telnet) */
-    int in, out;         /* input/output file descriptor */
+typedef struct vt_tag { /* virtual console type */
+    int state;          /* state(0:close,1:open) */
+    int type;           /* type (0:dev,1:telnet) */
+    vt_socket_t socket; /* remote console socket */
+#ifdef _WIN32
+    HANDLE in, out; /* local console handles */
+    DWORD input_mode, output_mode;
+    char pending_input[2];
+    int pending_count;
+#else
+    int in, out;        /* local terminal descriptors */
+    struct termios tio; /* original terminal attribute */
+#endif
     int n, nesc;         /* number of line buffer/escape */
     int cur;             /* cursor position */
     int cur_h;           /* current history */
     int brk;             /* break status */
     int blind;           /* blind inpu mode */
-    struct termios tio;  /* original terminal attribute */
     char buff[MAXBUFF];  /* line buffer */
     char esc[8];         /* escape buffer */
     char* hist[MAXHIST]; /* history buffer */
@@ -41,7 +56,7 @@ typedef struct vt_tag {  /* virtual console type */
 } vt_t;
 
 /* function prototypes -------------------------------------------------------*/
-extern vt_t* vt_open(int sock, const char* dev);
+extern vt_t* vt_open(vt_socket_t sock, const char* dev);
 extern void vt_close(vt_t* vt);
 extern int vt_getc(vt_t* vt, char* c);
 extern int vt_gets(vt_t* vt, char* buff, int n);

@@ -29,6 +29,13 @@
 #ifndef MRTK_FOUNDATION_H
 #define MRTK_FOUNDATION_H
 
+#ifdef _WIN32
+#include <winsock2.h>
+
+/* Include Winsock 2 before windows.h to exclude the legacy Winsock API. */
+#include <windows.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -324,6 +331,14 @@ typedef enum {
  * Platform-Dependent Lock / Thread Types
  *===========================================================================*/
 
+#ifdef _WIN32
+#define rtk_thread_t HANDLE
+#define rtk_lock_t CRITICAL_SECTION
+#define rtk_initlock(f) InitializeCriticalSection(f)
+#define rtk_lock(f) EnterCriticalSection(f)
+#define rtk_unlock(f) LeaveCriticalSection(f)
+#define FILEPATHSEP '\\'
+#else
 #include <pthread.h>
 #define rtk_thread_t pthread_t
 #define rtk_lock_t pthread_mutex_t
@@ -331,6 +346,7 @@ typedef enum {
 #define rtk_lock(f) pthread_mutex_lock(f)
 #define rtk_unlock(f) pthread_mutex_unlock(f)
 #define FILEPATHSEP '/'
+#endif
 
 #ifdef __cplusplus
 }

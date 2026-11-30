@@ -90,7 +90,7 @@ static sbsmsg_t make_mt32(const mt32_t* f, int prn, int band) {
     return m;
 }
 
-static int near(double a, double b, double tol) { return fabs(a - b) <= tol; }
+static int within_tolerance(double a, double b, double tol) { return fabs(a - b) <= tol; }
 
 int main(void) {
     nav_t* nav = (nav_t*)calloc(1, sizeof(nav_t));
@@ -113,14 +113,16 @@ int main(void) {
         CHECK(sbsmsgtype(&m) == 32, "1: L5 type at bit 4");
         CHECK(sbsupdatepvs(&m, nav) == g18, "1: G18 updated");
         ssr = nav->ssr_ch[0] + g18 - 1;
-        CHECK(near(ssr->deph[0], 19 * 0.0625, 1e-12) && near(ssr->deph[1], -21 * 0.0625, 1e-12) &&
-                  near(ssr->deph[2], 27 * 0.0625, 1e-12),
+        CHECK(within_tolerance(ssr->deph[0], 19 * 0.0625, 1e-12) &&
+                  within_tolerance(ssr->deph[1], -21 * 0.0625, 1e-12) &&
+                  within_tolerance(ssr->deph[2], 27 * 0.0625, 1e-12),
               "1: dx/dy/dz 0.0625 m (ECEF, as broadcast)");
-        CHECK(near(ssr->dclk[0], 65 * 0.03125, 1e-12), "1: dB 0.03125 m");
-        CHECK(near(ssr->ddeph[0], -3 / 2048.0, 1e-15) && near(ssr->ddeph[1], 1 / 2048.0, 1e-15) &&
-                  near(ssr->ddeph[2], 2 / 2048.0, 1e-15),
+        CHECK(within_tolerance(ssr->dclk[0], 65 * 0.03125, 1e-12), "1: dB 0.03125 m");
+        CHECK(within_tolerance(ssr->ddeph[0], -3 / 2048.0, 1e-15) &&
+                  within_tolerance(ssr->ddeph[1], 1 / 2048.0, 1e-15) &&
+                  within_tolerance(ssr->ddeph[2], 2 / 2048.0, 1e-15),
               "1: rates 2^-11 m/s");
-        CHECK(near(ssr->dclk[1], -5 / 4096.0, 1e-15), "1: dB rate 2^-12 m/s");
+        CHECK(within_tolerance(ssr->dclk[1], -5 / 4096.0, 1e-15), "1: dB rate 2^-12 m/s");
         CHECK(ssr->iode == (0x31D & 0xFF), "1: GPS IODN (IODC) -> IODE");
         CHECK(timediff(ssr->t0[0], trcv) == 0.0 && timediff(ssr->t0[1], trcv) == 0.0, "1: t0 = reception");
         CHECK(ssr->udi[0] == 0.0 && ssr->udi[1] == 0.0, "1: udi 0");
@@ -157,7 +159,8 @@ int main(void) {
         CHECK(sbsupdatepvs(&m, nav) == e12, "3: slot 86 -> E12");
         ssr = nav->ssr_ch[0] + e12 - 1;
         CHECK(ssr->iode == 0x2A5, "3: Galileo IODnav 10 bits");
-        CHECK(near(ssr->deph[0], -0.0625, 1e-12) && near(ssr->dclk[0], -0.0625, 1e-12), "3: negative values");
+        CHECK(within_tolerance(ssr->deph[0], -0.0625, 1e-12) && within_tolerance(ssr->dclk[0], -0.0625, 1e-12),
+              "3: negative values");
     }
 
     /* ===================================================================== *
@@ -259,10 +262,12 @@ int main(void) {
         ok = satpos(trcv, trcv, g18, EPHOPT_BRDC, nav, rs0, dts0, &var, &svh);
         ok &= satpos(trcv, trcv, g18, EPHOPT_SSRAPC, nav, rs1, dts1, &var, &svh);
         CHECK(ok, "6: satpos brdc and ssrapc");
-        CHECK(near(rs1[0] - rs0[0], 1.0, 1e-6) && near(rs1[1] - rs0[1], -2.0, 1e-6) && near(rs1[2] - rs0[2], 0.5, 1e-6),
+        CHECK(within_tolerance(rs1[0] - rs0[0], 1.0, 1e-6) && within_tolerance(rs1[1] - rs0[1], -2.0, 1e-6) &&
+                  within_tolerance(rs1[2] - rs0[2], 0.5, 1e-6),
               "6: rs = broadcast + ECEF correction");
         /* 1 mm: the two paths use different relativity formulas (~0.03 mm) */
-        CHECK(near((dts1[0] - dts0[0]) * CLIGHT, 2.0 - 5e-9 * CLIGHT, 1e-3), "6: dts = broadcast + dB/c - TGD");
+        CHECK(within_tolerance((dts1[0] - dts0[0]) * CLIGHT, 2.0 - 5e-9 * CLIGHT, 1e-3),
+              "6: dts = broadcast + dB/c - TGD");
         CHECK(satpos(timeadd(trcv, 99.0), trcv, g18, EPHOPT_SSRAPC, nav, rs1, dts1, &var, &svh),
               "6: used 99 s after reception");
         CHECK(!satpos(timeadd(trcv, 101.0), trcv, g18, EPHOPT_SSRAPC, nav, rs1, dts1, &var, &svh),

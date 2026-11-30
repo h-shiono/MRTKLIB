@@ -166,11 +166,12 @@ def case_no_fix_and_static():
 
 def case_helpers():
     """JSON conversion, files named in a TOML, record names."""
+    sample_path = Path("x/y")
     js = _jsonable(
         {
             "a": np.float64("nan"),
             "n": np.int64(3),
-            "p": Path("x/y"),
+            "p": sample_path,
             "l": (1.0, float("inf")),
         }
     )
@@ -190,7 +191,7 @@ def case_helpers():
         type("A", (), {"dataset": "gici", "mode": "rtk", "case": "", "held_out": True})()
     )
     return [
-        check("jsonable", js, {"a": None, "n": 3, "p": "x/y", "l": [1.0, None]}),
+        check("jsonable", js, {"a": None, "n": 3, "p": str(sample_path), "l": [1.0, None]}),
         check("jsonable rejects unknown types", raised, True),
         check(
             "referenced files",

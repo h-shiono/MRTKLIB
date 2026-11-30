@@ -57,7 +57,11 @@ def relay(mrtk: str, src: Path, dst: Path, timeout: float = 120.0) -> None:
         raise SystemExit(f"mrtk relay did not finish within {timeout:.0f} s")
     finally:
         if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
+            if os.name == "nt":
+                # The relay flushes file output after every write.
+                proc.terminate()
+            else:
+                proc.send_signal(signal.SIGINT)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -137,7 +141,9 @@ def main() -> int:
     if conf.count(rover) != 1 or conf.count(fmt) != 1:
         print(f"ERROR: BINEX rover stream not found once in {args.conf}", file=sys.stderr)
         return 1
-    conf = conf.replace(rover, f'path = "{out}::T::x10"').replace(fmt, 'format = "rtcm3"')
+    conf = conf.replace(rover, f'path = "{out.as_posix()}::T::x10"').replace(
+        fmt, 'format = "rtcm3"'
+    )
     out_conf = args.out_dir / "rtkrcv_clas_rtcm3.toml"
     out_conf.write_text(conf)
 

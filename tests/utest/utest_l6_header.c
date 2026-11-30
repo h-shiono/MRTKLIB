@@ -32,7 +32,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "mrtklib/rtklib.h"
 
@@ -257,7 +259,9 @@ static void test_file_service(void) {
     uint8_t buf[4 * L6_FRAME_LEN], null[L6_FRAME_LEN];
     const uint8_t* fr[2];
     char dir[1024], path[1100];
+#ifndef _WIN32
     const char* tmp = getenv("TMPDIR");
+#endif
     FILE* fp;
 
     if (!(fp = fopen("l6_frames.bin", "rb")) || fread(buf, 1, sizeof(buf), fp) != sizeof(buf)) {
@@ -269,11 +273,22 @@ static void test_file_service(void) {
     make_frame(null, 194, 0x00, 1, 0xAA);
     /* private directory: concurrent runs cannot collide and no pre-existing
      * (possibly symlinked) path in a shared temp folder is written to */
+#ifdef _WIN32
+    char tmp[MAX_PATH];
+    const DWORD tmp_len = GetTempPathA(sizeof(tmp), tmp);
+    if (!tmp_len || tmp_len >= sizeof(tmp) ||
+        snprintf(dir, sizeof(dir), "%sutest_l6_header_XXXXXX", tmp) >= sizeof(dir) || _mktemp_s(dir, sizeof(dir)) ||
+        !CreateDirectoryA(dir, NULL)) {
+        CHECK(0, "file service: create temporary directory");
+        return;
+    }
+#else
     snprintf(dir, sizeof(dir), "%s/utest_l6_header_XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (!mkdtemp(dir)) {
         CHECK(0, "file service: mkdtemp");
         return;
     }
+#endif
     snprintf(path, sizeof(path), "%s/frames.l6d", dir);
 
     CHECK(l6_file_service("l6_frames.bin") == L6_SVC_CLAS, "file: first frame CLAS -> CLAS");
@@ -306,7 +321,11 @@ static void test_file_service(void) {
     CHECK(write_file(path, fr, 0, 0) && l6_file_service(path) == L6_SVC_UNKNOWN, "file: empty -> UNKNOWN");
     remove(path);
     CHECK(l6_file_service(path) == L6_SVC_UNKNOWN, "file: missing -> UNKNOWN");
+#ifdef _WIN32
+    RemoveDirectoryA(dir);
+#else
     rmdir(dir);
+#endif
     printf("ok  : l6_file_service\n");
 }
 

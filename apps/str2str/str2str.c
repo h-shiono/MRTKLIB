@@ -38,7 +38,9 @@
  */
 #include <inttypes.h>
 #include <signal.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_context.h"
@@ -357,8 +359,10 @@ int mrtk_relay(int argc, char** argv) {
     }
     signal(SIGTERM, sigfunc);
     signal(SIGINT, sigfunc);
+#ifndef _WIN32
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     strsvrinit(&strsvr, n);
 

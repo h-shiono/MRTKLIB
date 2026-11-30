@@ -61,14 +61,43 @@ CONF="$CONF.${CONF_EXT}"
 # mrtk run reads and rewrites rtkrcv.nav in its working directory
 # (apps/rtkrcv/rtkrcv.c), so a shared cwd hands one replay's broadcast
 # ephemerides to the next and lets concurrent replays race on the file.  Each
-# run gets an empty cwd; the conf paths are all ./tests/..., served by a link.
+# run gets an empty cwd, with its input paths resolved against the project.
 RUNDIR=$(mktemp -d /tmp/rtkrcv_cwd_XXXXXX)
-ln -s "$PROJECT_ROOT/tests" "$RUNDIR/tests"
+CONFIG_OUTPUT="$OUTPUT"
+CONFIG_ROOT=""
+RTKRCV_COMMAND=("$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" -o "$CONF")
+if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+    # The native executable needs drive-qualified paths inside its config.
+    CONFIG_OUTPUT=$(cygpath -am "$OUTPUT")
+    CONFIG_ROOT=$(cygpath -am "$PROJECT_ROOT")
+    PYTHON="${MRTK_TEST_PYTHON:-python}"
+    RTKRCV_PASSWORD="${RANDOM}${RANDOM}${RANDOM}"
+    RTKRCV_COMMAND+=(-w "$RTKRCV_PASSWORD")
+else
+    ln -s "$PROJECT_ROOT/tests" "$RUNDIR/tests"
+    PYTHON="${MRTK_TEST_PYTHON:-python3}"
+fi
 RTKRCV_PID=""
+
+stop_rtkrcv() {
+    if [[ -n "$CONFIG_ROOT" ]] && "$PYTHON" -c '
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3) as conn:
+    conn.sendall((sys.argv[2] + "\rshutdown\r").encode("ascii"))
+    try:
+        while conn.recv(4096):
+            pass
+    except TimeoutError:
+        pass
+' "$RTKRCV_PORT" "$RTKRCV_PASSWORD"; then
+        return
+    fi
+    kill -TERM "$RTKRCV_PID"
+}
 
 cleanup() {
     if [[ -n "$RTKRCV_PID" ]] && kill -0 "$RTKRCV_PID" 2>/dev/null; then
-        kill -TERM "$RTKRCV_PID" 2>/dev/null || true
+        stop_rtkrcv 2>/dev/null || true
         for _ in $(seq 1 10); do
             kill -0 "$RTKRCV_PID" 2>/dev/null || break
             sleep 1
@@ -89,13 +118,17 @@ cp "$CONF_FILE" "$CONF"
 if [[ "$CONF_EXT" == "toml" ]]; then
     # TOML format: patch path under [streams.output.stream1]
     # Replace the outstr1 path value (line matching 'path' after output.stream1 section)
-    python3 -c "
-import sys, re
-text = open(sys.argv[1]).read()
+    "$PYTHON" -c "
+import json, sys, re
+from pathlib import Path
+config = Path(sys.argv[1])
+text = config.read_text(encoding='utf-8')
+if sys.argv[4]:
+    text = text.replace('\"./tests/', '\"' + sys.argv[4] + '/tests/')
 # Replace output stream1 path
 text = re.sub(
     r'(\[streams\.output\.stream1\][^\[]*?path\s*=\s*)\"[^\"]*\"',
-    r'\1\"${OUTPUT}\"',
+    lambda m: m[1] + json.dumps(sys.argv[3], ensure_ascii=False),
     text, count=1, flags=re.DOTALL)
 # Replace playback speed
 text = re.sub(r'::x[0-9]+', '::x${PLAYBACK_SPEED}', text)
@@ -108,19 +141,22 @@ for item in sys.argv[2].split(';'):
     text, n = re.subn(r'(?m)^' + re.escape(key) + r'\s*=.*$', key + ' = ' + value, text)
     if n != 1:
         sys.exit('conf override %s matched %d keys (expected 1)' % (key, n))
-open(sys.argv[1], 'w').write(text)
-" "$CONF" "$TOML_OVERRIDES"
+config.write_text(text, encoding='utf-8')
+" "$CONF" "$TOML_OVERRIDES" "$CONFIG_OUTPUT" "$CONFIG_ROOT"
 else
     # Legacy .conf format
     if [[ -n "$TOML_OVERRIDES" ]]; then
         echo "ERROR: conf overrides are only supported for TOML configs" >&2; exit 1
     fi
-    sed -i.bak "s|^outstr1-path.*|outstr1-path       =${OUTPUT}|" "$CONF"
+    if [[ -n "$CONFIG_ROOT" ]]; then
+        sed -i.bak "s|\./tests/|${CONFIG_ROOT}/tests/|g" "$CONF"
+    fi
+    sed -i.bak "s|^outstr1-path.*|outstr1-path       =${CONFIG_OUTPUT}|" "$CONF"
     sed -i.bak "s|::x[0-9]*|::x${PLAYBACK_SPEED}|g" "$CONF"
 fi
 
 # Start rtkrcv in background
-(cd "$RUNDIR" && exec "$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" -o "$CONF") &
+(cd "$RUNDIR" && exec "${RTKRCV_COMMAND[@]}") &
 RTKRCV_PID=$!
 echo "  rtkrcv PID: $RTKRCV_PID"
 
@@ -157,7 +193,7 @@ done
 # thread) must not turn into a CTest-level timeout: escalate to SIGKILL after
 # 20 s so the checks below still run and report on the output produced so far.
 if kill -0 "$RTKRCV_PID" 2>/dev/null; then
-    kill -TERM "$RTKRCV_PID"
+    stop_rtkrcv
     for _ in $(seq 1 20); do
         kill -0 "$RTKRCV_PID" 2>/dev/null || break
         sleep 1

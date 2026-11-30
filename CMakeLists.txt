@@ -43,7 +43,14 @@ elseif(UNIX)
 endif()
 
 # Compile options matching existing makefiles
-add_compile_options(-Wall -O3 -ansi -pedantic -g)
+if(MSVC)
+    add_compile_options(/utf-8 /std:c11)
+    # Positioning callers and test programs can allocate GNSS state on the main stack.
+    add_link_options(/STACK:8388608)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
+else()
+    add_compile_options(-Wall -O3 -ansi -pedantic -g)
+endif()
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wno-unused-but-set-variable)
 endif()
@@ -143,7 +150,7 @@ set_source_files_properties(${MRTK_GIT_VERSION_C} PROPERTIES GENERATED TRUE)
 target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
-target_compile_options(mrtklib PRIVATE -std=c11)
+target_compile_options(mrtklib PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_compile_definitions(mrtklib PUBLIC
     ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
 )
@@ -151,7 +158,11 @@ target_compile_definitions(mrtklib PUBLIC
 # restarted relay/run can rebind while an old connection is in FIN-WAIT-2
 # (#367). The #ifdef is in the library, so the define must be on mrtklib.
 target_compile_definitions(mrtklib PRIVATE SVR_REUSEADDR)
-target_link_libraries(mrtklib PUBLIC m)
+if(WIN32)
+    target_link_libraries(mrtklib PUBLIC ws2_32 winmm)
+else()
+    target_link_libraries(mrtklib PUBLIC m)
+endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(mrtklib PUBLIC rt)
 endif()
@@ -237,7 +248,7 @@ add_executable(mrtk
     apps/l6extract/l6extract.c
 )
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
-target_link_libraries(mrtk PRIVATE mrtklib pthread)
+target_link_libraries(mrtk PRIVATE mrtklib)
 target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
 
 # ── Install ───────────────────────────────────────────────────────────────────
@@ -342,7 +353,7 @@ add_executable(utest_has_rs ${_UTEST_DIR}/utest_has_rs.c)
 # mrtk_has_rs.h is an internal (non-public) header under src/has/.
 target_include_directories(utest_has_rs PRIVATE ${CMAKE_SOURCE_DIR}/src/has)
 # Override global -ansi (=C90): this test uses C99 for-loop declarations (P-01).
-target_compile_options(utest_has_rs PRIVATE -std=c11)
+target_compile_options(utest_has_rs PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_has_rs PRIVATE mrtklib)
 add_test(NAME utest_has_rs COMMAND utest_has_rs
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -353,7 +364,7 @@ set_tests_properties(utest_has_rs PROPERTIES LABELS "utest")
 # registration as utest_has_rs (source name is utest_has_mt1.c, not t_*.c).
 add_executable(utest_has_mt1 ${_UTEST_DIR}/utest_has_mt1.c)
 # Override global -ansi (=C90): this test uses C99 for-loop declarations (P-01).
-target_compile_options(utest_has_mt1 PRIVATE -std=c11)
+target_compile_options(utest_has_mt1 PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_has_mt1 PRIVATE mrtklib)
 add_test(NAME utest_has_mt1 COMMAND utest_has_mt1
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -365,7 +376,7 @@ set_tests_properties(utest_has_mt1 PROPERTIES LABELS "utest")
 # (source name is utest_lclblk.c, not t_*.c).
 add_executable(utest_lclblk ${_UTEST_DIR}/utest_lclblk.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_lclblk PRIVATE -std=c11)
+target_compile_options(utest_lclblk PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_lclblk PRIVATE mrtklib)
 add_test(NAME utest_lclblk COMMAND utest_lclblk
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -376,7 +387,7 @@ set_tests_properties(utest_lclblk PROPERTIES LABELS "utest")
 add_executable(utest_cssr2rtcm3_sched ${_UTEST_DIR}/utest_cssr2rtcm3_sched.c)
 # Override global -ansi (=C90): this test uses C11 (P-01). The header it
 # tests stays C90-compatible because the cssr2rtcm3 app still builds with -ansi.
-target_compile_options(utest_cssr2rtcm3_sched PRIVATE -std=c11)
+target_compile_options(utest_cssr2rtcm3_sched PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_cssr2rtcm3_sched PRIVATE mrtklib)
 add_test(NAME utest_cssr2rtcm3_sched COMMAND utest_cssr2rtcm3_sched)
 set_tests_properties(utest_cssr2rtcm3_sched PROPERTIES LABELS "utest")
@@ -384,7 +395,7 @@ set_tests_properties(utest_cssr2rtcm3_sched PROPERTIES LABELS "utest")
 # CLAS correction-set assembly after a lost subframe 1 (issue #406 / #242).
 add_executable(utest_clas_bank ${_UTEST_DIR}/utest_clas_bank.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_bank PRIVATE -std=c11)
+target_compile_options(utest_clas_bank PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_bank PRIVATE mrtklib)
 add_test(NAME utest_clas_bank COMMAND utest_clas_bank
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -393,7 +404,7 @@ set_tests_properties(utest_clas_bank PROPERTIES LABELS "utest")
 # CLAS L6 source as the NMEA GGA station id.
 add_executable(utest_clas_refid ${_UTEST_DIR}/utest_clas_refid.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_refid PRIVATE -std=c11)
+target_compile_options(utest_clas_refid PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_refid PRIVATE mrtklib)
 add_test(NAME utest_clas_refid COMMAND utest_clas_refid
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -402,7 +413,7 @@ set_tests_properties(utest_clas_refid PROPERTIES LABELS "utest")
 # CLAS L6 subframe continuity and hourly epoch wrap (issue #363 / #392).
 add_executable(utest_clas_l6 ${_UTEST_DIR}/utest_clas_l6.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_l6 PRIVATE -std=c11)
+target_compile_options(utest_clas_l6 PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_l6 PRIVATE mrtklib)
 add_test(NAME utest_clas_l6 COMMAND utest_clas_l6
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -412,7 +423,7 @@ set_tests_properties(utest_clas_l6 PROPERTIES LABELS "utest")
 # or a repeated GNSS ID are dropped (#276).
 add_executable(utest_clas_mask ${_UTEST_DIR}/utest_clas_mask.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_mask PRIVATE -std=c11)
+target_compile_options(utest_clas_mask PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_mask PRIVATE mrtklib)
 add_test(NAME utest_clas_mask COMMAND utest_clas_mask
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -422,7 +433,7 @@ set_tests_properties(utest_clas_mask PROPERTIES LABELS "utest")
 # time order on synthetic files; mrtk post equivalence in post_handover_*_prn.
 add_executable(utest_clas_l6seq ${_UTEST_DIR}/utest_clas_l6seq.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_l6seq PRIVATE -std=c11)
+target_compile_options(utest_clas_l6seq PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_l6seq PRIVATE mrtklib)
 add_test(NAME utest_clas_l6seq COMMAND utest_clas_l6seq
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -432,7 +443,7 @@ set_tests_properties(utest_clas_l6seq PROPERTIES LABELS "utest")
 # mrtk_clas_osr.c to reach the private clas_osr_healthexclude().
 add_executable(utest_clas_health ${_UTEST_DIR}/utest_clas_health.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_clas_health PRIVATE -std=c11)
+target_compile_options(utest_clas_health PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_clas_health PRIVATE mrtklib)
 add_test(NAME utest_clas_health COMMAND utest_clas_health)
 set_tests_properties(utest_clas_health PROPERTIES LABELS "utest")
@@ -440,7 +451,7 @@ set_tests_properties(utest_clas_health PROPERTIES LABELS "utest")
 # satexclude() QZS LNAV health: non-broadcast L1C/A or L1C/B bit (#512).
 add_executable(utest_qzs_health ${_UTEST_DIR}/utest_qzs_health.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_qzs_health PRIVATE -std=c11)
+target_compile_options(utest_qzs_health PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_qzs_health PRIVATE mrtklib)
 add_test(NAME utest_qzs_health COMMAND utest_qzs_health)
 set_tests_properties(utest_qzs_health PROPERTIES LABELS "utest")
@@ -449,7 +460,7 @@ set_tests_properties(utest_qzs_health PROPERTIES LABELS "utest")
 # mrtk_rtkpos.c to reach the private detslp_ll().
 add_executable(utest_rtk_lli ${_UTEST_DIR}/utest_rtk_lli.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_lli PRIVATE -std=c11)
+target_compile_options(utest_rtk_lli PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_lli PRIVATE mrtklib)
 add_test(NAME utest_rtk_lli COMMAND utest_rtk_lli)
 set_tests_properties(utest_rtk_lli PROPERTIES LABELS "utest")
@@ -458,7 +469,7 @@ set_tests_properties(utest_rtk_lli PROPERTIES LABELS "utest")
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_varerr PRIVATE -std=c11)
+target_compile_options(utest_rtk_varerr PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_varerr PRIVATE mrtklib)
 add_test(NAME utest_rtk_varerr COMMAND utest_rtk_varerr)
 set_tests_properties(utest_rtk_varerr PROPERTIES LABELS "utest")
@@ -467,7 +478,7 @@ set_tests_properties(utest_rtk_varerr PROPERTIES LABELS "utest")
 # mrtk_rtkpos.c to reach the private ddidx() / resamb_LAMBDA().
 add_executable(utest_rtk_glo_ar ${_UTEST_DIR}/utest_rtk_glo_ar.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_glo_ar PRIVATE -std=c11)
+target_compile_options(utest_rtk_glo_ar PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_glo_ar PRIVATE mrtklib)
 add_test(NAME utest_rtk_glo_ar COMMAND utest_rtk_glo_ar)
 set_tests_properties(utest_rtk_glo_ar PROPERTIES LABELS "utest")
@@ -476,7 +487,7 @@ set_tests_properties(utest_rtk_glo_ar PROPERTIES LABELS "utest")
 # Includes mrtk_rtkpos.c to reach the private ddres().
 add_executable(utest_rtk_prefit_gate ${_UTEST_DIR}/utest_rtk_prefit_gate.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_prefit_gate PRIVATE -std=c11)
+target_compile_options(utest_rtk_prefit_gate PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_prefit_gate PRIVATE mrtklib)
 add_test(NAME utest_rtk_prefit_gate COMMAND utest_rtk_prefit_gate)
 set_tests_properties(utest_rtk_prefit_gate PROPERTIES LABELS "utest")
@@ -485,7 +496,7 @@ set_tests_properties(utest_rtk_prefit_gate PROPERTIES LABELS "utest")
 # mrtk_rtkpos.c to reach the private ddres().
 add_executable(utest_rtk_innovation ${_UTEST_DIR}/utest_rtk_innovation.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_innovation PRIVATE -std=c11)
+target_compile_options(utest_rtk_innovation PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_innovation PRIVATE mrtklib)
 add_test(NAME utest_rtk_innovation COMMAND utest_rtk_innovation)
 set_tests_properties(utest_rtk_innovation PROPERTIES LABELS "utest")
@@ -494,7 +505,7 @@ set_tests_properties(utest_rtk_innovation PROPERTIES LABELS "utest")
 # the private holdamb().
 add_executable(utest_rtk_holdamb ${_UTEST_DIR}/utest_rtk_holdamb.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_rtk_holdamb PRIVATE -std=c11)
+target_compile_options(utest_rtk_holdamb PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
@@ -503,7 +514,7 @@ set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
 # mrtk_spp.c to reach the private prange().
 add_executable(utest_navic_l5_tgd ${_UTEST_DIR}/utest_navic_l5_tgd.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_navic_l5_tgd PRIVATE -std=c11)
+target_compile_options(utest_navic_l5_tgd PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_navic_l5_tgd PRIVATE mrtklib)
 add_test(NAME utest_navic_l5_tgd COMMAND utest_navic_l5_tgd)
 set_tests_properties(utest_navic_l5_tgd PROPERTIES LABELS "utest")
@@ -511,7 +522,7 @@ set_tests_properties(utest_navic_l5_tgd PROPERTIES LABELS "utest")
 # RTCM3 MSM BDS B2b round-trip test (issue #333 / #296)
 add_executable(utest_msm_bds_b2b ${_UTEST_DIR}/utest_msm_bds_b2b.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_msm_bds_b2b PRIVATE -std=c11)
+target_compile_options(utest_msm_bds_b2b PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_msm_bds_b2b PRIVATE mrtklib)
 add_test(NAME utest_msm_bds_b2b COMMAND utest_msm_bds_b2b
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -520,7 +531,7 @@ set_tests_properties(utest_msm_bds_b2b PROPERTIES LABELS "utest")
 # RTCM3 MSM half-cycle ambiguity indicator to LLI, MSM4 to MSM7 round trip (#531).
 add_executable(utest_msm_half_lli ${_UTEST_DIR}/utest_msm_half_lli.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_msm_half_lli PRIVATE -std=c11)
+target_compile_options(utest_msm_half_lli PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_msm_half_lli PRIVATE mrtklib)
 add_test(NAME utest_msm_half_lli COMMAND utest_msm_half_lli)
 set_tests_properties(utest_msm_half_lli PROPERTIES LABELS "utest")
@@ -528,7 +539,7 @@ set_tests_properties(utest_msm_half_lli PROPERTIES LABELS "utest")
 # RTCM3 MSM decode of a signal whose band the signal selection removed from obsdef (#548).
 add_executable(utest_msm_unselected_band ${_UTEST_DIR}/utest_msm_unselected_band.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_msm_unselected_band PRIVATE -std=c11)
+target_compile_options(utest_msm_unselected_band PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_msm_unselected_band PRIVATE mrtklib)
 add_test(NAME utest_msm_unselected_band COMMAND utest_msm_unselected_band)
 set_tests_properties(utest_msm_unselected_band PROPERTIES LABELS "utest")
@@ -536,7 +547,7 @@ set_tests_properties(utest_msm_unselected_band PROPERTIES LABELS "utest")
 # MADOCA-PPP L6E CSSR BeiDou GNSS ID 3 signal decode (issue #401, MDC-005).
 add_executable(utest_mcssr_bd3 ${_UTEST_DIR}/utest_mcssr_bd3.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_mcssr_bd3 PRIVATE -std=c11)
+target_compile_options(utest_mcssr_bd3 PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_mcssr_bd3 PRIVATE mrtklib)
 add_test(NAME utest_mcssr_bd3 COMMAND utest_mcssr_bd3
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -547,7 +558,7 @@ set_tests_properties(utest_mcssr_bd3 PROPERTIES LABELS "utest")
 # iono, QZNMA) from mosaic-G5 SBF captures (scripts/tests/extract_l6_frames.py).
 add_executable(utest_l6_header ${_UTEST_DIR}/utest_l6_header.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_l6_header PRIVATE -std=c11)
+target_compile_options(utest_l6_header PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_l6_header PRIVATE mrtklib)
 add_test(NAME utest_l6_header COMMAND utest_l6_header
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -558,7 +569,7 @@ set_tests_properties(utest_l6_header PROPERTIES LABELS "utest")
 # (re-wrapped L6E frames), scripts/tests/make_dgs_fixtures.py.
 add_executable(utest_dgs ${_UTEST_DIR}/utest_dgs.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_dgs PRIVATE -std=c11)
+target_compile_options(utest_dgs PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_dgs PRIVATE mrtklib)
 add_test(NAME utest_dgs COMMAND utest_dgs
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -569,7 +580,7 @@ set_tests_properties(utest_dgs PROPERTIES LABELS "utest")
 # (scripts/tests/make_l6_route_fixtures.py).
 add_executable(utest_l6_route ${_UTEST_DIR}/utest_l6_route.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_l6_route PRIVATE -std=c11)
+target_compile_options(utest_l6_route PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_l6_route PRIVATE mrtklib)
 add_test(NAME utest_l6_route COMMAND utest_l6_route
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -579,24 +590,26 @@ set_tests_properties(utest_l6_route PROPERTIES LABELS "utest")
 # the utest_l6_route SBF fixtures.
 add_executable(utest_madoca_l6gap ${_UTEST_DIR}/utest_madoca_l6gap.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_madoca_l6gap PRIVATE -std=c11)
+target_compile_options(utest_madoca_l6gap PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_madoca_l6gap PRIVATE mrtklib)
 add_test(NAME utest_madoca_l6gap COMMAND utest_madoca_l6gap
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_madoca_l6gap PROPERTIES LABELS "utest")
 
 # Serial stream write byte count over a pseudo-terminal pair (#343).
-add_executable(utest_stream_serial ${_UTEST_DIR}/utest_stream_serial.c)
-# Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_stream_serial PRIVATE -std=c11)
-target_link_libraries(utest_stream_serial PRIVATE mrtklib)
-add_test(NAME utest_stream_serial COMMAND utest_stream_serial)
-set_tests_properties(utest_stream_serial PROPERTIES TIMEOUT 30 LABELS "utest;stream")
+if(UNIX)
+    add_executable(utest_stream_serial ${_UTEST_DIR}/utest_stream_serial.c)
+    # Override global -ansi (=C90): this test uses C11 (P-01).
+    target_compile_options(utest_stream_serial PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
+    target_link_libraries(utest_stream_serial PRIVATE mrtklib)
+    add_test(NAME utest_stream_serial COMMAND utest_stream_serial)
+    set_tests_properties(utest_stream_serial PROPERTIES TIMEOUT 30 LABELS "utest;stream")
+endif()
 
 # 64-bit stream byte counters through strsum() (#368).
 add_executable(utest_stream_bytes ${_UTEST_DIR}/utest_stream_bytes.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_stream_bytes PRIVATE -std=c11)
+target_compile_options(utest_stream_bytes PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_stream_bytes PRIVATE mrtklib)
 add_test(NAME utest_stream_bytes COMMAND utest_stream_bytes)
 set_tests_properties(utest_stream_bytes PROPERTIES LABELS "utest;stream")
@@ -606,7 +619,7 @@ set_tests_properties(utest_stream_bytes PROPERTIES LABELS "utest;stream")
 # as utest_has_mt1 (source name is utest_b2b.c, not t_*.c).
 add_executable(utest_b2b ${_UTEST_DIR}/utest_b2b.c)
 # Override global -ansi (=C90): this test uses C99 for-loop declarations (P-01).
-target_compile_options(utest_b2b PRIVATE -std=c11)
+target_compile_options(utest_b2b PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_b2b PRIVATE mrtklib)
 add_test(NAME utest_b2b COMMAND utest_b2b
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -617,7 +630,7 @@ set_tests_properties(utest_b2b PROPERTIES LABELS "utest")
 # ephemeris (no real signal data).
 add_executable(utest_pvs ${_UTEST_DIR}/utest_pvs.c)
 # Override global -ansi (=C90): this test uses C99 declarations (P-01).
-target_compile_options(utest_pvs PRIVATE -std=c11)
+target_compile_options(utest_pvs PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_pvs PRIVATE mrtklib)
 add_test(NAME utest_pvs COMMAND utest_pvs
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -628,7 +641,7 @@ add_executable(t_ntrip ${_UTEST_DIR}/t_ntrip.c)
 # Override global -ansi (=C90) for this target, same as mrtklib target.
 # Note: set_property(C_STANDARD 11) and target_compile_features(c_std_11) do NOT
 # override -ansi from add_compile_options(); explicit -std=c11 is required.
-target_compile_options(t_ntrip PRIVATE -std=c11)
+target_compile_options(t_ntrip PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 add_test(NAME utest_t_ntrip COMMAND t_ntrip
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_t_ntrip PROPERTIES LABELS "utest")
@@ -637,7 +650,7 @@ set_tests_properties(utest_t_ntrip PROPERTIES LABELS "utest")
 # response (#385). Includes mrtk_stream.c to reach the private rspntrip_s().
 add_executable(utest_ntrip_server_response ${_UTEST_DIR}/utest_ntrip_server_response.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_ntrip_server_response PRIVATE -std=c11)
+target_compile_options(utest_ntrip_server_response PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_ntrip_server_response PRIVATE mrtklib)
 add_test(NAME utest_ntrip_server_response COMMAND utest_ntrip_server_response)
 set_tests_properties(utest_ntrip_server_response PROPERTIES LABELS "utest")
@@ -647,7 +660,7 @@ set_tests_properties(utest_ntrip_server_response PROPERTIES LABELS "utest")
 # (scripts/tests/make_sbf_qzss_svid_fixtures.py).
 add_executable(utest_sbf_qzss_svid ${_UTEST_DIR}/utest_sbf_qzss_svid.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
-target_compile_options(utest_sbf_qzss_svid PRIVATE -std=c11)
+target_compile_options(utest_sbf_qzss_svid PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>)
 target_link_libraries(utest_sbf_qzss_svid PRIVATE mrtklib)
 add_test(NAME utest_sbf_qzss_svid COMMAND utest_sbf_qzss_svid
          WORKING_DIRECTORY ${_UTEST_DIR})
@@ -720,6 +733,11 @@ set_tests_properties(benchmark_gici_reference PROPERTIES TIMEOUT 30 LABELS "utes
 set(_TESTDATA  ${CMAKE_SOURCE_DIR}/tests/data/malib)
 set(_REFDATA   ${CMAKE_SOURCE_DIR}/tests/data/malib)
 set(_TESTCMAKE ${CMAKE_SOURCE_DIR}/tests/cmake)
+set(_RTKRCV_TEST_COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh)
+if(Python3_FOUND)
+    file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" _RTKRCV_TEST_PYTHON)
+    list(PREPEND _RTKRCV_TEST_COMMAND ${CMAKE_COMMAND} -E env "MRTK_TEST_PYTHON=${_RTKRCV_TEST_PYTHON}")
+endif()
 
 # ── Fixture: extract / clean test data archive ───────────────────────────────
 # Archive has ./data/ prefix internally; --strip-components=2 removes it.
@@ -820,7 +838,7 @@ set_tests_properties(recvbias_rb_check PROPERTIES
 # Uses a line-count threshold (≥90% of reference) rather than exact comparison
 # because real-time cycle timing can vary slightly between runs.
 add_test(NAME rtkrcv_rt
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_REFDATA}/MALIB_OSS_data_obsnav_240822-1100.rt.pos
@@ -2544,7 +2562,7 @@ set_tests_properties(rtkrcv_rt_clas_tag_sync_check PROPERTIES
 # Replays BINEX obs + CLAS L6 via rtkrcv at x10 speed.
 # Uses line-count threshold (≥90% of reference) for pass/fail.
 add_test(NAME rtkrcv_rt_clas
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_CLSRTREFDATA}/rtkrcv_clas_ref.nmea
@@ -2570,7 +2588,7 @@ set_tests_properties(rtkrcv_rt_clas PROPERTIES
 # which is also what ref_L6_2CH_RT.nmea was recorded under.  The merge-enabled
 # run is rtkrcv_rt_clas_2ch_merge below.
 add_test(NAME rtkrcv_rt_clas_2ch
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_CLSRTREFDATA}/ref_L6_2CH_RT.nmea
@@ -2592,7 +2610,7 @@ set_tests_properties(rtkrcv_rt_clas_2ch PROPERTIES
 # Same replay with the shipped conf as-is, i.e. l6_merge = 1: both L6 transmit
 # patterns feed the engine and are merged per satellite.
 add_test(NAME rtkrcv_rt_clas_2ch_merge
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_CLSRTREFDATA}/ref_L6_2CH_RT.nmea
@@ -2664,7 +2682,7 @@ set_tests_properties(rtkrcv_rt_clas_sf1gap_setup PROPERTIES
     LABELS            "regression;claslib;realtime"
 )
 add_test(NAME rtkrcv_rt_clas_sf1gap
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         3000
@@ -2714,7 +2732,7 @@ set_tests_properties(rtkrcv_rt_clas_rtcm3_setup PROPERTIES
     LABELS            "regression;claslib;realtime"
 )
 add_test(NAME rtkrcv_rt_clas_rtcm3
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_CLSRTREFDATA}/rtkrcv_clas_ref.nmea
@@ -2761,7 +2779,7 @@ set(EMPTY_ROVER ${_EMPTYDATA}/FUET284f_200s.sbf)
 configure_file(${CMAKE_SOURCE_DIR}/tests/data/rtksvr_empty/rtkrcv_empty_epoch.toml.in
     ${CMAKE_BINARY_DIR}/rtksvr_empty/rtkrcv_empty_epoch.toml @ONLY)
 add_test(NAME rtkrcv_rt_empty_epoch
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         100
@@ -2803,7 +2821,7 @@ set_tests_properties(ma10p_dgs_setup PROPERTIES
 configure_file(${CMAKE_SOURCE_DIR}/tests/data/ma10p_dgs/rtkrcv_dgs_clas.toml.in
     ${CMAKE_BINARY_DIR}/ma10p_dgs/rtkrcv_dgs_clas.toml @ONLY)
 add_test(NAME rtkrcv_rt_dgs_clas
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         300
@@ -3625,7 +3643,7 @@ set_tests_properties(has296_ppp_check PROPERTIES
 # V95 0.273 m), 6.21 before #473 (GPS only). The replay is not bit-reproducible,
 # hence the 0.90 epoch ratio.
 add_test(NAME rtkrcv_has
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_HAS296_CONF} 52024 300
         ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -3757,7 +3775,7 @@ set_tests_properties(b2b_ppp_check PROPERTIES
 
 # ── mrtk run: SBF replay at x20 ───────────────────────────────────────────────
 add_test(NAME rtkrcv_b2b
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_B2B_CONF} 52020 300
         ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -3848,7 +3866,7 @@ set_tests_properties(pvs_ppp_check PROPERTIES
 
 # ── mrtk run: SBF replay at x20 (GEORawL5 + GALNav F/NAV from the SBF) ────────
 add_test(NAME rtkrcv_pvs
-    COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+    COMMAND ${_RTKRCV_TEST_COMMAND}
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_PVS_CONF} 52021 300
         ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -4007,7 +4025,7 @@ function(_handover_rt name case port rover corr overrides check_args)
     configure_file(${_HO_TEMPLATE} ${_conf} @ONLY)
     set(_out ${CMAKE_BINARY_DIR}/out_rtkrcv_handover_${name}.nmea)
     add_test(NAME rtkrcv_handover_${name}
-        COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+        COMMAND ${_RTKRCV_TEST_COMMAND}
             $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 900 10 ${_conf} ${port} 300 ${_out} "${overrides}"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_handover_${name} PROPERTIES
@@ -4182,7 +4200,7 @@ function(_clas_l6gap_rt name port l6_merge)
     configure_file(${_HO_TEMPLATE} ${_conf} @ONLY)
     set(_out ${CMAKE_BINARY_DIR}/out_rtkrcv_clas_l6gap_${name}.nmea)
     add_test(NAME rtkrcv_clas_l6gap_${name}
-        COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+        COMMAND ${_RTKRCV_TEST_COMMAND}
             $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 1185 10 ${_conf} ${port} 300 ${_out}
             "l6_merge=${l6_merge}"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

@@ -38,7 +38,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#else
 #include <unistd.h>
+#endif
 
 #include "cssr2rtcm3_sched.h"
 #include "mrtklib/mrtk_clas.h"
@@ -233,13 +237,16 @@ static void load_sig_remap(const char* conffile) {
 static void set_msm_systems(const char* systems) {
     int n = 0;
     const char* p = systems;
+    const char* separators = ", \t\r\n\"[]";
     char tok[32];
 
     while (*p) {
-        int len = 0;
-        while (*p && (*p == ',' || *p == ' ' || *p == '\t' || *p == '"' || *p == '[' || *p == ']')) p++;
-        while (*p && *p != ',' && *p != ' ' && *p != '\t' && *p != '"' && *p != ']' && len < (int)sizeof(tok) - 1)
-            tok[len++] = *p++;
+        size_t token_len, len;
+        p += strspn(p, separators);
+        token_len = strcspn(p, separators);
+        len = token_len < sizeof(tok) ? token_len : sizeof(tok) - 1;
+        memcpy(tok, p, len);
+        p += token_len;
         tok[len] = '\0';
         if (!len) continue;
 
@@ -1246,6 +1253,9 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
 
     fprintf(stderr, "%s v%s starting...\n", PROGNAME, PROG_VER);
 
+    strinit(&strm_in);
+    strinit(&strm_out);
+
     /* ── Allocate large structures ── */
     clas = (clas_ctx_t*)calloc(1, sizeof(clas_ctx_t));
     nav = (nav_t*)calloc(1, sizeof(nav_t));
@@ -1374,7 +1384,9 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
     /* ── Install signal handlers ── */
     signal(SIGINT, sig_shutdown);
     signal(SIGTERM, sig_shutdown);
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     /* ══════════════════════════════════════════════════════════════════════
      * Main Loop

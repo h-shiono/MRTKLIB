@@ -17,9 +17,6 @@
  * @file rtkrcv.c
  * @brief RTK-GNSS receiver real-time positioning console application.
  *
- * Notes:
- *   Current version does not support Win32 without pthread library.
- *
  * History:
  *   2009/12/13 1.0  new
  *   2010/07/18 1.1  add option -m
@@ -59,20 +56,23 @@
  *   2024/12/20 1.27 add option -sta
  *   2025/02/06 1.28 support Bias-SINEX and FCB files correction
  */
-#include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#define popen _popen
+#define pclose _pclose
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/types.h>
 #include <unistd.h>
+#define closesocket close
+#endif
 
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_cli.h"
@@ -106,10 +106,10 @@
 
 /* type defintions -----------------------------------------------------------*/
 
-typedef struct {      /* console type */
-    int state;        /* state (0:stop,1:run) */
-    vt_t* vt;         /* virtual terminal */
-    pthread_t thread; /* console thread */
+typedef struct {         /* console type */
+    int state;           /* state (0:stop,1:run) */
+    vt_t* vt;            /* virtual terminal */
+    rtk_thread_t thread; /* console thread */
 } con_t;
 
 /* function prototypes -------------------------------------------------------*/
@@ -313,6 +313,7 @@ static void sigshut(int sig) {
 /* SIGSEGV handler (best-effort, async-signal-safe only) ---------------------*/
 /* pre-built sigaction struct for restoring default handler (async-signal-safe:
  * avoids calling sigemptyset() inside the signal handler) */
+#ifndef _WIN32
 static struct sigaction sa_default;
 
 static void sigcrash(int sig) {
@@ -337,6 +338,7 @@ static void sigcrash(int sig) {
     /* fallback: should not reach here, but guard against it */
     _exit(128 + sig);
 }
+#endif
 /* discard space characters at tail ------------------------------------------*/
 static void chop(char* str) {
     char* p;
@@ -345,7 +347,11 @@ static void chop(char* str) {
     }
 }
 /* thread to send keep alive for monitor port --------------------------------*/
+#ifdef _WIN32
+static DWORD WINAPI sendkeepalive(void* arg) {
+#else
 static void* sendkeepalive(void* arg) {
+#endif
     trace(NULL, 3, "sendkeepalive: start\n");
 
     while (keepalive) {
@@ -353,11 +359,11 @@ static void* sendkeepalive(void* arg) {
         sleepms(INTKEEPALIVE);
     }
     trace(NULL, 3, "sendkeepalive: stop\n");
-    return NULL;
+    return 0;
 }
 /* open monitor port ---------------------------------------------------------*/
 static int openmoni(int port) {
-    pthread_t thread;
+    rtk_thread_t thread;
     char path[64];
 
     trace(NULL, 3, "openmomi: port=%d\n", port);
@@ -368,7 +374,21 @@ static int openmoni(int port) {
     }
     strsettimeout(&moni, timeout, reconnect);
     keepalive = 1;
-    pthread_create(&thread, NULL, sendkeepalive, NULL);
+#ifdef _WIN32
+    thread = CreateThread(NULL, 0, sendkeepalive, NULL, 0, NULL);
+    if (!thread) {
+#else
+    if (pthread_create(&thread, NULL, sendkeepalive, NULL)) {
+#endif
+        keepalive = 0;
+        strclose(&moni);
+        return 0;
+    }
+#ifdef _WIN32
+    CloseHandle(thread);
+#else
+    pthread_detach(thread);
+#endif
     return 1;
 }
 /* close monitor port --------------------------------------------------------*/
@@ -1785,7 +1805,11 @@ static int cmd_exec(const char* cmd, vt_t* vt) {
     return ret;
 }
 /* console thread ------------------------------------------------------------*/
+#ifdef _WIN32
+static DWORD WINAPI con_thread(void* arg) {
+#else
 static void* con_thread(void* arg) {
+#endif
     const char* cmds[] = {"start",    "stop",   "restart", "solution", "status", "satellite", "observ",
                           "navidata", "stream", "ssr",     "error",    "option", "set",       "load",
                           "save",     "log",    "help",    "?",        "exit",   "shutdown",  ""};
@@ -1909,22 +1933,30 @@ static void* con_thread(void* arg) {
     return 0;
 }
 /* open console --------------------------------------------------------------*/
-static con_t* con_open(int sock, const char* dev) {
+/* Takes ownership of a remote socket, including on failure. */
+static con_t* con_open(vt_socket_t sock, const char* dev) {
     con_t* con;
 
-    trace(NULL, 3, "con_open: sock=%d dev=%s\n", sock, dev);
+    trace(NULL, 3, "con_open: sock=%" PRIuPTR " dev=%s\n", (uintptr_t)sock, dev);
 
     if (!(con = (con_t*)malloc(sizeof(con_t)))) {
+        if (sock != VT_INVALID_SOCKET) closesocket(sock);
         return NULL;
     }
 
     if (!(con->vt = vt_open(sock, dev))) {
+        if (sock != VT_INVALID_SOCKET) closesocket(sock);
         free(con);
         return NULL;
     }
     /* start console thread */
     con->state = 1;
+#ifdef _WIN32
+    if (!(con->thread = CreateThread(NULL, 0, con_thread, con, 0, NULL))) {
+#else
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
+#endif
+        vt_close(con->vt);
         free(con);
         return NULL;
     }
@@ -1938,46 +1970,59 @@ static void con_close(con_t* con) {
         return;
     }
     con->state = 0;
+#ifdef _WIN32
+    WaitForSingleObject(con->thread, INFINITE);
+    CloseHandle(con->thread);
+#else
     pthread_join(con->thread, NULL);
+#endif
     free(con);
 }
+static int console_socket_error(void) {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
 /* open socket for remote console --------------------------------------------*/
-static int open_sock(int port) {
+static vt_socket_t open_sock(int port) {
     struct sockaddr_in addr;
-    int sock, on = 1;
+    vt_socket_t sock;
+    int on = 1;
 
     trace(NULL, 3, "open_sock: port=%d\n", port);
 
-    if ((sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-        fprintf(stderr, "socket error (%d)\n", errno);
-        return 0;
+    if ((sock = socket(AF_INET, SOCK_STREAM, 0)) == VT_INVALID_SOCKET) {
+        fprintf(stderr, "socket error (%d)\n", console_socket_error());
+        return VT_INVALID_SOCKET;
     }
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&on, sizeof(on));
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
 
-    if (bind(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        fprintf(stderr, "bind error (%d)\n", errno);
-        close(sock);
-        return -1;
+    if (bind(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(sock, 5) < 0) {
+        fprintf(stderr, "console listen error (%d)\n", console_socket_error());
+        closesocket(sock);
+        return VT_INVALID_SOCKET;
     }
-    listen(sock, 5);
     return sock;
 }
 /* accept remote console connection ------------------------------------------*/
-static void accept_sock(int ssock, con_t** con) {
+static void accept_sock(vt_socket_t ssock, con_t** con) {
     struct timeval tv = {0};
     struct sockaddr_in addr;
     socklen_t len = sizeof(addr);
     fd_set rs;
-    int i, sock;
+    vt_socket_t sock;
+    int i;
 
-    if (ssock <= 0) {
+    if (ssock == VT_INVALID_SOCKET) {
         return;
     }
 
-    trace(NULL, 4, "accept_sock: ssock=%d\n", ssock);
+    trace(NULL, 4, "accept_sock: ssock=%" PRIuPTR "\n", (uintptr_t)ssock);
 
     for (i = 1; i < MAXCON; i++) {
         if (!con[i] || con[i]->state) {
@@ -1988,10 +2033,15 @@ static void accept_sock(int ssock, con_t** con) {
     }
     FD_ZERO(&rs);
     FD_SET(ssock, &rs);
-    if (select(ssock + 1, &rs, NULL, NULL, &tv) <= 0) {
+#ifdef _WIN32
+    const int nfds = 0;
+#else
+    const int nfds = ssock + 1;
+#endif
+    if (select(nfds, &rs, NULL, NULL, &tv) <= 0) {
         return;
     }
-    if ((sock = accept(ssock, (struct sockaddr*)&addr, &len)) <= 0) {
+    if ((sock = accept(ssock, (struct sockaddr*)&addr, &len)) == VT_INVALID_SOCKET) {
         return;
     }
     for (i = 1; i < MAXCON; i++) {
@@ -2004,7 +2054,7 @@ static void accept_sock(int ssock, con_t** con) {
         trace(NULL, 3, "remote console connected: addr=%s\n", inet_ntoa(addr.sin_addr));
         return;
     }
-    close(sock);
+    closesocket(sock);
     trace(NULL, 2, "remote console connection refused. addr=%s\n", inet_ntoa(addr.sin_addr));
 }
 /* rtkrcv main -----------------------------------------------------------------
@@ -2114,7 +2164,8 @@ static void accept_sock(int ssock, con_t** con) {
  *-----------------------------------------------------------------------------*/
 int mrtk_run(int argc, char** argv) {
     con_t* con[MAXCON] = {0};
-    int i, start = 0, port = 0, outstat = 0, trace = 0, sock = 0;
+    int i, start = 0, port = 0, outstat = 0, trace = 0;
+    vt_socket_t sock = VT_INVALID_SOCKET;
     char *dev = "", file[MAXSTR] = "";
     double ee[] = {2000, 12, 31, 23, 59, 59};
     char staname[32] = "";
@@ -2187,6 +2238,7 @@ int mrtk_run(int argc, char** argv) {
     }
     /* initialize rtk server and monitor port */
     rtksvrinit(svr);
+    strinitcom();
     strinit(&moni);
 
     /* load options file */
@@ -2223,7 +2275,7 @@ int mrtk_run(int argc, char** argv) {
     }
     if (port) {
         /* open socket for remote console */
-        if ((sock = open_sock(port)) <= 0) {
+        if ((sock = open_sock(port)) == VT_INVALID_SOCKET) {
             fprintf(stderr, "console open error port=%d\n", port);
             if (moniport > 0) {
                 closemoni();
@@ -2241,7 +2293,7 @@ int mrtk_run(int argc, char** argv) {
         }
     } else {
         /* open device for local console */
-        if (!(con[0] = con_open(0, dev))) {
+        if (!(con[0] = con_open(VT_INVALID_SOCKET, dev))) {
             fprintf(stderr, "console open error dev=%s\n", dev);
             if (moniport > 0) {
                 closemoni();
@@ -2260,6 +2312,7 @@ int mrtk_run(int argc, char** argv) {
     }
     signal(SIGINT, sigshut);  /* keyboard interrupt */
     signal(SIGTERM, sigshut); /* external shutdown signal */
+#ifndef _WIN32
     signal(SIGUSR2, sigshut);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
@@ -2275,6 +2328,7 @@ int mrtk_run(int argc, char** argv) {
         sa_crash.sa_flags = 0;
         sigaction(SIGSEGV, &sa_crash, NULL);
     }
+#endif
 
     /* start rtk server */
     if (start) {
@@ -2290,12 +2344,10 @@ int mrtk_run(int argc, char** argv) {
 
     if (port) {
         /* close socket for remote console */
-        close(sock);
-    } else {
-        /* close consoles */
-        for (i = 0; i < MAXCON; i++) {
-            con_close(con[i]);
-        }
+        closesocket(sock);
+    }
+    for (i = 0; i < MAXCON; i++) {
+        con_close(con[i]);
     }
     if (moniport > 0) {
         closemoni();

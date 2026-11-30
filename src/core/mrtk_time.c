@@ -26,7 +26,11 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <mmsystem.h>
+#else
 #include <sys/time.h>
+#endif
 
 /*============================================================================
  * Private Constants
@@ -289,6 +293,17 @@ extern double timediff(gtime_t t1, gtime_t t2) { return difftime(t1.time, t2.tim
 extern gtime_t timeget(void) {
     gtime_t time;
     double ep[6] = {0};
+#ifdef _WIN32
+    SYSTEMTIME ts;
+
+    GetSystemTime(&ts); /* utc */
+    ep[0] = ts.wYear;
+    ep[1] = ts.wMonth;
+    ep[2] = ts.wDay;
+    ep[3] = ts.wHour;
+    ep[4] = ts.wMinute;
+    ep[5] = ts.wSecond + ts.wMilliseconds * 1E-3;
+#else
     struct timeval tv;
     struct tm* tt;
 
@@ -300,6 +315,7 @@ extern gtime_t timeget(void) {
         ep[4] = tt->tm_min;
         ep[5] = tt->tm_sec + tv.tv_usec * 1E-6;
     }
+#endif
     time = epoch2time(ep);
 
 #ifdef CPUTIME_IN_GPST /* cputime operated in gpst */
@@ -564,6 +580,9 @@ extern int adjgpsweek(int week) {
  * return : current tick in ms
  *-----------------------------------------------------------------------------*/
 extern uint32_t tickget(void) {
+#ifdef _WIN32
+    return (uint32_t)timeGetTime();
+#else
     struct timespec tp = {0};
     struct timeval tv = {0};
 
@@ -579,6 +598,7 @@ extern uint32_t tickget(void) {
     gettimeofday(&tv, NULL);
     return tv.tv_sec * 1000u + tv.tv_usec / 1000u;
 #endif
+#endif /* WIN32 */
 }
 /* sleep ms --------------------------------------------------------------------
  * sleep ms
@@ -586,6 +606,12 @@ extern uint32_t tickget(void) {
  * return : none
  *-----------------------------------------------------------------------------*/
 extern void sleepms(int ms) {
+#ifdef _WIN32
+    if (ms < 5)
+        Sleep(1);
+    else
+        Sleep(ms);
+#else
     struct timespec ts;
     if (ms <= 0) {
         return;
@@ -593,4 +619,5 @@ extern void sleepms(int ms) {
     ts.tv_sec = (time_t)(ms / 1000);
     ts.tv_nsec = (long)(ms % 1000 * 1000000);
     nanosleep(&ts, NULL);
+#endif
 }

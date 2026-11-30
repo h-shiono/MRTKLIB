@@ -18,14 +18,15 @@
 
 #include <ctype.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/select.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/select.h>
+#endif
 
 /* MRTKLIB modular headers */
 #include "mrtklib/mrtk_antenna.h"
