@@ -108,7 +108,7 @@ nav:
     - Correction Services: reference/correction-services.md
     - Configuration Options: reference/config-options.md
     - API Reference (Doxygen): reference/api.md
-    - Benchmark (kinematic: PPC, UrbanNav, GICI): reference/benchmark.md
+    - "Benchmark (kinematic: PPC, UrbanNav, GICI)": reference/benchmark.md
     - Benchmark (GSDC smartphone): reference/benchmark-gsdc.md
     - Real-Time CLAS: reference/rtkrcv-clas-realtime.md
     - Test Methodology: reference/test-accuracy-methodology.md
