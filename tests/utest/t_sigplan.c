@@ -6,9 +6,11 @@
  * engine slot f to entry f while obsd_t keeps the obsdef layout, and -1 outside
  * 0..NFREQ-1. mrtk_obs_entry_freq_num() reads the band from the observed code.
  *
- * The invariant later steps rely on (#605-#608): for a record filled the way
- * the RINEX reader fills it (each code at code2freq_idx() of its system table),
- * the band of the resolved entry equals the band the plan gives the slot.
+ * The invariant later steps rely on (#605-#608): in the records the RINEX
+ * reader returns, the band of each resolved entry equals the band the plan
+ * gives the slot. Checked on a small multi-GNSS RINEX 3.04 file written here
+ * (one satellite per plan row, BDS-2 included) and read with readrnx(). The
+ * other decoders place BDS-2 by the BDS-3 table (#634) and are not covered.
  *-----------------------------------------------------------------------------*/
 #include <assert.h>
 #include <stdio.h>
@@ -16,57 +18,68 @@
 
 #include "mrtklib/rtklib.h"
 
-/* one satellite per plan row, with the codes its system can carry */
-static const struct {
-    int sys, prn;
-    const char* codes[6];
-} SATS[] = {
-    {SYS_GPS, 1, {"1C", "2W", "5Q"}},
-    {SYS_GLO, 1, {"1C", "2C"}},
-    {SYS_GAL, 1, {"1C", "5Q", "7Q", "6C", "8Q"}},
-    {SYS_QZS, 193, {"1C", "5Q", "2L", "6L"}},
-    {SYS_SBS, 120, {"1C", "5I"}},
-    {SYS_CMP, 19, {"2I", "6I", "7I", "1P", "5P", "8X"}},
-    {SYS_IRN, 1, {"5A", "9A"}},
-    {SYS_BD2, 9, {"2I", "6I", "7I"}}, /* C09 with bds2_sats = C09 */
-};
-#define NSATS ((int)(sizeof(SATS) / sizeof(SATS[0])))
+#define RNXFILE "t_sigplan.obs"
 
-/* fill a record as the RINEX reader does under the obsdef in force */
-static void fill(obsd_t* obs, int k) {
-    int j, idx;
-    uint8_t code;
+/* header label at column 61 */
+static void hline(FILE* fp, const char* body, const char* label) { fprintf(fp, "%-60s%s\n", body, label); }
 
-    memset(obs, 0, sizeof(*obs));
-    obs->sat = (uint8_t)satno(SATS[k].sys, SATS[k].prn);
-    for (j = 0; j < 6 && SATS[k].codes[j]; j++) {
-        code = obs2code(SATS[k].codes[j]);
-        if ((idx = code2freq_idx(SATS[k].sys, code)) < 0 || idx >= NFREQ) {
-            continue;
+/* one epoch, one satellite per plan row; C09 is BDS-2 (bds2_sats = C09) and
+   carries B1I / B3I / B2I only */
+static void write_rinex(void) {
+    static const struct {
+        const char* id;
+        int nval;
+    } sat[] = {{"G01", 3}, {"R01", 2}, {"E01", 5}, {"J01", 4}, {"S20", 2}, {"C19", 6}, {"C09", 3}, {"I01", 2}};
+    FILE* fp = fopen(RNXFILE, "w");
+    int i, j;
+
+    assert(fp);
+    hline(fp, "     3.04           OBSERVATION DATA    M", "RINEX VERSION / TYPE");
+    hline(fp, "G    3 C1C C2W C5Q", "SYS / # / OBS TYPES");
+    hline(fp, "R    2 C1C C2C", "SYS / # / OBS TYPES");
+    hline(fp, "E    5 C1C C5Q C7Q C6C C8Q", "SYS / # / OBS TYPES");
+    hline(fp, "J    4 C1C C5Q C2L C6L", "SYS / # / OBS TYPES");
+    hline(fp, "S    2 C1C C5I", "SYS / # / OBS TYPES");
+    hline(fp, "C    6 C2I C6I C7I C1P C5P C8X", "SYS / # / OBS TYPES");
+    hline(fp, "I    2 C5A C9A", "SYS / # / OBS TYPES");
+    hline(fp, "  2026     1     1     0     0    0.0000000     GPS", "TIME OF FIRST OBS");
+    hline(fp, "", "END OF HEADER");
+    fprintf(fp, "> 2026 01 01 00 00  0.0000000  0%3d\n", (int)(sizeof(sat) / sizeof(sat[0])));
+    for (i = 0; i < (int)(sizeof(sat) / sizeof(sat[0])); i++) {
+        fputs(sat[i].id, fp);
+        for (j = 0; j < sat[i].nval; j++) {
+            fprintf(fp, "%14.3f  ", 20000000.0 + 1000.0 * j);
         }
-        obs->code[idx] = code;
-        obs->P[idx] = 2.0e7;
+        fputs("\n", fp);
     }
+    fclose(fp);
 }
 
-/* band of every resolved entry equals the plan's band for its slot */
+/* band of every resolved entry equals the plan's band for its slot, in the
+   records readrnx() returns under the obsdef in force */
 static int check_invariant(const mrtk_sigplan_t* plan) {
-    obsd_t obs;
-    int k, f, e, nchk = 0;
+    obs_t obs = {0};
+    nav_t* nav = (nav_t*)calloc(1, sizeof(nav_t)); /* large: heap only */
+    int i, f, e, nchk = 0, bd2 = 0;
 
-    for (k = 0; k < NSATS; k++) {
-        fill(&obs, k);
-        assert(obs.sat);
+    assert(nav);
+    assert(readrnx(RNXFILE, 1, "", &obs, nav, NULL) > 0);
+    assert(obs.n == 8);
+    for (i = 0; i < obs.n; i++) {
+        bd2 |= satsys_bd2(obs.data[i].sat, NULL) == SYS_BD2;
         for (f = 0; f < NFREQ; f++) {
-            e = mrtk_sigplan_resolve(plan, &obs, f);
+            e = mrtk_sigplan_resolve(plan, obs.data + i, f);
             assert(e >= 0);
-            if (!obs.code[e]) {
+            if (!obs.data[i].code[e]) {
                 continue;
             }
-            assert(mrtk_obs_entry_freq_num(&obs, e) == mrtk_sigplan_freq_num(plan, obs.sat, f));
+            assert(mrtk_obs_entry_freq_num(obs.data + i, e) == mrtk_sigplan_freq_num(plan, obs.data[i].sat, f));
             nchk++;
         }
     }
+    assert(bd2);
+    freeobs(&obs);
+    free(nav);
     return nchk;
 }
 
@@ -76,6 +89,7 @@ int main(void) {
     int gps = satno(SYS_GPS, 1), gal = satno(SYS_GAL, 1), qzs = satno(SYS_QZS, 193), f, n;
 
     assert(set_bds2prn("C09") == 1);
+    write_rinex();
 
     /* default layout, one row per system */
     reset_obsdef();
@@ -105,7 +119,7 @@ int main(void) {
     assert(mrtk_sigplan_freq_num(&def, gps, NFREQ) == 0);
     assert(mrtk_sigplan_freq_num(&def, 0, 0) == 0);
     n = check_invariant(&def);
-    assert(n >= 2 * NSATS);
+    assert(n >= 2 * 8);
 
     /* claslib layout: GAL slot 1 empty, E5a at slot 2, QZS L2 at slot 1 */
     apply_claslib_ppprtk_obsdef();
@@ -139,7 +153,8 @@ int main(void) {
     assert(mrtk_obs_entry_freq_num(&obs, -1) == 0);
     assert(mrtk_obs_entry_freq_num(&obs, NFREQ + NEXOBS) == 0);
 
+    remove(RNXFILE);
     set_bds2prn(NULL);
-    printf("t_sigplan: ok (%d invariant checks, default layout)\n", n);
+    printf("t_sigplan: ok (%d invariant checks on readrnx() records, default layout)\n", n);
     return 0;
 }
