@@ -91,7 +91,7 @@ The changes come from a review of the PPC benchmark against demo5. Scores are th
 ### Upgrade notes
 
 - **ABI:** `prcopt_t` gains `semicodeless_fact` and `maxinno_code`. External drivers built against `libmrtklib` must be rebuilt.
-- **RTK:** relative modes seed with the broadcast ionosphere model, and `glonass_ar = "off"` now keeps GLONASS out of AR. Hold uses 0.001 cycle² when `[ambiguity_resolution.hold] variance` is absent (VRS-RTK configurations without the key held with 0 before). An explicit `innovation = 0` no longer disables the pseudorange test; set `code_innovation = 0` for that.
+- **RTK:** relative modes seed with the broadcast ionosphere model, and `glonass_ar = "off"` now keeps GLONASS out of AR. Hold uses 0.001 cycle² when `[ambiguity_resolution.hold] variance` is absent (VRS-RTK configurations without the key held with 0 before). With `code_innovation` unset, `innovation = 0` still disables both the phase and the pseudorange test, as before. A positive `code_innovation` keeps the pseudorange test on even with `innovation = 0`, and `code_innovation = 0` disables the pseudorange test only.
 - **`mrtk post`:** `[positioning].signals` now takes precedence over `pppsig`.
 - **PPP:** with `satellite_antenna = true` the satellite PCV is applied (the bundled IGS, MALIB and PPC MADOCA benchmark configurations change output). With `correction = "igs"` and estimated ionosphere, every signal gets its own satellite PCO.
 - **Kalman filter:** outputs move slightly (≤ 0.1 cm with the internal LU, < 1 cm with OpenBLAS in post-processed regressions); the update costs one more n×n×n product.
