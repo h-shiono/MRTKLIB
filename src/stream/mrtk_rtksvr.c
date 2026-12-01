@@ -1383,9 +1383,15 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         }
     }
     /* PPP-B2b orbit corrections reference the B-CNAV1 ephemeris (SBF BDSCNav1,
-     * ephemeris set 1), not the D1/D2 AODE; as postpos(). */
-    setseleph(SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
-    setseleph(SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+     * ephemeris set 1), not the D1/D2 AODE; as postpos(). The receiver
+     * decoders have their own nav (SBF BDSCNav1 is decoded only under the
+     * B-CNAV selection), so they get the same selection as the solver. */
+    setseleph(&svr->nav, SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
+    setseleph(&svr->nav, SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+    for (i = 0; i < 3; i++) {
+        setseleph(&svr->raw[i].nav, SYS_CMP, getseleph(&svr->nav, SYS_CMP));
+        setseleph(&svr->raw[i].nav, SYS_GAL, getseleph(&svr->nav, SYS_GAL));
+    }
 
     /* free any iono state left over from a previous run so an in-process restart
      * (the rtkrcv shell can `load` a new config and `restart` in the same

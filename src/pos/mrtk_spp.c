@@ -235,7 +235,7 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, c
         } else if (sys == SYS_GLO) {
             return (P2 - gamma * P1) / (1.0 - gamma);
         } else if (sys == SYS_GAL) {
-            if (getseleph(SYS_GAL)) {                            /* F/NAV */
+            if (getseleph(nav, SYS_GAL)) {                       /* F/NAV */
                 P2 -= gettgd(sat, nav, 0) - gettgd(sat, nav, 1); /* BGD_E5aE5b */
             }
             return (P2 - gamma * P1) / (1.0 - gamma);
@@ -264,7 +264,7 @@ static double prange(const obsd_t* obs, const nav_t* nav, const prcopt_t* opt, c
                not tracked, which would drop the correction (RTKLIB uses the fixed ratio) */
             return P1 - b1 / (SQR(FREQ1_GLO / FREQ2_GLO) - 1.0);
         } else if (sys == SYS_GAL) { /* E1 */
-            if (getseleph(SYS_GAL)) {
+            if (getseleph(nav, SYS_GAL)) {
                 b1 = gettgd(sat, nav, 0); /* BGD_E1E5a */
             } else {
                 b1 = gettgd(sat, nav, 1); /* BGD_E1E5b */

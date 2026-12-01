@@ -1560,9 +1560,10 @@ static int decode_bdsnav(raw_t* raw) {
  * PPP-B2b orbit corrections reference the B-CNAV1 IODC/IODE (IODN), which the
  * D1/D2 ephemeris of BDSNav (4081) does not carry. The record goes to ephemeris
  * set 1 as type 2 (CNAV-1, as RINEX 4 CNV1) so it does not replace the D1/D2
- * record in set 0. Decoded only while the BeiDou ephemeris selection is B-CNAV
- * (setseleph(SYS_CMP, 1), correction = bds-b2b): the D1/D2 selection and the
- * RINEX navigation writer do not tell CNAV-1 records from D1/D2 records.
+ * record in set 0. Decoded only while the BeiDou ephemeris selection of this
+ * decoder's own nav is B-CNAV (setseleph(&raw->nav, SYS_CMP, 1), set by
+ * rtksvrstart() for correction = bds-b2b): the D1/D2 selection and the RINEX
+ * navigation writer do not tell CNAV-1 records from D1/D2 records.
  * Layout per the mosaic-G5 Firmware v1.1.0 Reference Guide, 4 SBF Reference,
  * BDSCNav1 (pp. 245-246): PRNidx is the index within BeiDou (1: C01), not the
  * SBF SVID; angles are in semi-circles; ISC/T_GD have no Do-Not-Use value.
@@ -1577,7 +1578,7 @@ static int decode_bdscnav1(raw_t* raw) {
 
     trace(NULL, 4, "SBF decode_bdscnav1: len=%d\n", raw->len);
 
-    if (getseleph(SYS_CMP) != 1) {
+    if (getseleph(&raw->nav, SYS_CMP) != 1) {
         return 0;
     }
     if (raw->len < 160) {
