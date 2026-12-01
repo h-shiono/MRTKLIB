@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Solution status: `$SAT` records carry the observation code** ([#603](https://github.com/h-shiono/MRTKLIB/issues/603)). A 17th field at the end of each `$SAT` record names the observation code the engine used on that slot (`1C`, `2L`, `5Q`, ...). It is filled where the engine records the code it used (CLAS PPP-RTK; VRS-RTK, PPP and RTK leave it empty for now) and empty elsewhere; the first 16 fields are unchanged, and `mrtk run -r 2` writes the same records as `mrtk post`.
+
 - **Signal-plan resolver; single-point positioning reads observations through it** ([#604](https://github.com/h-shiono/MRTKLIB/issues/604), part of [#598](https://github.com/h-shiono/MRTKLIB/issues/598)). New in `mrtk_obs.h`: `mrtk_sigplan_t` (the band of each engine slot, per system), `mrtk_sigplan_from_obsdef()`, `mrtk_sigplan_freq_num()`, `mrtk_sigplan_resolve()` (engine slot → observation entry) and `mrtk_obs_entry_freq_num()` (band of an entry from its observed code). `pntpos()` reads pseudorange, phase, Doppler, C/N0, LLI and code through the resolver (the satellite positions it computes still come from `satposs()`, which reads `obsd_t` directly). While `obsd_t` keeps its layout the entry of slot `f` is `f`, so the output is unchanged; until [#600](https://github.com/h-shiono/MRTKLIB/issues/600) the plan is a snapshot of the process-wide band layout taken on each `pntpos()` call. No ABI change.
 
 ## [v0.7.19] - 2026-11-30

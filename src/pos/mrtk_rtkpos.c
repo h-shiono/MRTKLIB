@@ -172,7 +172,7 @@ static gtime_t time_stat = {0};   /* rtk status file time */
  *          bias     : h/w bias coefficient (m/MHz) float
  *          biasf    : h/w bias coefficient (m/MHz) fixed
  *
- *   $SAT,week,tow,sat,frq,az,el,resp,resc,vsat,snr,fix,slip,lock,outc,slipc,rejc
+ *   $SAT,week,tow,sat,frq,az,el,resp,resc,vsat,snr,fix,slip,lock,outc,slipc,rejc,code
  *          week/tow : gps week no/time of week (s)
  *          sat/frq  : satellite id/frequency (1:L1,2:L2,...)
  *          az/el    : azimuth/elevation angle (deg)
@@ -186,6 +186,8 @@ static gtime_t time_stat = {0};   /* rtk status file time */
  *          outc     : data outage count
  *          slipc    : cycle-slip count
  *          rejc     : data reject (outlier) count
+ *          code     : observation code used (1C,2L,...; empty where the engine does
+ *                     not record it)
  *
  *-----------------------------------------------------------------------------*/
 extern int rtkopenstat(const char* file, int level) {
@@ -369,10 +371,12 @@ static void outsolstat(rtk_t* rtk) {
         }
         satno2id(i + 1, id);
         for (j = 0; j < nfreq; j++) {
-            fprintf(fp_stat, "$SAT,%d,%.3f,%s,%d,%.1f,%.1f,%.4f,%.4f,%d,%.1f,%d,%d,%d,%d,%d,%d\n", week, tow, id, j + 1,
-                    ssat->azel[0] * R2D, ssat->azel[1] * R2D, ssat->resp[j], ssat->resc[j], ssat->vsat[j],
+            /* The trailing observation code is empty where the engine does not
+             * record the code it used (ssat.code: CLAS PPP-RTK, set in clas_osr_zdres()). */
+            fprintf(fp_stat, "$SAT,%d,%.3f,%s,%d,%.1f,%.1f,%.4f,%.4f,%d,%.1f,%d,%d,%d,%d,%d,%d,%s\n", week, tow, id,
+                    j + 1, ssat->azel[0] * R2D, ssat->azel[1] * R2D, ssat->resp[j], ssat->resc[j], ssat->vsat[j],
                     ssat->snr[j] * SNR_UNIT, ssat->fix[j], ssat->slip[j] & 3, ssat->lock[j], ssat->outc[j],
-                    ssat->slipc[j], ssat->rejc[j]);
+                    ssat->slipc[j], ssat->rejc[j], code2obs(ssat->code[j]));
         }
     }
 }
