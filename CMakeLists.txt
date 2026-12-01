@@ -3655,14 +3655,14 @@ set_tests_properties(has296_ppp_check PROPERTIES
 )
 
 # ── mrtk run: SBF replay at x20 ───────────────────────────────────────────────
-# mrtk run writes no status file, so the Galileo usage is gated by the mean
-# satellite count of the solution: measured 11.85 (3538 epochs, H95 0.153 m /
-# V95 0.273 m), 6.21 before #473 (GPS only). The replay is not bit-reproducible,
-# hence the 0.90 epoch ratio.
+# The mean satellite count of the solution is gated: measured 11.85 (3538
+# epochs, H95 0.153 m / V95 0.273 m), 6.21 before #473 (GPS only). The replay is
+# not bit-reproducible, hence the 0.90 epoch ratio. Its status file feeds
+# rtkrcv_has_sat_usage_check, which gates the signals per system.
 add_test(NAME rtkrcv_has
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_HAS296_CONF} 52024 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_has PROPERTIES
     FIXTURES_REQUIRED "has_data;claslib_data"
@@ -3687,6 +3687,22 @@ set_tests_properties(rtkrcv_has_check PROPERTIES
     FIXTURES_REQUIRED has_data
     LABELS            "regression;realtime;has"
 )
+# mrtk run vs mrtk post per-system signal usage (#603/#640; see
+# rtkrcv_rt_clas_sat_usage_check). Iono-free PPP writes one $SAT record per
+# satellite naming both codes (1C+5Q). Twin: has296_ppp (same configuration;
+# observations and HAS messages converted from the same SBF).
+# Measured, 3 replays on an 8-core Mac (2026-12-01, identical every run): keys
+# HAS E 1C+5Q / G 1C+2W, B2b C 2I+6I, PVS E 1C+5Q / G 1C+5Q, count difference
+# 0.000 on every key; lowest system coverage HAS E 0.997. Default tolerance
+# (0.05) as for the CLAS replays.
+add_test(NAME rtkrcv_has_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
+        ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
+    DEPENDS "rtkrcv_has;has296_ppp"
+    LABELS  "regression;realtime;has")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BeiDou PPP-B2b regression (#417)
@@ -3752,6 +3768,7 @@ set_tests_properties(b2b_convert PROPERTIES
 
 add_test(NAME b2b_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3794,7 +3811,7 @@ set_tests_properties(b2b_ppp_check PROPERTIES
 add_test(NAME rtkrcv_b2b
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_B2B_CONF} 52020 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_b2b PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
@@ -3818,6 +3835,15 @@ set_tests_properties(rtkrcv_b2b_check PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
     LABELS            "regression;realtime;b2b"
 )
+# Per-system signal usage vs b2b_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_b2b_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
+        ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_b2b_sat_usage_check PROPERTIES
+    DEPENDS "rtkrcv_b2b;b2b_ppp"
+    LABELS  "regression;realtime;b2b")
 
 # ── SouthPAN PVS on the same dataset (#418) ───────────────────────────────────
 # The receiver is in Japan, outside the PVS service area: PRN 122 sends
@@ -3843,6 +3869,7 @@ set_tests_properties(pvs_sbs_check PROPERTIES
 
 add_test(NAME pvs_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_PVS_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3885,7 +3912,7 @@ set_tests_properties(pvs_ppp_check PROPERTIES
 add_test(NAME rtkrcv_pvs
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_PVS_CONF} 52021 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_pvs PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
@@ -3909,6 +3936,15 @@ set_tests_properties(rtkrcv_pvs_check PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
     LABELS            "regression;realtime;pvs"
 )
+# Per-system signal usage vs pvs_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_pvs_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
+        ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_pvs_sat_usage_check PROPERTIES
+    DEPENDS "rtkrcv_pvs;pvs_ppp"
+    LABELS  "regression;realtime;pvs")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SouthPAN PVS in the service area (#418)

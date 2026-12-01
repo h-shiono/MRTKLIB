@@ -4,7 +4,9 @@
 Reads the valid ($SAT vsat = 1) records of two solution status files, a
 real-time replay and its post-processing twin (same data, same positioning
 settings), and keys each by (system, slot, observation code). The code is the
-last $SAT field; it is empty where the engine does not record it.
+last $SAT field; it is empty where the engine does not record it, and names
+both codes of the combination for iono-free PPP (1C+5Q, one record per
+satellite).
 
 Only the epochs both files have are compared, so the replay's start-up and a
 lost tail do not count. Three gates:
@@ -95,7 +97,7 @@ def compare(rt: dict, post: dict, args) -> bool:
     use_rt = in_use(count_rt, args.min_share, args.min_count)
     use_post = in_use(count_post, args.min_share, args.min_count)
 
-    print(f"{'sys':>3} {'slot':>4} {'code':>4} {'rt':>7} {'post':>7} {'diff':>7}  gate")
+    print(f"{'sys':>3} {'slot':>4} {'code':>5} {'rt':>7} {'post':>7} {'diff':>7}  gate")
     for key in sorted(set(count_rt) | set(count_post)):
         n_rt, n_post = count_rt[key], count_post[key]
         diff = (n_rt - n_post) / n_post if n_post else float("inf")
@@ -111,7 +113,7 @@ def compare(rt: dict, post: dict, args) -> bool:
             good, gate = True, "rare"
         ok = ok and good
         code = key[2] or "-"
-        print(f"{key[0]:>3} {key[1]:>4} {code:>4} {n_rt:>7} {n_post:>7} {diff:>+7.3f}  {gate}")
+        print(f"{key[0]:>3} {key[1]:>4} {code:>5} {n_rt:>7} {n_post:>7} {diff:>+7.3f}  {gate}")
     if not use_post:
         print("no key in use in the twin")
         ok = False
@@ -134,17 +136,28 @@ def selftest(args) -> int:
     codes = {"G": {1: "1C", 2: "2W"}, "E": {1: "1C", 3: "5Q"}, "J": {1: "1C", 2: "2L"}}
     post = stat(sats, codes)
     cases = [
-        ("identical", stat(sats, codes), True),
-        ("other code on the same slot", stat(sats, {**codes, "J": {1: "1C", 2: "2X"}}), False),
-        ("slot unused", stat(sats, {**codes, "E": {1: "1C"}}), False),
-        ("system not positioned", stat([s for s in sats if s[0] != "E"], codes), False),
-        ("no code", stat(sats, {**codes, "G": {1: "", 2: ""}}), False),
-        ("short replay", stat(sats, codes, epochs=100), False),
+        ("identical", stat(sats, codes), post, True),
+        (
+            "other code on the same slot",
+            stat(sats, {**codes, "J": {1: "1C", 2: "2X"}}),
+            post,
+            False,
+        ),
+        ("slot unused", stat(sats, {**codes, "E": {1: "1C"}}), post, False),
+        ("system not positioned", stat([s for s in sats if s[0] != "E"], codes), post, False),
+        ("no code", stat(sats, {**codes, "G": {1: "", 2: ""}}), post, False),
+        ("short replay", stat(sats, codes, epochs=100), post, False),
+    ]
+    iflc = {"G": {1: "1C+5Q"}, "E": {1: "1C+5Q"}, "J": {1: "1C+2L"}}
+    post_iflc = stat(sats, iflc)
+    cases += [
+        ("iono-free identical", stat(sats, iflc), post_iflc, True),
+        ("other iono-free pair", stat(sats, {**iflc, "J": {1: "1C+5Q"}}), post_iflc, False),
     ]
     bad = 0
-    for name, rt, expect in cases:
+    for name, rt, twin, expect in cases:
         print(f"--- {name} (expect {'PASS' if expect else 'FAIL'})")
-        if compare(rt, post, args) != expect:
+        if compare(rt, twin, args) != expect:
             bad += 1
             print(f"selftest: {name} judged wrong")
     print("selftest PASS" if not bad else f"selftest FAIL ({bad})")
