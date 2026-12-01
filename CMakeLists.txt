@@ -1402,6 +1402,7 @@ add_test(NAME claslib_ppp_rtk
 )
 set_tests_properties(claslib_ppp_rtk PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_out
     TIMEOUT           300
     LABELS            "regression;claslib;ppp-rtk"
 )
@@ -2591,7 +2592,8 @@ add_test(NAME rtkrcv_rt_clas_sat_usage_check
         --require-code
 )
 set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
-    DEPENDS "rtkrcv_rt_clas;claslib_ppp_rtk"
+    DEPENDS           rtkrcv_rt_clas
+    FIXTURES_REQUIRED claslib_ppp_rtk_out
     LABELS  "regression;claslib;realtime"
 )
 
@@ -3598,6 +3600,7 @@ add_test(NAME has296_extract
 )
 set_tests_properties(has296_extract PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -3610,6 +3613,7 @@ add_test(NAME has296_convert
 )
 set_tests_properties(has296_convert PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
@@ -3624,8 +3628,8 @@ add_test(NAME has296_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has296_ppp PROPERTIES
-    FIXTURES_REQUIRED "has_data;claslib_data"
-    DEPENDS           "has296_convert;has296_extract"
+    FIXTURES_REQUIRED "has_data;claslib_data;has296_inputs"
+    FIXTURES_SETUP    has296_ppp_out
     TIMEOUT           240
     LABELS            "regression;has;ppp"
 )
@@ -3701,7 +3705,8 @@ add_test(NAME rtkrcv_has_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
-    DEPENDS "rtkrcv_has;has296_ppp"
+    DEPENDS           rtkrcv_has
+    FIXTURES_REQUIRED has296_ppp_out
     LABELS  "regression;realtime;has")
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3749,6 +3754,7 @@ add_test(NAME b2b_extract
 )
 set_tests_properties(b2b_extract PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_l6
     TIMEOUT           60
     LABELS            "regression;b2b"
 )
@@ -3762,6 +3768,7 @@ add_test(NAME b2b_convert
 )
 set_tests_properties(b2b_convert PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_obs
     TIMEOUT           120
     LABELS            "regression;b2b"
 )
@@ -3776,8 +3783,8 @@ add_test(NAME b2b_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(b2b_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           "b2b_convert;b2b_extract"
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_ppp_out
     TIMEOUT           180
     LABELS            "regression;b2b;ppp"
 )
@@ -3842,7 +3849,8 @@ add_test(NAME rtkrcv_b2b_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_b2b_sat_usage_check PROPERTIES
-    DEPENDS "rtkrcv_b2b;b2b_ppp"
+    DEPENDS           rtkrcv_b2b
+    FIXTURES_REQUIRED b2b_ppp_out
     LABELS  "regression;realtime;b2b")
 
 # ── SouthPAN PVS on the same dataset (#418) ───────────────────────────────────
@@ -3878,8 +3886,8 @@ add_test(NAME pvs_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(pvs_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           b2b_convert
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs"
+    FIXTURES_SETUP    pvs_ppp_out
     TIMEOUT           180
     LABELS            "regression;pvs;ppp"
 )
@@ -3943,7 +3951,8 @@ add_test(NAME rtkrcv_pvs_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_pvs_sat_usage_check PROPERTIES
-    DEPENDS "rtkrcv_pvs;pvs_ppp"
+    DEPENDS           rtkrcv_pvs
+    FIXTURES_REQUIRED pvs_ppp_out
     LABELS  "regression;realtime;pvs")
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -4159,6 +4168,7 @@ function(_handover_post case l6_merge check_args)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(post_handover_${case} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
+        FIXTURES_SETUP    post_handover_${case}_out
         TIMEOUT           300
         LABELS            "regression;handover;claslib;ppp-rtk")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
@@ -4210,7 +4220,8 @@ foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
             ${CMAKE_BINARY_DIR}/out_post_handover_${_case}.nmea.stat
             --require-code)
     set_tests_properties(rtkrcv_handover_${_case}_sat_usage_check PROPERTIES
-        DEPENDS "rtkrcv_handover_${_case};post_handover_${_case}"
+        DEPENDS           rtkrcv_handover_${_case}
+        FIXTURES_REQUIRED post_handover_${_case}_out
         LABELS  "regression;realtime;handover;claslib")
 endforeach()
 
@@ -4231,6 +4242,7 @@ add_test(NAME post_handover_mcla_o_qzs_l1l5
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(post_handover_mcla_o_qzs_l1l5 PROPERTIES
     FIXTURES_REQUIRED "handover_data;claslib_data"
+    FIXTURES_SETUP    post_handover_mcla_o_qzs_l1l5_out
     TIMEOUT           300
     LABELS            "regression;handover;claslib;ppp-rtk")
 add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
@@ -4239,7 +4251,7 @@ add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o.nmea.stat
         --require-code)
 set_tests_properties(post_handover_mcla_o_qzs_l1l5_sat_usage_check PROPERTIES
-    DEPENDS "post_handover_mcla_o_qzs_l1l5;post_handover_mcla_o"
+    FIXTURES_REQUIRED "post_handover_mcla_o_qzs_l1l5_out;post_handover_mcla_o_out"
     PASS_REGULAR_EXPRESSION "J +2 +2L .*FAIL in use by post only"
     LABELS  "regression;handover;claslib")
 
