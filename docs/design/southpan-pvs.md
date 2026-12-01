@@ -176,7 +176,7 @@ path then needs no new `raw_t` return code.
 | DAS | `scripts/tests/das2sbs.py` | SISNeT `*MSG` lines → `.sbs` (SINCA expansion, CRC-24Q check); not validated (#462); the C DAS reader / stream is left for later |
 | Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), `t0[0..1]` = reception time, `udi` = 0 |
 | L1 isolation | `sbsupdatecorr()`; postpos SBAS loops | L5 frames never reach the L1 decoders; postpos feeds L5 frames from their reception time through a separate index, so the L1 frames of the same second do not delay them |
-| Engine | `CORR_SOUTHPAN_PVS` (7); `satpos_ssr()`; `corr_meas()` | `brdc+ssrapc` required, AR rejected; no RAC rotation, 100 s from reception, GPS TGD removed; no code/phase bias (float IF PPP on L1 C/A + L5, E1 + E5a); `setseleph(SYS_GAL, 1)` (F/NAV) in postpos and rtksvr |
+| Engine | `CORR_SOUTHPAN_PVS` (7); `satpos_ssr()`; `corr_meas()` | `brdc+ssrapc` required, AR rejected; no RAC rotation, 100 s from reception, GPS TGD removed; no code/phase bias (float IF PPP on L1 C/A + L5, E1 + E5a); `setseleph(nav, SYS_GAL, 1)` (F/NAV) on the solver nav in postpos and rtksvr |
 | Real time | `rtksvr` `update_sbs()` | SBAS messages of band L5 → `sbsupdatepvs()` when `correction = "southpan-pvs"` |
 | Confs | `conf/pvs/ppp_southpan_pvs.toml`, `conf/pvs/run_southpan_pvs.toml` | `[signals] gps = "L1/L5"`, `galileo = "E1/E5a"`, `[input.sbas] satellite = 122` |
 

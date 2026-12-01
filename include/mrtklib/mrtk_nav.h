@@ -405,6 +405,8 @@ typedef struct nav_s {                /* navigation data type */
                                        * Used by cssr2rtcm3 to avoid losing the
                                        * old IODE when broadcast eph overwrites
                                        * faster than CSSR SSR transitions. */
+    int eph_sel[7];                   /* ephemeris selection {GPS,GLO,GAL,QZS,BDS,IRN,SBS}
+                                       * (refer setseleph()); per solver (#469) */
     geph_t* geph;                     /* GLONASS ephemeris */
     seph_t* seph;                     /* SBAS ephemeris */
     peph_t* peph;                     /* precise ephemeris */

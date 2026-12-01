@@ -2509,6 +2509,7 @@ int init_rnxctr(rnxctr_t* rnx) {
     rnx->obs.data = NULL;
     rnx->nav.eph = NULL;
     rnx->nav.geph = NULL;
+    memset(rnx->nav.eph_sel, 0, sizeof(rnx->nav.eph_sel)); /* default selection (#469) */
     rnx->nav.seph = NULL;
 
     if (!(rnx->obs.data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS)) ||

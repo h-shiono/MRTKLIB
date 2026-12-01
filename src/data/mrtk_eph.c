@@ -459,9 +459,6 @@ extern void seph2pos(gtime_t time, const seph_t* seph, double* rs, double* dts, 
  * (absorbed from ephemeris.c — pure cut-and-paste)
  *===========================================================================*/
 
-/* ephemeris selections ------------------------------------------------------*/
-static int eph_sel[] = {/* GPS,GLO,GAL,QZS,BDS,IRN,SBS */
-                        0, 0, 0, 0, 0, 0, 0};
 /* variance by ura ssr (ref [10] table 3.3-1 DF389) --------------------------*/
 static double var_urassr(int ura) {
     double std;
@@ -485,23 +482,23 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
     switch (sys) {
         case SYS_GPS:
             tmax = MAXDTOE + 1.0;
-            sel = eph_sel[0];
+            sel = nav->eph_sel[0];
             break;
         case SYS_GAL:
             tmax = MAXDTOE_GAL;
-            sel = eph_sel[2];
+            sel = nav->eph_sel[2];
             break;
         case SYS_QZS:
             tmax = MAXDTOE_QZS + 1.0;
-            sel = eph_sel[3];
+            sel = nav->eph_sel[3];
             break;
         case SYS_CMP:
             tmax = MAXDTOE_CMP + 1.0;
-            sel = eph_sel[4];
+            sel = nav->eph_sel[4];
             break;
         case SYS_IRN:
             tmax = MAXDTOE_IRN + 1.0;
-            sel = eph_sel[5];
+            sel = nav->eph_sel[5];
             break;
         default:
             tmax = MAXDTOE + 1.0;
@@ -534,7 +531,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
             }
         }
         if (sys == SYS_GAL) {
-            sel = getseleph(SYS_GAL);
+            sel = getseleph(nav, SYS_GAL);
             if (sel == 0 && !(nav->eph[i].code & (1 << 9))) {
                 continue; /* I/NAV */
             }
@@ -584,7 +581,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
                 continue;
             }
             if (sys == SYS_GAL) {
-                int gsel = getseleph(SYS_GAL);
+                int gsel = getseleph(nav, SYS_GAL);
                 if (gsel == 0 && !(e->code & (1 << 9))) {
                     continue; /* I/NAV */
                 }
@@ -1141,61 +1138,64 @@ extern void satposs(gtime_t teph, const obsd_t* obs, int n, const nav_t* nav, in
 /* set selected satellite ephemeris --------------------------------------------
  * Set selected satellite ephemeris for multiple ones like LNAV - CNAV, I/NAV -
  * F/NAV. Call it before calling satpos(),satposs() to use unselected one.
- * args   : int    sys       I   satellite system (SYS_???)
+ * args   : nav_t  *nav      IO  navigation data
+ *          int    sys       I   satellite system (SYS_???)
  *          int    sel       I   selection of ephemeris
  *                                 GPS,QZS : 0:LNAV ,1:CNAV  (default: LNAV)
  *                                 GAL     : 0:I/NAV,1:F/NAV (default: I/NAV)
+ *                                 BDS     : 0:D1/D2,1:B-CNAV1/B-CNAV2 (default: D1/D2)
  *                                 others  : undefined
  * return : none
- * notes  : default ephemeris selection for galileo is any.
+ * notes  : the selection is per nav_t, i.e. per solver (#469).
  *-----------------------------------------------------------------------------*/
-extern void setseleph(int sys, int sel) {
+extern void setseleph(nav_t* nav, int sys, int sel) {
     switch (sys) {
         case SYS_GPS:
-            eph_sel[0] = sel;
+            nav->eph_sel[0] = sel;
             break;
         case SYS_GLO:
-            eph_sel[1] = sel;
+            nav->eph_sel[1] = sel;
             break;
         case SYS_GAL:
-            eph_sel[2] = sel;
+            nav->eph_sel[2] = sel;
             break;
         case SYS_QZS:
-            eph_sel[3] = sel;
+            nav->eph_sel[3] = sel;
             break;
         case SYS_CMP:
-            eph_sel[4] = sel;
+            nav->eph_sel[4] = sel;
             break;
         case SYS_IRN:
-            eph_sel[5] = sel;
+            nav->eph_sel[5] = sel;
             break;
         case SYS_SBS:
-            eph_sel[6] = sel;
+            nav->eph_sel[6] = sel;
             break;
     }
 }
 /* get selected satellite ephemeris -------------------------------------------
  * Get the selected satellite ephemeris.
- * args   : int    sys       I   satellite system (SYS_???)
+ * args   : nav_t  *nav      I   navigation data
+ *          int    sys       I   satellite system (SYS_???)
  * return : selected ephemeris
  *            refer setseleph()
  *-----------------------------------------------------------------------------*/
-extern int getseleph(int sys) {
+extern int getseleph(const nav_t* nav, int sys) {
     switch (sys) {
         case SYS_GPS:
-            return eph_sel[0];
+            return nav->eph_sel[0];
         case SYS_GLO:
-            return eph_sel[1];
+            return nav->eph_sel[1];
         case SYS_GAL:
-            return eph_sel[2];
+            return nav->eph_sel[2];
         case SYS_QZS:
-            return eph_sel[3];
+            return nav->eph_sel[3];
         case SYS_CMP:
-            return eph_sel[4];
+            return nav->eph_sel[4];
         case SYS_IRN:
-            return eph_sel[5];
+            return nav->eph_sel[5];
         case SYS_SBS:
-            return eph_sel[6];
+            return nav->eph_sel[6];
     }
     return 0;
 }
