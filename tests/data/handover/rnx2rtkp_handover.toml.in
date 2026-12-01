@@ -11,7 +11,10 @@
 
 [positioning]
 mode = "ppp-rtk"                                                   # (9:ppp-rtk)
-signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2X"]
+# QZSS L2C as the receivers of the captures (TOPCON CR-G5 / mosaic-CLAS) output
+# it: L2C(L), 2L. With "J2X" the SBF decoder of mrtk run dropped it while the
+# RINEX reader of mrtk post fell back to 2L (#603, #189).
+signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2L"]
 solution_type = "forward"                                          # (0:forward)
 elevation_mask = 15.0                                              # (deg)
 dynamics = true                                                    # (0:off for static,1:on for kinematic)
@@ -145,7 +148,7 @@ geoid_model = "internal"    # (0:internal,1:egm96,2:egm08_2.5,3:egm08_1,4:gsi200
 static_solution = "all"     # (0:all,1:single)
 nmea_interval_1 = 0.0       # (s)
 nmea_interval_2 = 0.0       # (s)
-solution_status = "off"     # (0:off,1:state,2:residual)
+solution_status = "residual"     # (0:off,1:state,2:residual)
 
 [files]
 cssr_grid = "./tests/data/claslib/clas_grid.def"
