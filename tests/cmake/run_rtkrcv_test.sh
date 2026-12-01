@@ -6,7 +6,7 @@
 # Usage:
 #   bash run_rtkrcv_test.sh <binary> <subcmd> <project_root> <reference_pos|N> \
 #        [playback_speed] [conf_file] [port] [max_timeout] [save_output] \
-#        [toml_overrides]
+#        [toml_overrides] [save_stat]
 #
 # reference_pos  reference solution file, or a number: the expected count of
 #                data lines (for tests gated by a separate check step).
@@ -17,6 +17,9 @@
 #                conf, e.g. "l6_merge=0".  Lets one shipped conf serve both a
 #                default-settings run and a run that pins one option, without
 #                keeping a near-duplicate conf in the tree.
+# save_stat      run with solution status level 2 (mrtk run -r 2) and copy the
+#                status ($SAT records) here; the files rtkrcv names by time
+#                and swaps hourly are joined in name order (#603).
 #
 # The test:
 #   1. Patches the conf file (output path, playback speed, overrides)
@@ -35,6 +38,7 @@ RTKRCV_PORT="${7:-52003}"
 MAX_TIMEOUT="${8:-300}"
 SAVE_OUTPUT="${9:-}"
 TOML_OVERRIDES="${10:-}"
+SAVE_STAT="${11:-}"
 IDLE_TIMEOUT=10
 
 cd "$PROJECT_ROOT"
@@ -120,7 +124,9 @@ else
 fi
 
 # Start rtkrcv in background
-(cd "$RUNDIR" && exec "$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" -o "$CONF") &
+STAT_ARGS=()
+[[ -n "$SAVE_STAT" ]] && STAT_ARGS=(-r 2)
+(cd "$RUNDIR" && exec "$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" ${STAT_ARGS[@]+"${STAT_ARGS[@]}"} -o "$CONF") &
 RTKRCV_PID=$!
 echo "  rtkrcv PID: $RTKRCV_PID"
 
@@ -179,6 +185,16 @@ fi
 if [[ -n "$SAVE_OUTPUT" ]]; then
     cp "$OUTPUT" "$SAVE_OUTPUT"
     echo "  saved output: $SAVE_OUTPUT"
+fi
+if [[ -n "$SAVE_STAT" ]]; then
+    shopt -s nullglob
+    stats=("$RUNDIR"/rtkrcv_*.stat)
+    shopt -u nullglob
+    if [[ ${#stats[@]} -eq 0 ]]; then
+        echo "ERROR: no solution status file in $RUNDIR" >&2; exit 1
+    fi
+    cat "${stats[@]}" > "$SAVE_STAT"
+    echo "  saved status: $SAVE_STAT (${#stats[@]} file(s))"
 fi
 
 # Count data lines (exclude % headers)

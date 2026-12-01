@@ -1393,7 +1393,7 @@ endforeach()
 add_test(NAME claslib_ppp_rtk
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
-        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1 -y 2
         -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea
         ${_CLSDATA}/0627239Q.obs
         ${_CLSDATA}/sept_2019239.nav
@@ -2552,12 +2552,47 @@ add_test(NAME rtkrcv_rt_clas
         conf/claslib/rtkrcv.toml
         52005
         500
+        ""
+        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt_clas PROPERTIES
     FIXTURES_REQUIRED claslib_data
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
+)
+
+# ── mrtk run vs mrtk post: per-slot signal usage (#603) ───────────────────────
+# The replays above gate liveness and position; this gates which signal each
+# engine slot used. check_sat_usage.py keys the valid $SAT records (vsat = 1)
+# by (system, slot, observation code) over the (epoch, satellite) pairs both
+# files have, and requires the same keys in use and counts within
+# --tolerance; per system, the replay must have records for at least
+# --min-sys-coverage (0.90) of the satellite-epochs the twin uses. #535 (QZSS on L1 + L5, Galileo on E1 alone in mrtk run) passed
+# every position gate. Twin: claslib_ppp_rtk (same data and settings; it reads
+# the full navigation file, the replay the broadcast ephemerides of the BINEX
+# stream, hence the common satellite-epochs).
+# Tolerance 0.05: largest count difference of a key in use, 5 replays on an
+# idle 8-core Mac and 1 in the full suite at -j16 (2026-12-01, identical every
+# run): rt_clas 0.010, handover d9c_m 0.023, d9c_s 0.023, mcla_a 0.028,
+# mcla_e 0.001, mcla_o 0.000. The replay has fewer valid records in its first
+# minute (later first corrections) and, in mcla_a, after the handover (#389),
+# on every signal alike. Lowest system coverage: rt_clas GPS 0.939 (G16 has no
+# broadcast ephemeris in the BINEX stream until the end of the hour).
+add_test(NAME sat_usage_checker_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_sat_usage.py --selftest)
+set_tests_properties(sat_usage_checker_selftest PROPERTIES LABELS "utest")
+set(_CHECK_SAT_USAGE ${CMAKE_SOURCE_DIR}/scripts/tests/check_sat_usage.py)
+add_test(NAME rtkrcv_rt_clas_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.stat
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea.stat
+        --require-code
+)
+set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
+    DEPENDS "rtkrcv_rt_clas;claslib_ppp_rtk"
+    LABELS  "regression;claslib;realtime"
 )
 
 # ── rtkrcv RT CLAS PPP-RTK dual-channel regression ────────────────────────────
@@ -4009,6 +4044,7 @@ function(_handover_rt name case port rover corr overrides check_args)
     add_test(NAME rtkrcv_handover_${name}
         COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
             $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 900 10 ${_conf} ${port} 300 ${_out} "${overrides}"
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_handover_${name}.stat
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_handover_${name} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
@@ -4127,6 +4163,49 @@ foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
         TIMEOUT           300
         LABELS            "regression;handover;claslib;ppp-rtk")
 endforeach()
+
+# mrtk run vs mrtk post per-slot signal usage (#603; see
+# rtkrcv_rt_clas_sat_usage_check). mcla_e_merge has no twin (post mcla_e runs
+# l6_merge = 0).
+foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
+    add_test(NAME rtkrcv_handover_${_case}_sat_usage_check
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_handover_${_case}.stat
+            ${CMAKE_BINARY_DIR}/out_post_handover_${_case}.nmea.stat
+            --require-code)
+    set_tests_properties(rtkrcv_handover_${_case}_sat_usage_check PROPERTIES
+        DEPENDS "rtkrcv_handover_${_case};post_handover_${_case}"
+        LABELS  "regression;realtime;handover;claslib")
+endforeach()
+
+# Negative control of the check: mcla_o post-processed with J2L left out of
+# the signals list, which selects QZSS L1 + L5 (#535: mrtk run put QZSS on
+# L1 + L5 instead of L1 + L2). The capture has no QZSS L5, so QZSS runs on L1
+# alone; the check must tell this run apart from the L1 + L2 one.
+file(READ ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o.toml _ho_conf)
+string(REPLACE "\"J1C\", \"J5Q\", \"J2L\"]" "\"J1C\", \"J5Q\"]" _ho_conf_l1l5 "${_ho_conf}")
+if(_ho_conf_l1l5 STREQUAL _ho_conf)
+    message(FATAL_ERROR "handover negative control: QZSS signals not found in the mcla_o config")
+endif()
+file(WRITE ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o_qzs_l1l5.toml "${_ho_conf_l1l5}")
+add_test(NAME post_handover_mcla_o_qzs_l1l5
+    COMMAND ${Python3_EXECUTABLE} ${_RUN_HO_POST} $<TARGET_FILE:mrtk> ${_HODATA} mcla_o
+        ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o_qzs_l1l5.toml
+        ${CMAKE_BINARY_DIR}/handover/post_mcla_o_qzs_l1l5 ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o_qzs_l1l5.nmea
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(post_handover_mcla_o_qzs_l1l5 PROPERTIES
+    FIXTURES_REQUIRED "handover_data;claslib_data"
+    TIMEOUT           300
+    LABELS            "regression;handover;claslib;ppp-rtk")
+add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o_qzs_l1l5.nmea.stat
+        ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o.nmea.stat
+        --require-code)
+set_tests_properties(post_handover_mcla_o_qzs_l1l5_sat_usage_check PROPERTIES
+    DEPENDS "post_handover_mcla_o_qzs_l1l5;post_handover_mcla_o"
+    PASS_REGULAR_EXPRESSION "J +2 +2L .*FAIL in use by post only"
+    LABELS  "regression;handover;claslib")
 
 # Absolute accuracy of the post-processed windows vs the CR-G5 antenna
 # reference point (tests/data/handover/README.md: 24 h static PPP-AR with CODE
