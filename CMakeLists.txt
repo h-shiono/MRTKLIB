@@ -1402,6 +1402,7 @@ add_test(NAME claslib_ppp_rtk
 )
 set_tests_properties(claslib_ppp_rtk PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_out
     TIMEOUT           300
     LABELS            "regression;claslib;ppp-rtk"
 )
@@ -2591,7 +2592,8 @@ add_test(NAME rtkrcv_rt_clas_sat_usage_check
         --require-code
 )
 set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
-    DEPENDS "rtkrcv_rt_clas;claslib_ppp_rtk"
+    DEPENDS           rtkrcv_rt_clas
+    FIXTURES_REQUIRED claslib_ppp_rtk_out
     LABELS  "regression;claslib;realtime"
 )
 
@@ -3598,6 +3600,7 @@ add_test(NAME has296_extract
 )
 set_tests_properties(has296_extract PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -3610,6 +3613,7 @@ add_test(NAME has296_convert
 )
 set_tests_properties(has296_convert PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
@@ -3624,8 +3628,8 @@ add_test(NAME has296_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has296_ppp PROPERTIES
-    FIXTURES_REQUIRED "has_data;claslib_data"
-    DEPENDS           "has296_convert;has296_extract"
+    FIXTURES_REQUIRED "has_data;claslib_data;has296_inputs"
+    FIXTURES_SETUP    has296_ppp_out
     TIMEOUT           240
     LABELS            "regression;has;ppp"
 )
@@ -3655,14 +3659,14 @@ set_tests_properties(has296_ppp_check PROPERTIES
 )
 
 # ── mrtk run: SBF replay at x20 ───────────────────────────────────────────────
-# mrtk run writes no status file, so the Galileo usage is gated by the mean
-# satellite count of the solution: measured 11.85 (3538 epochs, H95 0.153 m /
-# V95 0.273 m), 6.21 before #473 (GPS only). The replay is not bit-reproducible,
-# hence the 0.90 epoch ratio.
+# The mean satellite count of the solution is gated: measured 11.85 (3538
+# epochs, H95 0.153 m / V95 0.273 m), 6.21 before #473 (GPS only). The replay is
+# not bit-reproducible, hence the 0.90 epoch ratio. Its status file feeds
+# rtkrcv_has_sat_usage_check, which gates the signals per system.
 add_test(NAME rtkrcv_has
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_HAS296_CONF} 52024 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_has PROPERTIES
     FIXTURES_REQUIRED "has_data;claslib_data"
@@ -3687,6 +3691,23 @@ set_tests_properties(rtkrcv_has_check PROPERTIES
     FIXTURES_REQUIRED has_data
     LABELS            "regression;realtime;has"
 )
+# mrtk run vs mrtk post per-system signal usage (#603/#640; see
+# rtkrcv_rt_clas_sat_usage_check). Iono-free PPP writes one $SAT record per
+# satellite naming both codes (1C+5Q). Twin: has296_ppp (same configuration;
+# observations and HAS messages converted from the same SBF).
+# Measured, 3 replays on an 8-core Mac (2026-12-01, identical every run): keys
+# HAS E 1C+5Q / G 1C+2W, B2b C 2I+6I, PVS E 1C+5Q / G 1C+5Q, count difference
+# 0.000 on every key; lowest system coverage HAS E 0.997. Default tolerance
+# (0.05) as for the CLAS replays.
+add_test(NAME rtkrcv_has_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
+        ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
+    DEPENDS           rtkrcv_has
+    FIXTURES_REQUIRED has296_ppp_out
+    LABELS  "regression;realtime;has")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BeiDou PPP-B2b regression (#417)
@@ -3733,6 +3754,7 @@ add_test(NAME b2b_extract
 )
 set_tests_properties(b2b_extract PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_l6
     TIMEOUT           60
     LABELS            "regression;b2b"
 )
@@ -3746,12 +3768,14 @@ add_test(NAME b2b_convert
 )
 set_tests_properties(b2b_convert PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_obs
     TIMEOUT           120
     LABELS            "regression;b2b"
 )
 
 add_test(NAME b2b_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3759,8 +3783,8 @@ add_test(NAME b2b_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(b2b_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           "b2b_convert;b2b_extract"
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_ppp_out
     TIMEOUT           180
     LABELS            "regression;b2b;ppp"
 )
@@ -3794,7 +3818,7 @@ set_tests_properties(b2b_ppp_check PROPERTIES
 add_test(NAME rtkrcv_b2b
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_B2B_CONF} 52020 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_b2b PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
@@ -3818,6 +3842,16 @@ set_tests_properties(rtkrcv_b2b_check PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
     LABELS            "regression;realtime;b2b"
 )
+# Per-system signal usage vs b2b_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_b2b_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
+        ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_b2b_sat_usage_check PROPERTIES
+    DEPENDS           rtkrcv_b2b
+    FIXTURES_REQUIRED b2b_ppp_out
+    LABELS  "regression;realtime;b2b")
 
 # ── SouthPAN PVS on the same dataset (#418) ───────────────────────────────────
 # The receiver is in Japan, outside the PVS service area: PRN 122 sends
@@ -3843,6 +3877,7 @@ set_tests_properties(pvs_sbs_check PROPERTIES
 
 add_test(NAME pvs_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_PVS_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3851,8 +3886,8 @@ add_test(NAME pvs_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(pvs_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           b2b_convert
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs"
+    FIXTURES_SETUP    pvs_ppp_out
     TIMEOUT           180
     LABELS            "regression;pvs;ppp"
 )
@@ -3885,7 +3920,7 @@ set_tests_properties(pvs_ppp_check PROPERTIES
 add_test(NAME rtkrcv_pvs
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_PVS_CONF} 52021 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_pvs PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
@@ -3909,6 +3944,16 @@ set_tests_properties(rtkrcv_pvs_check PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
     LABELS            "regression;realtime;pvs"
 )
+# Per-system signal usage vs pvs_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_pvs_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
+        ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_pvs_sat_usage_check PROPERTIES
+    DEPENDS           rtkrcv_pvs
+    FIXTURES_REQUIRED pvs_ppp_out
+    LABELS  "regression;realtime;pvs")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SouthPAN PVS in the service area (#418)
@@ -4123,6 +4168,7 @@ function(_handover_post case l6_merge check_args)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(post_handover_${case} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
+        FIXTURES_SETUP    post_handover_${case}_out
         TIMEOUT           300
         LABELS            "regression;handover;claslib;ppp-rtk")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
@@ -4174,7 +4220,8 @@ foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
             ${CMAKE_BINARY_DIR}/out_post_handover_${_case}.nmea.stat
             --require-code)
     set_tests_properties(rtkrcv_handover_${_case}_sat_usage_check PROPERTIES
-        DEPENDS "rtkrcv_handover_${_case};post_handover_${_case}"
+        DEPENDS           rtkrcv_handover_${_case}
+        FIXTURES_REQUIRED post_handover_${_case}_out
         LABELS  "regression;realtime;handover;claslib")
 endforeach()
 
@@ -4195,6 +4242,7 @@ add_test(NAME post_handover_mcla_o_qzs_l1l5
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(post_handover_mcla_o_qzs_l1l5 PROPERTIES
     FIXTURES_REQUIRED "handover_data;claslib_data"
+    FIXTURES_SETUP    post_handover_mcla_o_qzs_l1l5_out
     TIMEOUT           300
     LABELS            "regression;handover;claslib;ppp-rtk")
 add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
@@ -4203,7 +4251,7 @@ add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o.nmea.stat
         --require-code)
 set_tests_properties(post_handover_mcla_o_qzs_l1l5_sat_usage_check PROPERTIES
-    DEPENDS "post_handover_mcla_o_qzs_l1l5;post_handover_mcla_o"
+    FIXTURES_REQUIRED "post_handover_mcla_o_qzs_l1l5_out;post_handover_mcla_o_out"
     PASS_REGULAR_EXPRESSION "J +2 +2L .*FAIL in use by post only"
     LABELS  "regression;handover;claslib")
 

@@ -581,9 +581,10 @@ static void ppp_note_autosig(int sys, uint8_t code) {
             code2obs(code));
     trace(NULL, 1, "corr_meas: auto IFLC 2nd band sys=%s code=L%s\n", name, code2obs(code));
 }
-/* antenna corrected measurements --------------------------------------------*/
+/* antenna corrected measurements --------------------------------------------
+ * pair (optional): slot of the 2nd frequency of the iono-free LC (Lc/Pc) */
 static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, const prcopt_t* opt, const double* dantr,
-                     const double* dants, double phw, double* L, double* P, double* Lc, double* Pc, int tl) {
+                     const double* dants, double phw, double* L, double* P, double* Lc, double* Pc, int tl, int* pair) {
     char satid[8], *tstr = time_str(obs->time, 3);
     double freq[NFREQ] = {0}, C1, C2, cb = 0.0, pb = 0.0;
     int i, i2 = 1, nfread, sys = satsys(obs->sat, NULL), ssrcode = CODE_NONE, pbcode = CODE_NONE, ant_idx;
@@ -803,6 +804,9 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
     }
     *Lc = C1 * L[0] + C2 * L[i2];
     *Pc = C1 * P[0] + C2 * P[i2];
+    if (pair) {
+        *pair = i2;
+    }
 
     return 1;
 }
@@ -1188,7 +1192,7 @@ static void udiono_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     }
     for (i = 0; i < n; i++) {
         j = II(obs[i].sat, &rtk->opt);
-        corr_meas(obs + i, nav, rtk->ssat[obs[i].sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0);
+        corr_meas(obs + i, nav, rtk->ssat[obs[i].sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, NULL);
         freq1 = sat2freq(obs[i].sat, obs[i].code[0], nav);
         freq2 = sat2freq(obs[i].sat, obs[i].code[1], nav);
         slip = rtk->ssat[obs[i].sat - 1].slip;
@@ -1307,7 +1311,7 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         for (i = k = 0; i < n && i < MAXOBS; i++) {
             sat = obs[i].sat;
             j = IB(sat, f, &rtk->opt);
-            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0);
+            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, NULL);
 
             bias[i] = 0.0;
 
@@ -1494,13 +1498,17 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
     double ve[MAXOBS * 2 * NFREQ] = {0}, vmax = 0, resc_rms = 0, resp_rms = 0, resc_ave = 0, resp_ave = 0;
     char str[32], satstr[6];
     int ne = 0, obsi[MAXOBS * 2 * NFREQ] = {0}, frqi[MAXOBS * 2 * NFREQ], maxobs, maxfrq, rej;
-    int i, j, k, sat, sys, nv = 0, nx = rtk->nx, stat = 1, nresc = 0, nresp = 0;
+    int i, j, k, sat, sys, nv = 0, nx = rtk->nx, stat = 1, nresc = 0, nresp = 0, pair = 1;
 
     time2str(obs[0].time, str, 2);
 
     for (i = 0; i < MAXSAT; i++) {
         for (j = 0; j < opt->nf && j < NFREQ; j++) {
             rtk->ssat[i].vsat[j] = 0;
+        }
+        /* all slots: the iono-free pair can be a slot >= nf (#135) */
+        for (j = 0; j < NFREQ; j++) {
+            rtk->ssat[i].code[j] = CODE_NONE;
         }
     }
 
@@ -1552,7 +1560,7 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
         }
         /* corrected phase and code measurements */
         if (!corr_meas(obs + i, nav, azel + i * 2, &rtk->opt, dantr, dants, rtk->ssat[sat - 1].phw, L, P, &Lc, &Pc,
-                       post)) {
+                       post, &pair)) {
             continue;
         }
         trace(NULL, post > 0 ? 3 : 4, "ppp_res: %s %s sat=%3d nf=%d\n", str, satstr, sat, NF(opt));
@@ -1679,6 +1687,13 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
             if (j % 2 == 0) {
                 rtk->ssat[sat - 1].vsat[j / 2] = 1;
+                /* codes this residual used, for $SAT (#640); iono-free: slot 0 and its pair */
+                if (opt->ionoopt == IONOOPT_IFLC) {
+                    rtk->ssat[sat - 1].code[0] = obs[i].code[0];
+                    rtk->ssat[sat - 1].code[pair] = obs[i].code[pair];
+                } else {
+                    rtk->ssat[sat - 1].code[j / 2] = obs[i].code[j / 2];
+                }
             }
             if (j % 2 == 0) {
                 resc_rms += (v[nv] * v[nv]);

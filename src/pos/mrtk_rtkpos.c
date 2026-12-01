@@ -187,7 +187,7 @@ static gtime_t time_stat = {0};   /* rtk status file time */
  *          slipc    : cycle-slip count
  *          rejc     : data reject (outlier) count
  *          code     : observation code used (1C,2L,...; empty where the engine does
- *                     not record it)
+ *                     not record it; iono-free PPP: both codes, 1C+5Q)
  *
  *-----------------------------------------------------------------------------*/
 extern int rtkopenstat(const char* file, int level) {
@@ -338,8 +338,10 @@ static void swapsolstat(void) {
 static void outsolstat(rtk_t* rtk) {
     ssat_t* ssat;
     double tow;
-    char buff[MAXSOLMSG + 1], id[32];
-    int i, j, n, week, nfreq, nf = NF(&rtk->opt);
+    char buff[MAXSOLMSG + 1], id[32], code[16];
+    int i, j, k, n, week, nfreq, nf = NF(&rtk->opt);
+    int iflc =
+        rtk->opt.mode >= PMODE_PPP_KINEMA && rtk->opt.mode <= PMODE_PPP_FIXED && rtk->opt.ionoopt == IONOOPT_IFLC;
 
     if (statlevel <= 0 || !fp_stat || !rtk->sol.stat) {
         return;
@@ -372,11 +374,22 @@ static void outsolstat(rtk_t* rtk) {
         satno2id(i + 1, id);
         for (j = 0; j < nfreq; j++) {
             /* The trailing observation code is empty where the engine does not
-             * record the code it used (ssat.code: CLAS PPP-RTK, set in clas_osr_zdres()). */
+             * record the code it used (ssat.code: CLAS PPP-RTK in clas_osr_zdres(),
+             * PPP in ppp_res()). The one record of iono-free PPP names both codes
+             * of the combination, slot 0 first (1C+5Q). */
+            snprintf(code, sizeof(code), "%s", code2obs(ssat->code[j]));
+            if (iflc && j == 0 && ssat->code[0] != CODE_NONE) {
+                for (k = 1; k < NFREQ; k++) {
+                    if (ssat->code[k] != CODE_NONE) {
+                        snprintf(code, sizeof(code), "%s+%s", code2obs(ssat->code[0]), code2obs(ssat->code[k]));
+                        break;
+                    }
+                }
+            }
             fprintf(fp_stat, "$SAT,%d,%.3f,%s,%d,%.1f,%.1f,%.4f,%.4f,%d,%.1f,%d,%d,%d,%d,%d,%d,%s\n", week, tow, id,
                     j + 1, ssat->azel[0] * R2D, ssat->azel[1] * R2D, ssat->resp[j], ssat->resc[j], ssat->vsat[j],
                     ssat->snr[j] * SNR_UNIT, ssat->fix[j], ssat->slip[j] & 3, ssat->lock[j], ssat->outc[j],
-                    ssat->slipc[j], ssat->rejc[j], code2obs(ssat->code[j]));
+                    ssat->slipc[j], ssat->rejc[j], code);
         }
     }
 }
