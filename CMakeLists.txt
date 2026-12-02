@@ -481,6 +481,13 @@ target_link_libraries(utest_rtk_prefit_gate PRIVATE mrtklib)
 add_test(NAME utest_rtk_prefit_gate COMMAND utest_rtk_prefit_gate)
 set_tests_properties(utest_rtk_prefit_gate PROPERTIES LABELS "utest")
 
+# Two-epoch prediction with zero velocity components and active phase biases
+add_executable(utest_rtk_dynamic_state ${_UTEST_DIR}/utest_rtk_dynamic_state.c)
+target_compile_options(utest_rtk_dynamic_state PRIVATE -std=c11)
+target_link_libraries(utest_rtk_dynamic_state PRIVATE mrtklib)
+add_test(NAME utest_rtk_dynamic_state COMMAND utest_rtk_dynamic_state)
+set_tests_properties(utest_rtk_dynamic_state PROPERTIES LABELS "utest")
+
 # RTK innovation thresholds for carrier phase and pseudorange (#563). Includes
 # mrtk_rtkpos.c to reach the private ddres().
 add_executable(utest_rtk_innovation ${_UTEST_DIR}/utest_rtk_innovation.c)
