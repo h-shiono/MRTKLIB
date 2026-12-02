@@ -10,6 +10,9 @@ dynamics = false                                # (0:off,1:on)
 satellite_ephemeris = "brdc+ssrapc"             # (0:brdc,1:precise,2:brdc+sbas,3:brdc+ssrapc,4:brdc+ssrcom)
 excluded_sats = []                              # (prn ...)
 systems = ["GPS", "GLONASS", "Galileo", "QZSS"]
+# GLONASS L2C/A on both paths: without this the SBF decoder takes L2P and the
+# RINEX reader L2C/A (#642).
+signals = ["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J5Q"]
 
 [positioning.snr_mask]
 rover_enabled = false            # (0:off,1:on)
@@ -80,8 +83,7 @@ position = 0.0             # (m)
 clock_stability = 5.00e-12 # (s/s)
 
 [signals]
-galileo = "E1/E5b" # (0:E1C-E5a,1:E1C-E5b)
-bds3 = "B1I/B3I"   # (0:B1-B3,1:B1C-B2a)
+bds3 = "B1I/B3I" # (0:B1-B3,1:B1C-B2a)
 
 [antenna.rover]
 position_type = "llh"      # (0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm,6:raw)
