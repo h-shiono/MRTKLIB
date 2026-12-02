@@ -121,28 +121,35 @@ trap cleanup EXIT
 echo "Extracting data..."
 tar -xzf tests/data/malib/MALIB_OSS_data.tar.gz --strip-components=2 -C tests/data/malib
 
-# Copy config file
-cp conf/malib/rnx2rtkp.toml .
-CLEANUP_FILES+=(./rnx2rtkp.toml)
+# Upstream reads its own configuration, upstream/MALIB/bin/rnx2rtkp.conf, as
+# it is: the upstream binary cannot read the MRTKLIB TOML, and conf/malib/ is
+# tuned for the MRTKLIB engine (#656). The conf names its files as ./data/...,
+# so the run directory links data/ to the extracted test data; the solution
+# header then lists the inputs as data/..., as in the committed references.
+UPSTREAM_CONF="${ROOT_DIR}/${UPSTREAM}/bin/rnx2rtkp.conf"
+RUNDIR="${BUILDDIR}/run"
+mkdir -p "$RUNDIR"
+ln -sfn "${ROOT_DIR}/tests/data/malib" "${RUNDIR}/data"
+echo "Upstream MALIB: $(git -C "$UPSTREAM" rev-parse --short HEAD) ($(basename "$UPSTREAM_CONF"))"
 
-# Input files
-obs=tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.obs
-nav=tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.nav
-l6e=tests/data/malib/2024235L.209.l6
+# Input files (relative to the run directory)
+obs=data/MALIB_OSS_data_obsnav_240822-1100.obs
+nav=data/MALIB_OSS_data_obsnav_240822-1100.nav
+l6e=data/2024235L.209.l6
 
-# Output directory
 output_dir=tests/data/malib
-mkdir -p "$output_dir"
 
-# Execute MALIB rnx2rtkp (PPP)
+# Execute MALIB rnx2rtkp (PPP). Upstream writes CR LF on some header lines.
 output="${output_dir}/MALIB_OSS_data_obsnav_240822-1100.pp.pos"
 echo "Running MALIB rnx2rtkp for PPP..."
-"$RNX2RTKP" -k rnx2rtkp.toml ${TRACE_OPTS[@]+"${TRACE_OPTS[@]}"} -o "$output" "$obs" "$nav" "$l6e"
+(cd "$RUNDIR" && "$RNX2RTKP" -k "$UPSTREAM_CONF" ${TRACE_OPTS[@]+"${TRACE_OPTS[@]}"} -o pp.pos "$obs" "$nav" "$l6e")
+tr -d '\r' < "${RUNDIR}/pp.pos" > "$output"
 
 # Execute MALIB rnx2rtkp (SPP)
 output_spp="${output_dir}/MALIB_OSS_data_obsnav_240822-1100.pp.spp.pos"
 echo "Running MALIB rnx2rtkp for SPP..."
-"$RNX2RTKP" -p 0 -sys G,R,E,J ${TRACE_OPTS[@]+"${TRACE_OPTS[@]}"} -o "$output_spp" "$obs" "$nav"
+(cd "$RUNDIR" && "$RNX2RTKP" -p 0 -sys G,R,E,J ${TRACE_OPTS[@]+"${TRACE_OPTS[@]}"} -o pp.spp.pos "$obs" "$nav")
+tr -d '\r' < "${RUNDIR}/pp.spp.pos" > "$output_spp"
 
 # Verify outputs
 echo "Verifying outputs..."
