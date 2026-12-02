@@ -840,12 +840,59 @@ add_test(NAME rtkrcv_rt
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_REFDATA}/MALIB_OSS_data_obsnav_240822-1100.rt.pos
+        10
+        conf/malib/rtkrcv.toml
+        52003
+        300
+        ""
+        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt PROPERTIES
     FIXTURES_REQUIRED regression_data
     TIMEOUT           300
     LABELS            "regression;realtime"
+)
+
+# ── mrtk post twin of rtkrcv_rt (#642) ────────────────────────────────────────
+# Same SBF files and the same conf (conf/malib/rtkrcv.toml, ppp-kine with
+# MADOCA L6E): observations and navigation converted by mrtk convert, L6E
+# frames extracted by mrtk l6extract (PRN 204 by the L6 header). Its status
+# file is the twin of rtkrcv_rt_sat_usage_check. The archived files of the
+# MALIB data set are not used: .obs/.nav come from RTKCONV, and the .l6 is
+# PRN 209, not the PRN 204 of the SBF.
+set(_MALIB_TWIN ${CMAKE_BINARY_DIR}/malib_twin)
+add_test(NAME malib_ppp_twin_inputs
+    COMMAND bash -c "mkdir -p \"$2\" && \
+        \"$1\" convert -r sbf -o \"$2/rover.obs\" -n \"$2/rover.nav\" \"$3\" >\"$2/convert.log\" 2>&1 || { tail -5 \"$2/convert.log\"; exit 1; } ; \
+        \"$1\" l6extract -no-has -no-b2b -o \"$2/mdc\" \"$4\" && \
+        test -s \"$2/rover.obs\" && test -s \"$2/rover.nav\" && test -s \"$2/mdc.204.l6e\"" _
+        $<TARGET_FILE:mrtk> ${_MALIB_TWIN}
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.sbf
+        ${_TESTDATA}/MALIB_OSS_data_l6e_240822-1100.sbf
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(malib_ppp_twin_inputs PROPERTIES
+    FIXTURES_REQUIRED regression_data
+    FIXTURES_SETUP    malib_ppp_twin_inputs
+    TIMEOUT           120
+    LABELS            "regression;ppp"
+)
+add_test(NAME malib_ppp_twin
+    COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_SOURCE_DIR}/conf/malib/rtkrcv.toml
+        -y 2
+        -o ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        ${_MALIB_TWIN}/rover.obs
+        ${_MALIB_TWIN}/rover.nav
+        ${_MALIB_TWIN}/mdc.204.l6e
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(malib_ppp_twin PROPERTIES
+    FIXTURES_REQUIRED "regression_data;malib_ppp_twin_inputs"
+    FIXTURES_SETUP    malib_ppp_twin_out
+    TIMEOUT           120
+    LABELS            "regression;ppp"
 )
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2611,6 +2658,23 @@ set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
     DEPENDS           rtkrcv_rt_clas
     FIXTURES_REQUIRED claslib_ppp_rtk_out
     LABELS  "regression;claslib;realtime"
+)
+# MADOCA-PPP (#642): rtkrcv_rt vs malib_ppp_twin. Keys G 1C/2W, R 1C/2C,
+# J 1C/5Q. Galileo is not gated: the stream carries no E5b code/phase bias, so
+# the conf's E1/E5b is rejected on both paths and Galileo has no valid record. Before the conf listed R2C, mrtk run used R 2P and
+# mrtk post R 2C. Measured 2026-12-02 on an 8-core Mac: count difference 0.000
+# on every key; lowest system coverage R 0.929 (no replay record for
+# some GLONASS satellites at start-up, ~130 s, and ~100 s after 11:30). Default tolerance (0.05).
+add_test(NAME rtkrcv_rt_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.stat
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos.stat
+        --require-code
+)
+set_tests_properties(rtkrcv_rt_sat_usage_check PROPERTIES
+    DEPENDS           rtkrcv_rt
+    FIXTURES_REQUIRED malib_ppp_twin_out
+    LABELS  "regression;realtime"
 )
 
 # ── rtkrcv RT CLAS PPP-RTK dual-channel regression ────────────────────────────
