@@ -57,7 +57,7 @@ static const uint8_t fcb_sig_cmp[3][16] = {
 static biass_t* getfcbs(void) { return &fcbs; }
 
 /* read satellite fcb file ---------------------------------------------------*/
-static int readfcbf(const char* file, const mrtk_sigplan_t* plan) {
+static int readfcbf(const char* file) {
     FILE* fp;
     double ep1[6], ep2[6], bias[3] = {0}, std[3] = {0}, cyc2m;
     char buff[1024], str[32], *p;
@@ -115,7 +115,10 @@ static int readfcbf(const char* file, const mrtk_sigplan_t* plan) {
             for (j = 0; j < 16; j++) {
                 if (sigs[i][j] > 0) {
                     bia.code[0] = sigs[i][j];
-                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0, plan);
+                    /* the wavelength of the band, not of a solver's plan: the
+                     * store is shared by every solver in the process and a band
+                     * outside one plan would store inf for the others (#600) */
+                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0, NULL);
                     bia.val = bias[i] * cyc2m;
                     bia.valstd = std[i] * cyc2m;
                     addbia(&bia, &fcbsp->sat.pb[sat - 1], &fcbsp->sat.npb[sat - 1], &fcbsp->sat.npbmax[sat - 1]);
@@ -132,7 +135,7 @@ static int readfcbf(const char* file, const mrtk_sigplan_t* plan) {
  * args   : char *file       I   FCB file path (wild-card * expanded)
  * return : int              O   status (1: success, 0: failure)
  *-----------------------------------------------------------------------------*/
-int readfcb(const char* file, const mrtk_sigplan_t* plan) {
+int readfcb(const char* file) {
     char* efiles[MAXEXFILE] = {0};
     int i, n;
 
@@ -149,7 +152,7 @@ int readfcb(const char* file, const mrtk_sigplan_t* plan) {
     n = expath(file, efiles, MAXEXFILE);
 
     for (i = 0; i < n; i++) {
-        readfcbf(efiles[i], plan);
+        readfcbf(efiles[i]);
     }
     for (i = 0; i < MAXEXFILE; i++) {
         free(efiles[i]);
