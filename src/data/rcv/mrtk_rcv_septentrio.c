@@ -437,10 +437,12 @@ static int decode_measepoch(raw_t* raw) {
 
         /* Always extract Type-1 pseudorange, Doppler, and frequency —
          * these are the base values for Type-2 delta computation
-         * regardless of whether the Type-1 signal is in obsdef. */
+         * regardless of whether the Type-1 signal is in obsdef: freq1 is
+         * the frequency of its band (NULL plan: every band), as the Type-2
+         * Doppler is coded relative to it (#600). */
         freq1 = 0.0;
         if (sig >= 0 && sig <= SBF_MAXSIG && sig_tbl[sig][0] == sys) {
-            freq1 = code2freq(sys, sig_tbl[sig][1], fcn, &raw->nav.sigplan);
+            freq1 = code2freq(sys, sig_tbl[sig][1], fcn, NULL);
         }
         if ((U1(p + 3) & 0x1f) != 0 || U4(p + 4) != 0) {
             P1 = (U1(p + 3) & 0x0f) * 4294967.296 + U4(p + 4) * 0.001;
