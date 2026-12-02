@@ -10,7 +10,9 @@
 [positioning]
 mode = "ppp-rtk"
 correction = "qzs-clas"
-signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2X"]
+# QZSS L2C as Septentrio receivers output it (2L): the SBF decoder of mrtk run keeps
+# only the listed code (#643).
+signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2L"]
 solution_type = "forward"
 elevation_mask = 15.0
 dynamics = true

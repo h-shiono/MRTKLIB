@@ -117,9 +117,13 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. "
         '`["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J2L"]`). When set it is the **authoritative** '
         "signal selection: it overrides `frequency` / the `[signals]` presets, derives the number of "
-        "frequencies, **and** selects which observation code occupies each band's slot during real-time raw "
-        "decoding (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` "
-        "receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). List **every** band you "
+        "frequencies, **and**, when `mrtk run` decodes Septentrio SBF, selects which observation code occupies "
+        "each band's slot (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy "
+        "`-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF "
+        "decoder keeps **only** the listed code on a configured band and drops the others, so list the code the "
+        "receiver outputs: Septentrio outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 "
+        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do "
+        "not filter by the listed code. List **every** band you "
         'want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 '
         "(single-frequency). A constellation you omit entirely keeps its default signal selection.",
     ),
