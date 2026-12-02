@@ -429,7 +429,8 @@ static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int
     return idx;
 }
 /* check code priority and return freq-index ---------------------------------*/
-static int checkpri(const char* opt, int sys, int code, int idx) {
+static int checkpri(const raw_t* raw, int sys, int code, int idx) {
+    const char* opt = raw->opt;
     int nex = NEXOBS;
 
     if (sys == SYS_GPS) {
@@ -452,7 +453,8 @@ static int checkpri(const char* opt, int sys, int code, int idx) {
             return (nex < 3) ? -1 : NFREQ + 2;
         }
     } else if (sys == SYS_GLO) {
-        if (strstr(opt, "-RL2C") && idx == 1) {
+        /* a GLONASS L2 code listed in signals wins over -RL2C (#665) */
+        if (strstr(opt, "-RL2C") && idx == 1 && !mrtk_raw_glol2code(raw)) {
             return (code == CODE_L2C) ? 1 : -1;
         }
         if (code == CODE_L2C) {
@@ -536,7 +538,7 @@ static int decode_rangecmpb(raw_t* raw) {
             continue; /* invalid if GLO parity unknown */
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 
@@ -637,7 +639,7 @@ static int decode_rangeb(raw_t* raw) {
             continue;
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 

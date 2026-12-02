@@ -282,6 +282,11 @@ static void part4(void) {
     legacy_rec(raw->obs.data, sat, 1, 1);
     mrtk_raw_selglol2(raw);
     CHECK(raw->obs.data[0].code[1] == CODE_L2P, "signals R2P: L2P stays in slot 1");
+    CHECK(mrtk_raw_glol2code(raw) == CODE_L2P, "mrtk_raw_glol2code(): R2P (the NovAtel / Javad -RL2C filter yields)");
+    strcpy(raw->opt, "-RL2C");
+    legacy_rec(raw->obs.data, sat, 1, 1);
+    mrtk_raw_selglol2(raw);
+    CHECK(raw->obs.data[0].code[1] == CODE_L2P, "signals R2P over -RL2C: L2P stays in slot 1");
 
     raw->sigcfg[1].sig[1].preferred_code = CODE_L2C;
     strcpy(raw->opt, "-RL2P");

@@ -127,6 +127,13 @@ typedef struct {
  */
 void mrtk_raw_selglol2(raw_t* raw);
 
+/**
+ * @brief GLONASS L2 code listed in [positioning].signals (#665).
+ * @param[in] raw  Receiver raw data control struct
+ * @return Code (CODE_???), CODE_NONE when signals lists no GLONASS L2 code
+ */
+int mrtk_raw_glol2code(const raw_t* raw);
+
 /*============================================================================
  * Core Raw Data Functions
  *===========================================================================*/
