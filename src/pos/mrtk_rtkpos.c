@@ -586,16 +586,13 @@ static void udpos(rtk_t* rtk, double tt) {
         trace(NULL, 2, "reset rtk position due to large variance: var=%.3f\n", var);
         return;
     }
-    /* generate valid state index */
+    /* F assumes the first nine slots are position, velocity and acceleration.
+     * Keep those slots even when a motion component is exactly zero. */
     ix = imat(rtk->nx, 1);
     for (i = nx = 0; i < rtk->nx; i++) {
-        if (rtk->x[i] != 0.0 && rtk->P[i + i * rtk->nx] > 0.0) {
+        if (i < 9 || (rtk->x[i] != 0.0 && rtk->P[i + i * rtk->nx] > 0.0)) {
             ix[nx++] = i;
         }
-    }
-    if (nx < 9) {
-        free(ix);
-        return;
     }
     /* state transition of position/velocity/acceleration */
     F = eye(nx);
