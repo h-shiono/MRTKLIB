@@ -518,8 +518,8 @@ static int startsvr(vt_t* vt) {
 
     trace(NULL, 3, "startsvr:\n");
 
-    /* rtksvrstart() refuses a running server, but only after the slot tables,
-     * antennas and DCBs below are replaced under the running decoders */
+    /* rtksvrstart() refuses a running server, but only after the antennas and
+     * DCBs below are replaced under the running decoders */
     if (svr->state) {
         trace(NULL, 2, "rtk server start error (server already started)\n");
         vt_printf(vt, "rtk server start error (server already started)\n");
@@ -572,12 +572,12 @@ static int startsvr(vt_t* vt) {
     pos[2] = nmeapos[2];
     pos2ecef(pos, npos);
 
-    /* observation slot tables, as in mrtk post: the signals list or pppsig
-     * (#184; not for igs, #135), rebuilt from the defaults on every start
-     * (#186), and for qzs-clas the claslib slot layout the CLAS engines
-     * address (#535). Before the antenna / DCB files and the decoders. The nf
-     * and frequency pair it derives go to the server only; the shell options
-     * keep what the configuration says (save, restart). */
+    /* signal plan (observation slot layout), as in mrtk post: the signals list
+     * or pppsig (#184; not for igs, #135), built from the defaults on every
+     * start (#186), and for qzs-clas the claslib slot layout the CLAS engines
+     * address (#535). rtksvrstart() hands it to the solver and the decoders
+     * (#600). The nf and frequency pair it derives go to the server only; the
+     * shell options keep what the configuration says (save, restart). */
     nf0 = prcopt.nf;
     frq0[0] = prcopt.posopt[10];
     frq0[1] = prcopt.posopt[12];

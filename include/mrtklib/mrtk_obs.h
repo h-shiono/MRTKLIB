@@ -35,6 +35,32 @@ extern "C" {
 #include "mrtklib/mrtk_time.h"
 
 /*============================================================================
+ * Signal Plan (#598, #600, #604)
+ *===========================================================================*/
+
+#define MRTK_SIGPLAN_NSYS 8  /* GPS, GLO, GAL, QZS, SBS, BDS-3, NavIC, BDS-2 */
+#define MRTK_SIGPLAN_NSLOT 7 /* = MAXFREQ: slots a band can be placed in */
+
+/**
+ * @brief Per-solver signal plan: the band each observation slot stands for.
+ *
+ * Built once per run from the options (mrtk_apply_obsdef() into
+ * prcopt_t.sigplan) and copied into the nav_t of each solver and decoder, which
+ * read it through their own nav (#600). The slot lookups (code2freq_idx(),
+ * freq_idx2freq_num(), ...) take a plan; a NULL plan, or one never built
+ * (set == 0, e.g. a zero-initialised nav_t), stands for the default layout.
+ * Engines address observations by slot f and read them through
+ * mrtk_sigplan_resolve(), so the storage layout of obsd_t can later change
+ * without touching the engines (#608). It holds the band of each slot and the
+ * QZSS L1 code priority, not the code priority of other bands.
+ */
+typedef struct {
+    uint8_t freq_num[MRTK_SIGPLAN_NSYS][MRTK_SIGPLAN_NSLOT]; /* frequency number of slot f (0: no band) */
+    uint8_t set;                                             /* 1: built; 0: default layout */
+    uint8_t qzs_l1_claslib;                                  /* 1: claslib QZSS L1 code order (C>S>L>X>Z) */
+} mrtk_sigplan_t;
+
+/*============================================================================
  * Observation Data Types
  *===========================================================================*/
 
@@ -95,30 +121,33 @@ char* code2obs(uint8_t code);
 int code2freq_num(uint8_t code);
 
 /**
- * @brief Convert system and obs code to frequency index (obsdef-based).
+ * @brief Convert system and obs code to its slot (frequency index) in a plan.
  * @param[in] sys   Satellite system (SYS_???)
  * @param[in] code  Obs code (CODE_???)
- * @return Frequency index (-1: error)
+ * @param[in] plan  Signal plan (NULL: default layout)
+ * @return Frequency index (-1: error, or band not in the plan)
  */
-int code2freq_idx(int sys, uint8_t code);
+int code2freq_idx(int sys, uint8_t code, const mrtk_sigplan_t* plan);
 
 /**
  * @brief Convert system and obs code to carrier frequency.
  * @param[in] sys   Satellite system (SYS_???)
  * @param[in] code  Obs code (CODE_???)
  * @param[in] fcn   Frequency channel number for GLONASS
- * @return Carrier frequency (Hz) (0.0: error)
+ * @param[in] plan  Signal plan (NULL: default layout, which has every band)
+ * @return Carrier frequency (Hz) (0.0: error, or band not in the plan)
  */
-double code2freq(int sys, uint8_t code, int fcn);
+double code2freq(int sys, uint8_t code, int fcn, const mrtk_sigplan_t* plan);
 
 /**
  * @brief Get code priority for multiple codes in a frequency.
  * @param[in] sys   System (SYS_???)
  * @param[in] code  Obs code (CODE_???)
  * @param[in] opt   Code options (NULL:no option)
+ * @param[in] plan  Signal plan, for its QZSS L1 order (NULL: default layout)
  * @return Priority (15:highest-1:lowest, 0:error)
  */
-int getcodepri(int sys, uint8_t code, const char* opt);
+int getcodepri(int sys, uint8_t code, const char* opt, const mrtk_sigplan_t* plan);
 
 /*============================================================================
  * Observation Utility Functions
@@ -226,26 +255,23 @@ mrtk_band_t mrtk_rinex_freq_to_band(int sys, int rinex_freq_id);
 
 /**
  * @brief Get priority-ordered code list for a (system, band) pair.
+ *
+ * The QZSS L1 order is the claslib one (C>S>L>X>Z) when the plan says so
+ * (mrtk_sigplan_t.qzs_l1_claslib, set for CLAS processing only: upstream
+ * claslib and MADOCALIB disagree on that order).
+ *
  * @param[in] sys   Satellite system (SYS_???)
  * @param[in] band  Physical frequency band
+ * @param[in] plan  Signal plan (NULL: default layout)
  * @return Pointer to priority-ordered code array (MRTK_MAX_SIG_PRIORITY elements),
  *         or NULL if no match
  */
-const uint8_t* mrtk_get_signal_priority(int sys, mrtk_band_t band);
-
-/**
- * @brief Toggle the claslib-compatible QZSS L1 signal priority (C>S>L>X>Z).
- *
- * Enable only for CLAS processing; upstream claslib and MADOCALIB disagree on
- * the QZSS L1 order, so the claslib order must not affect other engines.
- * @param[in] on  1: claslib order, 0: MRTK default order
- */
-void mrtk_use_claslib_qzs_l1_priority(int on);
+const uint8_t* mrtk_get_signal_priority(int sys, mrtk_band_t band, const mrtk_sigplan_t* plan);
 
 /**
  * @brief claslib QZSS L1 code order (C > S > L > X > Z).
  * @return Code list in priority order, 0-terminated or MRTK_MAX_SIG_PRIORITY
- *         long. Independent of mrtk_use_claslib_qzs_l1_priority().
+ *         long. Independent of any plan.
  */
 const uint8_t* mrtk_claslib_qzs_l1_priority(void);
 
@@ -286,11 +312,15 @@ int mrtk_parse_signal_str(const char* str, int* sys, mrtk_band_t* band, uint8_t*
 int mrtk_sigcfg_from_signals(const char** sigs, int nsig, mrtk_sigcfg_t* cfg, int* nf);
 
 /**
- * @brief Apply signal config to obsdef tables (bridge to existing system).
- * @param[in] cfg   Per-constellation signal config array [MRTK_NSYS]
+ * @brief Apply a signal config to a signal plan.
+ *
+ * Each constellation with signals keeps only the listed bands, in list order.
+ *
+ * @param[in]     cfg   Per-constellation signal config array [MRTK_NSYS]
+ * @param[in,out] plan  Signal plan
  * @return 0: success, -1: error
  */
-int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg);
+int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg, mrtk_sigplan_t* plan);
 
 /** @brief mrtk_sigcfg_freq_idx() sentinel: this constellation has no sigcfg
  *         entry, so the caller should fall back to its default (-R/-G/...)
@@ -309,37 +339,16 @@ int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg);
  * @param[in] code  Observation code (CODE_???) just decoded
  * @param[in] cfg   Per-constellation signal config array [MRTK_NSYS]
  * @param[in] nex   Number of extra observation slots available (NEXOBS)
+ * @param[in] plan  Signal plan (NULL: default layout)
  * @return main slot 0..NFREQ-1 (code selected for its band); -1 to drop (code
  *         not selected, or its band not configured for this system);
  *         MRTK_SIGCFG_NOOPINION if this system has no sigcfg entry.
  */
-int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex);
+int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex, const mrtk_sigplan_t* plan);
 
 /*============================================================================
- * Signal Plan and Resolver (#598, #604)
+ * Signal Plan Resolver (#598, #604)
  *===========================================================================*/
-
-#define MRTK_SIGPLAN_NSYS 8 /* GPS, GLO, GAL, QZS, SBS, BDS-3, NavIC, BDS-2 */
-
-/**
- * @brief Per-engine signal plan: the band each engine slot f stands for.
- *
- * Engines address observations by slot f (0..NFREQ-1) and read them through
- * mrtk_sigplan_resolve() instead of indexing obsd_t directly, so the storage
- * layout of obsd_t can later change without touching the engines (#608).
- * Until #600 moves the band layout into the solver, a plan is a snapshot of the
- * obsdef tables (mrtk_sigplan_from_obsdef()); the struct is provisional until
- * then. It holds the band of each slot, not the code priority within the band.
- */
-typedef struct {
-    uint8_t freq_num[MRTK_SIGPLAN_NSYS][NFREQ]; /* frequency number of slot f (0: no band) */
-} mrtk_sigplan_t;
-
-/**
- * @brief Build a signal plan from the obsdef tables in force.
- * @param[out] plan  Signal plan
- */
-void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan);
 
 /**
  * @brief Frequency number of an engine slot in a signal plan.
@@ -350,7 +359,7 @@ void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan);
  * that of the RTCM3 MSM and receiver decoders, which place them by the BDS-3
  * table (see mrtk_sigplan_resolve()).
  *
- * @param[in] plan  Signal plan
+ * @param[in] plan  Signal plan (NULL: default layout)
  * @param[in] sat   Satellite number
  * @param[in] f     Engine slot (0..NFREQ-1)
  * @return Frequency number (1,2,5,...); 0 if the plan has no band at slot f.

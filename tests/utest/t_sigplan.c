@@ -1,8 +1,8 @@
 /*------------------------------------------------------------------------------
- * unit test : signal plan and resolver (#604)
+ * unit test : signal plan and resolver (#600, #604)
  *
- * mrtk_sigplan_from_obsdef() snapshots the obsdef layout, so a later change of
- * the tables does not move a plan already built. mrtk_sigplan_resolve() maps
+ * A plan is per solver: building the claslib layout in one plan leaves the
+ * default plan and the NULL plan as they were (#600). mrtk_sigplan_resolve() maps
  * engine slot f to entry f while obsd_t keeps the obsdef layout, and -1 outside
  * 0..NFREQ-1. mrtk_obs_entry_freq_num() reads the band from the observed code.
  *
@@ -63,6 +63,7 @@ static int check_invariant(const mrtk_sigplan_t* plan) {
     int i, f, e, nchk = 0, bd2 = 0;
 
     assert(nav);
+    nav->sigplan = *plan; /* the reader places observations by the plan of its nav */
     assert(readrnx(RNXFILE, 1, "", &obs, nav, NULL) > 0);
     assert(obs.n == 8);
     for (i = 0; i < obs.n; i++) {
@@ -92,8 +93,7 @@ int main(void) {
     write_rinex();
 
     /* default layout, one row per system */
-    reset_obsdef();
-    mrtk_sigplan_from_obsdef(&def);
+    mrtk_sigplan_default(&def);
     assert(mrtk_sigplan_freq_num(&def, gps, 0) == 1);
     assert(mrtk_sigplan_freq_num(&def, gps, 1) == 2);
     assert(mrtk_sigplan_freq_num(&def, satno(SYS_GLO, 1), 1) == 2);
@@ -122,8 +122,8 @@ int main(void) {
     assert(n >= 2 * 8);
 
     /* claslib layout: GAL slot 1 empty, E5a at slot 2, QZS L2 at slot 1 */
-    apply_claslib_ppprtk_obsdef();
-    mrtk_sigplan_from_obsdef(&clas);
+    clas = def;
+    apply_claslib_ppprtk_obsdef(&clas);
     assert(mrtk_sigplan_freq_num(&clas, gal, 1) == 0);
     assert(mrtk_sigplan_freq_num(&clas, qzs, 1) == 2);
     if (NFREQ >= 3) {
@@ -131,10 +131,9 @@ int main(void) {
     }
     assert(check_invariant(&clas) > 0);
 
-    /* the plan built before is a copy, not a view of the tables */
+    /* one plan does not change another (#600) */
     assert(mrtk_sigplan_freq_num(&def, gal, 1) == 5);
-    reset_obsdef();
-    assert(mrtk_sigplan_freq_num(&clas, gal, 1) == 0);
+    assert(mrtk_sigplan_freq_num(NULL, gal, 1) == 5);
 
     /* resolver: entry f while the storage keeps the obsdef layout */
     obs.sat = (uint8_t)gal;

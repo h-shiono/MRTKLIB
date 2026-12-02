@@ -139,10 +139,11 @@ void setsysopts(const prcopt_t* prcopt, const solopt_t* solopt, const filopt_t* 
 #define MRTK_OBSDEF_NF_SET 0x4 /* opt->nf was given explicitly (mrtk post -f): keep it */
 
 /**
- * @brief Set up the observation slot tables (obsdef) for a run.
+ * @brief Build the signal plan (observation slot layout) of a run.
  *
- * The tables are global and every decoder and RINEX reader maps observation
- * codes to slots through them. Starts from the defaults, then applies the
+ * Builds opt->sigplan, which the solvers (postpos(), rtksvrstart()) copy into
+ * their nav_t and every decoder and RINEX reader of the run maps observation
+ * codes to slots through (#600). Starts from the defaults, then applies the
  * signals list (prcopt.sigcfg) or, with MRTK_OBSDEF_PPPSIG and a correction
  * other than igs, the legacy pppsig selection. With MRTK_OBSDEF_CLAS and
  * correction = qzs-clas it applies the claslib PPP-RTK slot layout and the
@@ -153,8 +154,8 @@ void setsysopts(const prcopt_t* prcopt, const solopt_t* solopt, const filopt_t* 
  * signal count), and resolves gps_frequency / qzs_frequency left unset
  * (auto): l1+l5 when the list has L5 but no L2, l1 when it has L1 only, the
  * claslib default (slot 1 = L2) otherwise.
- * Call it after resolve_correction() and before any observation is decoded;
- * loading options (getsysopts()) does not touch the tables.
+ * Call it after resolve_correction() and before the options reach a solver;
+ * loading options (getsysopts()) does not build the plan.
  *
  * @param[in,out] opt  Processing options (correction resolved)
  * @param[in] flags  MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS | MRTK_OBSDEF_NF_SET

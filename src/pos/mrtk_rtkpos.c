@@ -2631,7 +2631,7 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     if (strlen(nav->fcbpath) > 0) {
         reppath(nav->fcbpath, path, gt, "", "");
         if (strcmp(nav->pr_fcbpath, path)) {
-            if (readfcb(path) != 0) {
+            if (readfcb(path, &nav->sigplan) != 0) {
                 trace(NULL, 3, "update fcb product file data %s -> %s\n", nav->pr_fcbpath, path);
                 strncpy(nav->pr_fcbpath, path, sizeof(nav->pr_fcbpath));
             }

@@ -17,7 +17,7 @@ int main(void) {
         return 2;
     }
     nav->n = 1;
-    mrtk_sigplan_from_obsdef(&plan);
+    mrtk_sigplan_default(&plan);
     obs.sat = satno(SYS_IRN, 9);
     nav->eph[0].sat = obs.sat;
     obs.P[0] = 24000000.0;

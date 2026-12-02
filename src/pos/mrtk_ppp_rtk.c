@@ -270,19 +270,19 @@ static uint8_t obs_code_for_freq(int sat, int f) {
 /**
  * @brief Compute satellite-specific wavelength for frequency index.
  *
- * Uses direct obs code to frequency mapping, bypassing obsdef tables which
- * may be rearranged by apply_pppsig() for MADOCA PPP signal selection.
+ * The band of slot f comes from the signal plan of the solver (nav->sigplan),
+ * which apply_pppsig() or the claslib layout may have rearranged.
  *
  * @param[in] sat Satellite number
  * @param[in] f   Frequency index (0,1,2)
- * @param[in] nav Navigation data (unused, kept for API compatibility)
+ * @param[in] nav Navigation data: GLONASS channel and signal plan (NULL: default layout)
  * @return Wavelength in meters, or 0.0 if invalid
  */
 static double sat_lambda(int sat, int f, const nav_t* nav) {
     uint8_t code = obs_code_for_freq(sat, f);
     char* obs = code2obs(code);
     int prn = 0, sys = satsys(sat, &prn);
-    int freq_num = freq_idx2freq_num(sys, f);
+    int freq_num = freq_idx2freq_num(sys, f, nav ? &nav->sigplan : NULL);
     int fcn = 0;
     double freq = 0.0;
 
@@ -290,7 +290,7 @@ static double sat_lambda(int sat, int f, const nav_t* nav) {
         if (sys == SYS_GLO && nav && prn >= 1 && prn <= 32 && nav->glo_fcn[prn - 1] > 0) {
             fcn = nav->glo_fcn[prn - 1] - 8;
         }
-        freq = freq_num2freq(sys, freq_num, fcn);
+        freq = freq_num2freq(sys, freq_num, fcn, nav ? &nav->sigplan : NULL);
         if (freq > 0.0) {
             return CLIGHT / freq;
         }
@@ -1638,8 +1638,8 @@ static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, 
         for (f = 0; f < nf && f < NFREQ; f++) {
             for (ch = reset = 0; ch < nch; ch++) {
                 ssr = &nav->ssr_ch[ch][sat - 1];
-                if (!ssr->t0[5].time ||
-                    !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obs[i].code[f], ssr->pbias))) {
+                if (!ssr->t0[5].time || !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obs[i].code[f],
+                                                                      ssr->pbias, &nav->sigplan))) {
                     continue;
                 }
                 if (update_discnt(&prtk_ctx.discnt[ch][sat - 1][f], (uint8_t)ssr->discnt[smode - 1])) {
@@ -2015,7 +2015,8 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* x, double** pbslip, const
                     Ri[nv] = varerr(sati, sysi, azel[1 + i * 2], 0, opt);
                     Rj[nv] = varerr(satj, sysj, azel[1 + j * 2], 0, opt);
                     /* L2 scaling factor; MRTK sigcfg can place E5/L5 at slot 1. */
-                    if (f > 0 && (freq_idx2freq_num(sysi, f) == 2 || freq_idx2freq_num(sysj, f) == 2)) {
+                    if (f > 0 && (freq_idx2freq_num(sysi, f, &nav->sigplan) == 2 ||
+                                  freq_idx2freq_num(sysj, f, &nav->sigplan) == 2)) {
                         Ri[nv] *= SQR(2.55 / 1.55);
                         Rj[nv] *= SQR(2.55 / 1.55);
                     }

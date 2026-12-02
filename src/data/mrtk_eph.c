@@ -993,8 +993,8 @@ extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const n
     }
     pcv = nav->pcvs + sat - 1;
     sys = satsys_bd2(sat, NULL);
-    a1 = freq_idx2ant_idx(sys, 0);
-    a2 = freq_idx2ant_idx(sys, 1);
+    a1 = freq_idx2ant_idx(sys, 0, &nav->sigplan);
+    a2 = freq_idx2ant_idx(sys, 1, &nav->sigplan);
     /* ANTEX currently has no per-slot presence flag. Do not guess a missing
      * reference or frequency from a zero placeholder or a neighboring slot. */
     if (pcv->sat != sat || a1 < 0 || a1 >= NFREQPCV - 1 || a2 < 0 || a2 >= NFREQPCV - 1 || a1 == a2 ||
@@ -1043,7 +1043,8 @@ extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const n
         }
         signal = code2obs(obs->code[j]);
         slot = freq_num2ant_idx(sys, signal[0] >= '1' && signal[0] <= '9' ? signal[0] - '0' : 0);
-        if (slot < 0 || slot >= NFREQPCV - 1 || slot != freq_idx2ant_idx(sys, j) || !norm(pcv->off[slot], 3)) {
+        if (slot < 0 || slot >= NFREQPCV - 1 || slot != freq_idx2ant_idx(sys, j, &nav->sigplan) ||
+            !norm(pcv->off[slot], 3)) {
             trace(NULL, 3, "satantpco: missing or mismatched ANTEX PCO sat=%d signal=%s slot=%d\n", sat, signal, slot);
             continue;
         }

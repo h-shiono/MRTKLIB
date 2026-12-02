@@ -86,14 +86,15 @@ static inline int NT_RTK(const prcopt_t* opt) {
  * @param[in] sys   Satellite system (SYS_GPS, SYS_GAL, etc.)
  * @param[in] code1 First obs code (CODE_L??)
  * @param[in] code2 Second obs code (CODE_L??)
+ * @param[in] plan  Signal plan of the solver
  * @return 1 if codes are on the same frequency band, 0 otherwise
  */
-static int code_on_same_freq(int sys, uint8_t code1, uint8_t code2) {
+static int code_on_same_freq(int sys, uint8_t code1, uint8_t code2, const mrtk_sigplan_t* plan) {
     int f1, f2;
     if (code1 == code2) return 1;
     if (code1 == 0 || code2 == 0) return 0;
-    f1 = code2freq_idx(sys, code1);
-    f2 = code2freq_idx(sys, code2);
+    f1 = code2freq_idx(sys, code1, plan);
+    f2 = code2freq_idx(sys, code2, plan);
     return (f1 >= 0 && f1 == f2);
 }
 
@@ -312,7 +313,7 @@ static int osr_l1_pri(int sys, uint8_t code, const char* rnxopt) {
     int i;
 
     if (sys != SYS_QZS) {
-        return getcodepri(sys, code, rnxopt);
+        return getcodepri(sys, code, rnxopt, NULL); /* the plan sets only the QZSS L1 order */
     }
     if ((p = strstr(rnxopt, "-JL1"))) {
         return obs[0] && p[4] == obs[1] ? 15 : 0;
@@ -672,7 +673,8 @@ void clas_osr_compensatedisp(clas_corr_t* corr, const int* index, const obsd_t* 
  * clas_osr_corrmeas -- Ionosphere/Bias/Antenna Corrected Measurements
  *===========================================================================*/
 
-extern int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias) {
+extern int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias,
+                               const mrtk_sigplan_t* plan) {
     int j, smode, exact = 0, sys = satsys(sat, NULL), nsig = count_nsig(corr->smode[sat - 1]);
 
     /* pass 1: exact code match (preferred) */
@@ -690,7 +692,7 @@ extern int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, c
      * when the exact match carries an invalid phase bias */
     for (j = 0; j < nsig && j < MAXCODE; j++) {
         smode = corr->smode[sat - 1][j];
-        if (smode != 0 && code_on_same_freq(sys, code, smode)) {
+        if (smode != 0 && code_on_same_freq(sys, code, smode, plan)) {
             return smode;
         }
     }
@@ -756,7 +758,8 @@ int clas_osr_corrmeas(const obsd_t* obs, nav_t* nav, const double* pos, const do
 
     /* decode phase and code bias (non-VRS / CSSR path) */
     for (i = 0; i < nf; i++) {
-        if ((smode = clas_osr_bias_smode(corr, sat, obs->code[i], nav->ssr_ch[ch][sat - 1].pbias)) != 0) {
+        if ((smode = clas_osr_bias_smode(corr, sat, obs->code[i], nav->ssr_ch[ch][sat - 1].pbias, &nav->sigplan)) !=
+            0) {
             pbias[i] = nav->ssr_ch[ch][sat - 1].pbias[smode - 1];
             cbias[i] = nav->ssr_ch[ch][sat - 1].cbias[smode - 1];
         }

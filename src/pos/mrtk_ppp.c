@@ -613,7 +613,7 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
         }
 
         /* antenna index */
-        ant_idx = freq_idx2ant_idx(satsys_bd2(obs->sat, NULL), i);
+        ant_idx = freq_idx2ant_idx(satsys_bd2(obs->sat, NULL), i, &nav->sigplan);
 
         /* antenna phase center and phase windup correction */
         L[i] = obs->L[i] * CLIGHT / freq[i] - dants[ant_idx] - dantr[ant_idx] - phw * CLIGHT / freq[i];

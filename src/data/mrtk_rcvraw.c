@@ -1749,7 +1749,8 @@ extern int init_raw(raw_t* raw, int format) {
     raw->nav.alm = NULL;
     raw->nav.geph = NULL;
     raw->nav.seph = NULL;
-    memset(raw->nav.eph_sel, 0, sizeof(raw->nav.eph_sel)); /* default selection (#469) */
+    memset(raw->nav.eph_sel, 0, sizeof(raw->nav.eph_sel));  /* default selection (#469) */
+    memset(&raw->nav.sigplan, 0, sizeof(raw->nav.sigplan)); /* default layout (#600) */
     raw->rcv_data = NULL;
 
     if (!(raw->obs.data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS)) ||

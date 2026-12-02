@@ -33,7 +33,7 @@ static int fails = 0;
         }                                \
     } while (0)
 
-static int slot(int sys, int idx) { return freq_idx2freq_num(sys, idx); }
+static int slot(const prcopt_t* opt, int sys, int idx) { return freq_idx2freq_num(sys, idx, &opt->sigplan); }
 
 /* load a TOML body; correction resolved to qzs-clas as resolve_correction() would */
 static prcopt_t load(const char* body) {
@@ -55,15 +55,15 @@ static prcopt_t load(const char* body) {
 }
 
 int main(void) {
-    prcopt_t opt;
+    prcopt_t opt, prev;
     const int flags = MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS;
 
     /* L1 + L5 receiver (DATAGNSS MA-10P, #585) */
     opt = load("signals = [\"G1C\", \"G5Q\", \"E1X\", \"E5Q\", \"J1C\", \"J5Q\"]\n");
     CHECK(opt.sigcfg_set && opt.nf == 2, "L1+L5 list: nf 2 from the signal count");
     mrtk_apply_obsdef(&opt, flags);
-    CHECK(slot(SYS_GPS, 1) == 2 && slot(SYS_GPS, 2) == 5, "L1+L5 list: GPS L5 in slot 2 (claslib layout)");
-    CHECK(slot(SYS_QZS, 2) == 5 && slot(SYS_GAL, 2) == 5, "L1+L5 list: QZS L5 / GAL E5a in slot 2");
+    CHECK(slot(&opt, SYS_GPS, 1) == 2 && slot(&opt, SYS_GPS, 2) == 5, "L1+L5 list: GPS L5 in slot 2 (claslib layout)");
+    CHECK(slot(&opt, SYS_QZS, 2) == 5 && slot(&opt, SYS_GAL, 2) == 5, "L1+L5 list: QZS L5 / GAL E5a in slot 2");
     CHECK(opt.nf == 3, "L1+L5 list: nf 3 without a placeholder");
     CHECK(opt.posopt[10] == 3 && opt.posopt[12] == 3, "L1+L5 list: gps/qzs_frequency auto -> l1+l5");
 
@@ -99,16 +99,18 @@ int main(void) {
     mrtk_apply_obsdef(&opt, flags | MRTK_OBSDEF_NF_SET);
     CHECK(opt.nf == 2, "explicit nf equal to the signal count kept (MRTK_OBSDEF_NF_SET)");
 
-    /* loading options does not touch the tables */
+    /* loading options does not build a plan, and leaves a plan built before alone (#600) */
     opt = load("signals = [\"G1C\", \"G5Q\", \"E1X\", \"E5Q\", \"J1C\", \"J5Q\"]\n");
     mrtk_apply_obsdef(&opt, flags);
+    prev = opt;
     opt = load("signals = [\"G1C\", \"G2W\", \"E1C\", \"E7Q\", \"J1C\", \"J2X\"]\n");
-    CHECK(slot(SYS_GPS, 2) == 5 && slot(SYS_GAL, 2) == 5, "getsysopts leaves the running tables alone");
+    CHECK(!opt.sigplan.set, "getsysopts does not build a plan");
+    CHECK(slot(&prev, SYS_GPS, 2) == 5 && slot(&prev, SYS_GAL, 2) == 5, "getsysopts leaves a running plan alone");
 
     /* without the CLAS flag: list order, nf and frequency pair untouched */
     opt = load("signals = [\"G1C\", \"G5Q\", \"E1X\", \"E5Q\", \"J1C\", \"J5Q\"]\n");
     mrtk_apply_obsdef(&opt, MRTK_OBSDEF_PPPSIG);
-    CHECK(slot(SYS_GPS, 1) == 5 && slot(SYS_GAL, 1) == 5, "no CLAS flag: list order (L5 / E5a in slot 1)");
+    CHECK(slot(&opt, SYS_GPS, 1) == 5 && slot(&opt, SYS_GAL, 1) == 5, "no CLAS flag: list order (L5 / E5a in slot 1)");
     CHECK(opt.nf == 2 && opt.posopt[10] == 0, "no CLAS flag: nf and frequency pair unchanged");
 
     /* CLAS run followed by a run with another correction and no signals list */
@@ -117,7 +119,7 @@ int main(void) {
     opt = load("");
     opt.correction = CORR_IGS;
     mrtk_apply_obsdef(&opt, flags);
-    CHECK(slot(SYS_GAL, 1) == 5 && slot(SYS_GAL, 2) == 7, "CLAS then igs: default tables restored");
+    CHECK(slot(&opt, SYS_GAL, 1) == 5 && slot(&opt, SYS_GAL, 2) == 7, "CLAS then igs: default layout restored");
 
     if (fails) {
         printf("%d check(s) FAILED\n", fails);

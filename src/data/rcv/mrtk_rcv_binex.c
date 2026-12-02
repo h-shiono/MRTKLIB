@@ -1296,8 +1296,8 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
 
     /* get code priority */
     for (i = 0; i < nobs; i++) {
-        idx[i] = code2freq_idx(sys, codes[code[i]]);
-        pri[i] = getcodepri(sys, codes[code[i]], raw->opt);
+        idx[i] = code2freq_idx(sys, codes[code[i]], &raw->nav.sigplan);
+        pri[i] = getcodepri(sys, codes[code[i]], raw->opt, &raw->nav.sigplan);
     }
     for (i = 0; i < NFREQ; i++) {
         for (j = 0, k = -1; j < nobs; j++) {
@@ -1311,7 +1311,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
             data->SNR[i] = data->LLI[i] = 0;
             data->code[i] = CODE_NONE;
         } else {
-            freq = code2freq(sys, codes[code[k]], fcn);
+            freq = code2freq(sys, codes[code[k]], fcn, &raw->nav.sigplan);
             data->P[i] = range[k];
             data->L[i] = phase[k] * freq / CLIGHT;
             data->D[i] = dopp[k];
@@ -1333,7 +1333,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
             data->SNR[i] = data->LLI[i] = 0;
             data->code[i] = CODE_NONE;
         } else {
-            freq = code2freq(sys, codes[code[k]], fcn);
+            freq = code2freq(sys, codes[code[k]], fcn, &raw->nav.sigplan);
             data->P[i] = range[k];
             data->L[i] = phase[k] * freq / CLIGHT;
             data->D[i] = dopp[k];
@@ -1766,6 +1766,9 @@ static int readbnxfp(FILE* fp, gtime_t ts, gtime_t te, double tint, const char* 
     memset(&raw, '\0', sizeof(raw));
     init_raw(&raw, STRFMT_BINEX);
     strcpy(raw.opt, opt);
+    if (nav) {
+        raw.nav.sigplan = nav->sigplan; /* slots of the solver that reads them (#600) */
+    }
     mask = popt->navsys;
 
     while (1) {

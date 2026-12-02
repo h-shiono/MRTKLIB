@@ -316,8 +316,8 @@ static int ubx_sig(int sys, int sigid) {
     return CODE_NONE;
 }
 /* signal index in obs data --------------------------------------------------*/
-static int sig_idx(int sys, uint8_t code) {
-    int idx = code2freq_idx(sys, code), nex = NEXOBS;
+static int sig_idx(int sys, uint8_t code, const mrtk_sigplan_t* plan) {
+    int idx = code2freq_idx(sys, code, plan), nex = NEXOBS;
 
     if (sys == SYS_GPS) {
         if (code == CODE_L2S) {
@@ -502,7 +502,7 @@ static int decode_rxmrawx(raw_t* raw) {
             code = (sys == SYS_CMP) ? CODE_L2I : ((sys == SYS_GAL) ? CODE_L1X : CODE_L1C);
         }
         /* signal index in obs data */
-        if ((idx = sig_idx(sys, code)) < 0) {
+        if ((idx = sig_idx(sys, code, &raw->nav.sigplan)) < 0) {
             trace(NULL, 2, "ubx rxmrawx signal error: sat=%2d sigid=%d\n", sat, sigid);
             continue;
         }
@@ -512,7 +512,7 @@ static int decode_rxmrawx(raw_t* raw) {
                 P -= toff * CLIGHT;
             }
             if (L != 0.0) {
-                L -= toff * code2freq(sys, code, frqid - 7);
+                L -= toff * code2freq(sys, code, frqid - 7, &raw->nav.sigplan);
             }
         }
         /* half-cycle shift correction for BDS GEO */

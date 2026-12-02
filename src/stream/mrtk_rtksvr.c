@@ -1392,6 +1392,13 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         setseleph(&svr->raw[i].nav, SYS_CMP, getseleph(&svr->nav, SYS_CMP));
         setseleph(&svr->raw[i].nav, SYS_GAL, getseleph(&svr->nav, SYS_GAL));
     }
+    /* the signal plan of the run (#600): the solver and every decoder place
+     * observations by it, so they all get the same one */
+    svr->nav.sigplan = prcopt->sigplan;
+    for (i = 0; i < 3; i++) {
+        svr->raw[i].nav.sigplan = prcopt->sigplan;
+        svr->rtcm[i].nav.sigplan = prcopt->sigplan;
+    }
 
     /* free any iono state left over from a previous run so an in-process restart
      * (the rtkrcv shell can `load` a new config and `restart` in the same

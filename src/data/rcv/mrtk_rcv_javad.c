@@ -174,7 +174,7 @@ static int is_meas(char sig) {
     return sig == 'c' || sig == 'C' || sig == '1' || sig == '2' || sig == '3' || sig == '5' || sig == 'l';
 }
 /* convert signal to freq-index ----------------------------------------------*/
-static int sig2idx(int sys, char sig, int* code) {
+static int sig2idx(int sys, char sig, int* code, const mrtk_sigplan_t* plan) {
     const uint8_t codes[7][6] = {
         /* ref [7] table 3-8 */
         /*  c/C       1        2        3        5        l  */
@@ -240,7 +240,7 @@ static int sig2idx(int sys, char sig, int* code) {
     if (!(*code = codes[j][i])) {
         return -1;
     }
-    idx = code2freq_idx(sys, (uint8_t)*code);
+    idx = code2freq_idx(sys, (uint8_t)*code, plan);
     return idx < NFREQ ? idx : -1;
 }
 /* check code priority and return freq-index ---------------------------------*/
@@ -1483,7 +1483,7 @@ static int decode_Rx(raw_t* raw, char sig) {
             raw->prCA[sat - 1] = prm;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1546,7 +1546,7 @@ static int decode_rx(raw_t* raw, char sig) {
             raw->prCA[sat - 1] = prm;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1590,7 +1590,7 @@ static int decode_xR(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1637,7 +1637,7 @@ static int decode_xr(raw_t* raw, char sig) {
 
         prm = (pr * 1E-11 + 2E-7) * CLIGHT + raw->prCA[sat - 1];
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1680,7 +1680,7 @@ static int decode_Px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1723,7 +1723,7 @@ static int decode_px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1767,7 +1767,7 @@ static int decode_xP(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1776,7 +1776,7 @@ static int decode_xP(raw_t* raw, char sig) {
                 continue;
             }
 
-            freq = code2freq(sys, code, raw->freqn[i]);
+            freq = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
             cp = (rcp + raw->prCA[sat - 1] / CLIGHT) * freq;
 
             raw->obuf.data[i].L[idx] = cp;
@@ -1815,7 +1815,7 @@ static int decode_xp(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1824,7 +1824,7 @@ static int decode_xp(raw_t* raw, char sig) {
                 continue;
             }
 
-            freq = code2freq(sys, (uint8_t)code, raw->freqn[i]);
+            freq = code2freq(sys, (uint8_t)code, raw->freqn[i], &raw->nav.sigplan);
             cp = (rcp * P2_40 + raw->prCA[sat - 1] / CLIGHT) * freq;
 
             raw->obuf.data[i].L[idx] = cp;
@@ -1869,7 +1869,7 @@ static int decode_Dx(raw_t* raw, char sig) {
             raw->dpCA[sat - 1] = dop;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1913,7 +1913,7 @@ static int decode_xd(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -1921,8 +1921,8 @@ static int decode_xd(raw_t* raw, char sig) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
-            f1 = code2freq(sys, CODE_L1X, raw->freqn[i]);
-            fn = code2freq(sys, code, raw->freqn[i]);
+            f1 = code2freq(sys, CODE_L1X, raw->freqn[i], &raw->nav.sigplan);
+            fn = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
             dop = (-rdp + raw->dpCA[sat - 1] * 1E4) * fn / f1 * 1E-4;
 
             raw->obuf.data[i].D[idx] = (float)dop;
@@ -1959,7 +1959,7 @@ static int decode_Ex(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -2001,7 +2001,7 @@ static int decode_xE(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
@@ -2044,7 +2044,7 @@ static int decode_Fx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 

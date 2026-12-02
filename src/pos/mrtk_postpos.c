@@ -1219,6 +1219,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
                 break;
             }
             strcpy(rtcm->opt, prcopt->rtcmopt);
+            rtcm->nav.sigplan = prcopt->sigplan; /* MSM cells, if any, by the run's plan (#600) */
             break;
         }
     }
@@ -1258,6 +1259,8 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
     setseleph(nav, SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
     /* SouthPAN PVS corrects the Galileo F/NAV ephemeris (E1/E5a clock) */
     setseleph(nav, SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+    /* the signal plan of the run, before any observation is read (#600) */
+    nav->sigplan = prcopt->sigplan;
 
     /* QZSS L6 files (.l6 / .l6d / .l6e): MADOCA-PPP iono L6D, CLAS L6D, MADOCA-PPP L6E.
      * Legacy .l6: *.200.l6 / *.201.l6 are iono, others CLAS in CLAS mode, else L6E.
@@ -1327,6 +1330,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
                     continue;
                 }
                 strcpy(l6e->opt, prcopt->rtcmopt);
+                l6e->nav.sigplan = prcopt->sigplan;
             }
         }
 

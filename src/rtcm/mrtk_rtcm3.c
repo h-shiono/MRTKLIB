@@ -739,7 +739,7 @@ static int decode_type1010(rtcm_t* rtcm) {
         rtcm->obs.data[index].P[0] = pr1;
 
         if (ppr1 != (int)0xFFF80000) {
-            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7);
+            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7, &rtcm->nav.sigplan);
             cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq1 / CLIGHT);
             rtcm->obs.data[index].L[0] = pr1 * freq1 / CLIGHT + cp1;
         }
@@ -813,7 +813,7 @@ static int decode_type1012(rtcm_t* rtcm) {
         rtcm->obs.data[index].P[0] = pr1;
 
         if (ppr1 != (int)0xFFF80000) {
-            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7);
+            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7, &rtcm->nav.sigplan);
             cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq1 / CLIGHT);
             rtcm->obs.data[index].L[0] = pr1 * freq1 / CLIGHT + cp1;
         }
@@ -825,7 +825,7 @@ static int decode_type1012(rtcm_t* rtcm) {
             rtcm->obs.data[index].P[1] = pr1 + pr21 * 0.02;
         }
         if (ppr2 != (int)0xFFF80000) {
-            freq2 = code2freq(SYS_GLO, CODE_L2C, fcn - 7);
+            freq2 = code2freq(SYS_GLO, CODE_L2C, fcn - 7, &rtcm->nav.sigplan);
             cp2 = adjcp(rtcm, sat, 1, ppr2 * 0.0005 * freq2 / CLIGHT);
             rtcm->obs.data[index].L[1] = pr1 * freq2 / CLIGHT + cp2;
         }
@@ -2585,7 +2585,7 @@ static int decode_ssr7(rtcm_t* rtcm, int sys, int subtype) {
     return sync ? 0 : 10;
 }
 /* get signal index ----------------------------------------------------------*/
-static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* idx) {
+static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* idx, const mrtk_sigplan_t* plan) {
     int i, nex, pri, pri_h[8] = {0}, index[8] = {0}, ex[32] = {0};
 
     /* test code priority */
@@ -2602,7 +2602,7 @@ static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* 
             continue;
         }
         /* code priority */
-        pri = getcodepri(sys, code[i], opt);
+        pri = getcodepri(sys, code[i], opt, plan);
 
         /* select highest priority signal */
         if (pri > pri_h[idx[i]]) {
@@ -2695,7 +2695,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
         }
         /* signal to rinex obs type */
         code[i] = obs2code(sig[i]);
-        idx[i] = code2freq_idx(sys, code[i]);
+        idx[i] = code2freq_idx(sys, code[i], &rtcm->nav.sigplan);
 
         if (code[i] != CODE_NONE) {
             if (q) {
@@ -2712,7 +2712,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
     trace(NULL, 3, "rtcm3 %d: signals=%s\n", type, msm_type);
 
     /* get signal index */
-    sigindex(sys, code, h->nsig, rtcm->opt, idx);
+    sigindex(sys, code, h->nsig, rtcm->opt, idx, &rtcm->nav.sigplan);
 
     for (i = j = 0; i < h->nsat; i++) {
         prn = h->sats[i];
@@ -2751,7 +2751,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
             }
 
             if (sat && index >= 0 && idx[k] >= 0) {
-                freq = fcn < -7 ? 0.0 : code2freq(sys, code[k], fcn);
+                freq = fcn < -7 ? 0.0 : code2freq(sys, code[k], fcn, &rtcm->nav.sigplan);
 
                 /* pseudorange (m) */
                 if (r[i] != 0.0 && pr[j] > -1E12) {

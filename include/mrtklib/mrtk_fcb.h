@@ -39,9 +39,10 @@ extern "C" {
 /**
  * @brief Read FCB (Fractional Cycle Bias) file.
  * @param[in] file  FCB file path (wild-card * expanded)
+ * @param[in] plan  Signal plan of the solver, for the wavelength of each code
  * @return Status (1: success, 0: failure)
  */
-int readfcb(const char* file);
+int readfcb(const char* file, const mrtk_sigplan_t* plan);
 
 /**
  * @brief Update satellite FCB structure with current biases.

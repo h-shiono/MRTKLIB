@@ -35,11 +35,16 @@ static int fails = 0;
     } while (0)
 
 /* frequency index for a (system, RINEX obs-code string) pair */
-static int idx(int sys, const char* obs) { return code2freq_idx(sys, obs2code(obs)); }
-static int pri(int sys, const char* obs, const char* opt) { return getcodepri(sys, obs2code(obs), opt); }
+/* frequency index (default layout) and code priority under a plan */
+static int idx(int sys, const char* obs) { return code2freq_idx(sys, obs2code(obs), NULL); }
+static const mrtk_sigplan_t* pri_plan = NULL;
+static int pri(int sys, const char* obs, const char* opt) { return getcodepri(sys, obs2code(obs), opt, pri_plan); }
 
 int main(void) {
-    reset_obsdef(); /* pristine multi-band defaults */
+    mrtk_sigplan_t clas;
+
+    mrtk_sigplan_default(&clas);
+    apply_claslib_ppprtk_obsdef(&clas);
 
     /* GPS: L1=0, L2=1, L5=2 (unchanged by #71) */
     CHECK(idx(SYS_GPS, "1C") == 0 && idx(SYS_GPS, "2W") == 1 && idx(SYS_GPS, "5Q") == 2, "GPS L1/L2/L5 -> 0/1/2");
@@ -61,14 +66,14 @@ int main(void) {
     CHECK(pri(SYS_QZS, "1L", "") > pri(SYS_QZS, "1X", "") && pri(SYS_QZS, "1X", "") > pri(SYS_QZS, "1S", "") &&
               pri(SYS_QZS, "1S", "") > pri(SYS_QZS, "1C", ""),
           "QZS L1 default priority keeps MRTK order L>X>S>C");
-    mrtk_use_claslib_qzs_l1_priority(1);
+    pri_plan = &clas; /* claslib QZSS L1 order comes with the CLAS plan */
     CHECK(pri(SYS_QZS, "1C", "") > pri(SYS_QZS, "1S", "") && pri(SYS_QZS, "1S", "") > pri(SYS_QZS, "1L", "") &&
               pri(SYS_QZS, "1L", "") > pri(SYS_QZS, "1X", "") && pri(SYS_QZS, "1X", "") > pri(SYS_QZS, "1Z", ""),
           "QZS L1 claslib override follows C>S>L>X>Z");
     CHECK(pri(SYS_QZS, "1X", "-JL1X") == 15 && pri(SYS_QZS, "1C", "-JL1X") == 0,
           "QZS L1 priority option -JL1X overrides claslib order");
-    mrtk_use_claslib_qzs_l1_priority(0);
-    CHECK(pri(SYS_QZS, "1L", "") > pri(SYS_QZS, "1C", ""), "QZS L1 priority restored after claslib override off");
+    pri_plan = NULL;
+    CHECK(pri(SYS_QZS, "1L", "") > pri(SYS_QZS, "1C", ""), "QZS L1 priority of another plan keeps the MRTK order");
 
     /* BDS: B1I=0, B3=1, B2b=2, B1C=3, B2a=4 — obsdef order */
     CHECK(idx(SYS_CMP, "2I") == 0, "BDS B1I -> 0");

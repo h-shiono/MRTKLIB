@@ -210,11 +210,13 @@ extern int code2freq_num(uint8_t code) {
     str[0] = obs[0];
     return atoi(str);
 }
-/* system and obs code to frequency index (obsdef-based) -----------------------
- * convert system and obs code to frequency index using obsdef tables
+/* system and obs code to frequency index (signal plan) ----------------------
+ * convert system and obs code to its slot (frequency index) in a signal plan
  * args   : int    sys       I   satellite system (SYS_???)
  *          uint8_t code     I   obs code (CODE_???)
- * return : frequency index (-1: error)
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
+ * return : frequency index (-1: error, or band not in the plan)
+ *            default layout:
  *            freq-index    0        1        2        3        4
  *            -----------------------------------------------------
  *            GPS          L1       L2       L5        -        -
@@ -225,9 +227,9 @@ extern int code2freq_num(uint8_t code) {
  *            BDS         B1I      B3I    B2I/B2b     B1C      B2a
  *            NavIC        L5        S       -         -        -
  *-----------------------------------------------------------------------------*/
-extern int code2freq_idx(int sys, uint8_t code) {
+extern int code2freq_idx(int sys, uint8_t code, const mrtk_sigplan_t* plan) {
     int fn = code2freq_num(code);
-    return freq_num2freq_idx(sys, fn);
+    return freq_num2freq_idx(sys, fn, plan);
 }
 /* system and obs code to frequency --------------------------------------------
  * convert system and obs code to carrier frequency
@@ -236,7 +238,9 @@ extern int code2freq_idx(int sys, uint8_t code) {
  *          int    fcn       I   frequency channel number for GLONASS
  * return : carrier frequency (Hz) (0.0: error)
  *-----------------------------------------------------------------------------*/
-extern double code2freq(int sys, uint8_t code, int fcn) { return freq_num2freq(sys, code2freq_num(code), fcn); }
+extern double code2freq(int sys, uint8_t code, int fcn, const mrtk_sigplan_t* plan) {
+    return freq_num2freq(sys, code2freq_num(code), fcn, plan);
+}
 /* satellite and obs code to frequency -----------------------------------------
  * convert satellite and obs code to carrier frequency
  * args   : int    sat       I   satellite number
@@ -266,7 +270,7 @@ extern double sat2freq(int sat, uint8_t code, const nav_t* nav) {
             return 0.0;
         }
     }
-    return code2freq(sys, code, fcn);
+    return code2freq(sys, code, fcn, nav ? &nav->sigplan : NULL);
 }
 /* get code priority -----------------------------------------------------------
  * get code priority for multiple codes in a frequency
@@ -276,7 +280,7 @@ extern double sat2freq(int sat, uint8_t code, const nav_t* nav) {
  *          char   *opt      I   code options (NULL:no option)
  * return : priority (15:highest-1:lowest,0:error)
  *-----------------------------------------------------------------------------*/
-extern int getcodepri(int sys, uint8_t code, const char* opt) {
+extern int getcodepri(int sys, uint8_t code, const char* opt, const mrtk_sigplan_t* plan) {
     const char *p, *optstr;
     const uint8_t* plist;
     mrtk_band_t band;
@@ -331,7 +335,7 @@ extern int getcodepri(int sys, uint8_t code, const char* opt) {
     if (band == MRTK_BAND_UNKNOWN) {
         return 0;
     }
-    plist = mrtk_get_signal_priority(sys, band);
+    plist = mrtk_get_signal_priority(sys, band, plan);
     if (!plist) {
         return 0;
     }
@@ -443,7 +447,7 @@ extern void freeobs(obs_t* obs) {
  * Structured Signal Priority Table
  *
  * Derived from RTKLIB 2.4.3 b34 codepris[] (rinex.c), matched to MRTKLIB's
- * obsdef tables (mrtk_nav.c). Each codes[] array lists observation codes in
+ * default obsdef tables (mrtk_nav.c). Each codes[] array lists observation codes in
  * descending priority order; remaining slots are zero-initialized.
  *===========================================================================*/
 
@@ -901,12 +905,6 @@ extern mrtk_band_t mrtk_rinex_freq_to_band(int sys, int rinex_freq_id) {
 static const uint8_t QZS_L1_PRIORITY_CLASLIB[MRTK_MAX_SIG_PRIORITY] = {
     CODE_L1C, CODE_L1S, CODE_L1L, CODE_L1X, CODE_L1Z,
 };
-static int qzs_l1_claslib = 0;
-
-/* mrtk_use_claslib_qzs_l1_priority: toggle claslib QZSS L1 signal priority ---
- * args   : int on  I  1: claslib order (C>S>L>X>Z), 0: MRTK default order
- *----------------------------------------------------------------------------*/
-extern void mrtk_use_claslib_qzs_l1_priority(int on) { qzs_l1_claslib = on; }
 
 /* mrtk_claslib_qzs_l1_priority: claslib QZSS L1 code order --------------------
  * return : code list in priority order (C>S>L>X>Z), 0-terminated or
@@ -920,13 +918,13 @@ extern const uint8_t* mrtk_claslib_qzs_l1_priority(void) { return QZS_L1_PRIORIT
  *          mrtk_band_t band  I  physical frequency band
  * return : pointer to code array (MRTK_MAX_SIG_PRIORITY elements), or NULL
  *----------------------------------------------------------------------------*/
-extern const uint8_t* mrtk_get_signal_priority(int sys, mrtk_band_t band) {
+extern const uint8_t* mrtk_get_signal_priority(int sys, mrtk_band_t band, const mrtk_sigplan_t* plan) {
     int i;
 
     if (band == MRTK_BAND_UNKNOWN || band >= MRTK_BAND_MAX) {
         return NULL;
     }
-    if (qzs_l1_claslib && sys == SYS_QZS && band == MRTK_BAND_QZS_L1) {
+    if (plan && plan->set && plan->qzs_l1_claslib && sys == SYS_QZS && band == MRTK_BAND_QZS_L1) {
         return QZS_L1_PRIORITY_CLASLIB;
     }
     for (i = 0; i < (int)(sizeof(SIG_PRIORITY_TABLE) / sizeof(SIG_PRIORITY_TABLE[0])); i++) {
@@ -1187,13 +1185,14 @@ extern int mrtk_sigcfg_from_signals(const char** sigs, int nsig, mrtk_sigcfg_t* 
     return 0;
 }
 
-/* mrtk_sigcfg_to_obsdef: bridge sigcfg to existing obsdef tables ------------
+/* mrtk_sigcfg_to_obsdef: apply a signal config to a signal plan ------------
  * for each constellation with nsig > 0, convert sigcfg bands to RINEX
- * frequency numbers and call set_obsdef() to rearrange the obsdef table.
+ * frequency numbers and call set_obsdef() to select them in the plan.
  * args   : const mrtk_sigcfg_t *cfg  I  per-constellation signal config [MRTK_NSYS]
+ *          mrtk_sigplan_t *plan     IO  signal plan
  * return : 0: success, -1: error
  *----------------------------------------------------------------------------*/
-extern int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg) {
+extern int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg, mrtk_sigplan_t* plan) {
     static const int sys_list[MRTK_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS, SYS_SBS, SYS_CMP, SYS_IRN};
     int freq_nums[MAXFREQ];
     int i, j;
@@ -1218,7 +1217,7 @@ extern int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg) {
             }
         }
 
-        set_obsdef(sys_list[i], freq_nums);
+        set_obsdef(plan, sys_list[i], freq_nums);
     }
     return 0;
 }
@@ -1230,7 +1229,7 @@ extern int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg) {
  * band — is dropped. A constellation with no sigcfg entry yields NOOPINION so
  * the caller keeps its legacy (-R/-G/... option) behaviour.
  *-----------------------------------------------------------------------------*/
-extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex) {
+extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex, const mrtk_sigplan_t* plan) {
     int sys_idx = sys2sigcfg_idx(sys);
     int fn, base_idx, i;
     const mrtk_sigcfg_t* c;
@@ -1252,7 +1251,7 @@ extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg,
         }
         /* band is configured: accept only the preferred code (0 = auto/any) */
         if (c->sig[i].preferred_code == 0 || c->sig[i].preferred_code == code) {
-            base_idx = code2freq_idx(sys, code);
+            base_idx = code2freq_idx(sys, code, plan);
             return (base_idx >= 0 && base_idx < NFREQ) ? base_idx : -1;
         }
         return -1; /* a different code is preferred for this band */
@@ -1260,49 +1259,12 @@ extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg,
     return -1; /* band not configured for this (configured) system */
 }
 
-/* signal plan system index: 0-6 as sys2sigcfg_idx(), BDS-2 last --------------*/
-static int sigplan_sys_idx(int sys) {
-    switch (sys) {
-        case SYS_GPS:
-            return 0;
-        case SYS_GLO:
-            return 1;
-        case SYS_GAL:
-            return 2;
-        case SYS_QZS:
-            return 3;
-        case SYS_SBS:
-            return 4;
-        case SYS_CMP:
-            return 5;
-        case SYS_IRN:
-            return 6;
-        case SYS_BD2:
-            return 7;
-        default:
-            return -1;
-    }
-}
-/* mrtk_sigplan_from_obsdef: signal plan from the obsdef tables in force ------*/
-extern void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan) {
-    static const int sys_list[MRTK_SIGPLAN_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS,
-                                                    SYS_SBS, SYS_CMP, SYS_IRN, SYS_BD2};
-    int i, f;
-
-    for (i = 0; i < MRTK_SIGPLAN_NSYS; i++) {
-        for (f = 0; f < NFREQ; f++) {
-            plan->freq_num[i][f] = (uint8_t)freq_idx2freq_num(sys_list[i], f);
-        }
-    }
-}
 /* mrtk_sigplan_freq_num: frequency number of an engine slot ------------------*/
 extern int mrtk_sigplan_freq_num(const mrtk_sigplan_t* plan, int sat, int f) {
-    int i = sigplan_sys_idx(satsys_bd2(sat, NULL));
-
-    if (i < 0 || f < 0 || f >= NFREQ) {
+    if (f < 0 || f >= NFREQ) {
         return 0;
     }
-    return plan->freq_num[i][f];
+    return freq_idx2freq_num(satsys_bd2(sat, NULL), f, plan);
 }
 /* mrtk_sigplan_resolve: observation entry of an engine slot ------------------
  * obsd_t still stores slot f at index f: the decoders place each code at its

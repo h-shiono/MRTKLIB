@@ -52,7 +52,7 @@ static void run(int type) {
         d->time = t;
         d->sat = (uint8_t)sat;
         for (k = 0; k < 2; k++) {
-            double freq = code2freq(SYS_GPS, codes[k], 0);
+            double freq = code2freq(SYS_GPS, codes[k], 0, NULL);
             d->code[k] = codes[k];
             d->P[k] = 22000000.0 + 3.0 * k;
             d->L[k] = d->P[k] * freq / CLIGHT - 2.0;

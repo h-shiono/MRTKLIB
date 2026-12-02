@@ -817,23 +817,22 @@ static void clas_freq_pair(prcopt_t* opt, int idx, int sys, int k, const char* k
         }
     }
 }
-/* set up the observation slot tables for a run ------------------------------*/
+/* build the signal plan (observation slot layout) of a run -----------------*/
 extern void mrtk_apply_obsdef(prcopt_t* opt, int flags) {
     static const int clas_sys[3] = {SYS_GPS, SYS_GAL, SYS_QZS};
     static const int clas_idx[3] = {0, 2, 3}; /* sigcfg index (mrtk_sigcfg_t order) */
     int clas = (flags & MRTK_OBSDEF_CLAS) && opt->correction == CORR_QZS_CLAS;
     int i, j, fn, slot, nsig = 0, nf = 0;
 
-    reset_obsdef();
+    mrtk_sigplan_default(&opt->sigplan);
     if (opt->sigcfg_set) {
-        mrtk_sigcfg_to_obsdef(opt->sigcfg);
+        mrtk_sigcfg_to_obsdef(opt->sigcfg, &opt->sigplan);
     } else if ((flags & MRTK_OBSDEF_PPPSIG) && opt->correction != CORR_IGS) {
-        apply_pppsig(opt->pppsig);
+        apply_pppsig(&opt->sigplan, opt->pppsig);
     }
     if (clas) {
-        apply_claslib_ppprtk_obsdef();
+        apply_claslib_ppprtk_obsdef(&opt->sigplan);
     }
-    mrtk_use_claslib_qzs_l1_priority(clas);
 
     if (clas && opt->sigcfg_set) {
         /* the signals list sets nf by its signal count; under the claslib layout
@@ -849,7 +848,7 @@ extern void mrtk_apply_obsdef(prcopt_t* opt, int flags) {
         for (i = 0; i < 3; i++) {
             for (j = 0; j < opt->sigcfg[clas_idx[i]].nsig; j++) {
                 fn = mrtk_band_to_freq_num(clas_sys[i], opt->sigcfg[clas_idx[i]].sig[j].band);
-                slot = freq_num2freq_idx(clas_sys[i], fn);
+                slot = freq_num2freq_idx(clas_sys[i], fn, &opt->sigplan);
                 if (slot >= 0 && slot <= 2 && slot + 1 > nf) {
                     nf = slot + 1;
                 }

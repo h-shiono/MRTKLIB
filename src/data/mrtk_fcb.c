@@ -34,7 +34,6 @@ static const double CLIGHT = 299792458.0;
 /*--- forward declarations for legacy functions resolved at link time -------*/
 extern int satid2no(const char* id);
 extern int satsys(int sat, int* prn);
-extern double code2freq(int sys, uint8_t code, int fcn);
 
 static biass_t fcbs = {0};
 
@@ -58,7 +57,7 @@ static const uint8_t fcb_sig_cmp[3][16] = {
 static biass_t* getfcbs(void) { return &fcbs; }
 
 /* read satellite fcb file ---------------------------------------------------*/
-static int readfcbf(const char* file) {
+static int readfcbf(const char* file, const mrtk_sigplan_t* plan) {
     FILE* fp;
     double ep1[6], ep2[6], bias[3] = {0}, std[3] = {0}, cyc2m;
     char buff[1024], str[32], *p;
@@ -116,7 +115,7 @@ static int readfcbf(const char* file) {
             for (j = 0; j < 16; j++) {
                 if (sigs[i][j] > 0) {
                     bia.code[0] = sigs[i][j];
-                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0);
+                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0, plan);
                     bia.val = bias[i] * cyc2m;
                     bia.valstd = std[i] * cyc2m;
                     addbia(&bia, &fcbsp->sat.pb[sat - 1], &fcbsp->sat.npb[sat - 1], &fcbsp->sat.npbmax[sat - 1]);
@@ -133,7 +132,7 @@ static int readfcbf(const char* file) {
  * args   : char *file       I   FCB file path (wild-card * expanded)
  * return : int              O   status (1: success, 0: failure)
  *-----------------------------------------------------------------------------*/
-int readfcb(const char* file) {
+int readfcb(const char* file, const mrtk_sigplan_t* plan) {
     char* efiles[MAXEXFILE] = {0};
     int i, n;
 
@@ -150,7 +149,7 @@ int readfcb(const char* file) {
     n = expath(file, efiles, MAXEXFILE);
 
     for (i = 0; i < n; i++) {
-        readfcbf(efiles[i]);
+        readfcbf(efiles[i], plan);
     }
     for (i = 0; i < MAXEXFILE; i++) {
         free(efiles[i]);
