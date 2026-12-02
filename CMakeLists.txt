@@ -835,6 +835,10 @@ set_tests_properties(recvbias_rb_check PROPERTIES
 # Slower test (~60-120s): replays SBF files at x10 speed via rtkrcv file stream.
 # The run itself gates the count of output lines (≥90% of the upstream MALIB
 # rtkrcv reference); fix rate and position are gated by rtkrcv_rt_check.
+# Every rtkrcv_* replay is the setup of a fixture <replay>_out, and the checks
+# that read its output require that fixture rather than DEPENDS on the replay:
+# DEPENDS only orders tests already selected, so `ctest -R <check>` alone
+# would read a missing or old file (#659).
 add_test(NAME rtkrcv_rt
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
@@ -2659,6 +2663,7 @@ add_test(NAME rtkrcv_rt_clas
 )
 set_tests_properties(rtkrcv_rt_clas PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2691,8 +2696,7 @@ add_test(NAME rtkrcv_rt_clas_sat_usage_check
         --require-code
 )
 set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
-    DEPENDS           rtkrcv_rt_clas
-    FIXTURES_REQUIRED claslib_ppp_rtk_out
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_ppp_rtk_out"
     LABELS  "regression;claslib;realtime"
 )
 # MADOCA-PPP (#642): rtkrcv_rt vs malib_ppp_twin. Keys G 1C/2W, R 1C/2C,
@@ -2736,6 +2740,7 @@ add_test(NAME rtkrcv_rt_clas_2ch
 )
 set_tests_properties(rtkrcv_rt_clas_2ch PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_2ch_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2757,6 +2762,7 @@ add_test(NAME rtkrcv_rt_clas_2ch_merge
 )
 set_tests_properties(rtkrcv_rt_clas_2ch_merge PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_2ch_merge_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2790,8 +2796,7 @@ print('OK: dual-channel merge adds satellites')
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
 )
 set_tests_properties(rtkrcv_rt_clas_2ch_merge_nsat_check PROPERTIES
-    DEPENDS           "rtkrcv_rt_clas_2ch;rtkrcv_rt_clas_2ch_merge"
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_out;rtkrcv_rt_clas_2ch_merge_out;claslib_data"
     LABELS            "regression;claslib;realtime"
 )
 
@@ -2829,6 +2834,7 @@ add_test(NAME rtkrcv_rt_clas_sf1gap
 )
 set_tests_properties(rtkrcv_rt_clas_sf1gap PROPERTIES
     FIXTURES_REQUIRED "claslib_data;clas_sf1gap"
+    FIXTURES_SETUP    rtkrcv_rt_clas_sf1gap_out
     TIMEOUT           400
     LABELS            "regression;claslib;realtime"
 )
@@ -2838,8 +2844,7 @@ add_test(NAME rtkrcv_rt_clas_sf1gap_check
         --period 300 --max-single 8 --min-events 2
 )
 set_tests_properties(rtkrcv_rt_clas_sf1gap_check PROPERTIES
-    DEPENDS           rtkrcv_rt_clas_sf1gap
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_sf1gap_out;claslib_data"
     LABELS            "regression;claslib;realtime"
 )
 
@@ -2879,6 +2884,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3
 )
 set_tests_properties(rtkrcv_rt_clas_rtcm3 PROPERTIES
     FIXTURES_REQUIRED "claslib_data;clas_rtcm3"
+    FIXTURES_SETUP    rtkrcv_rt_clas_rtcm3_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2891,8 +2897,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3_abs_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt_clas_rtcm3_abs_check PROPERTIES
-    DEPENDS           rtkrcv_rt_clas_rtcm3
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_rtcm3_out;claslib_data"
     LABELS            "absolute;claslib;realtime"
 )
 
@@ -2926,6 +2931,7 @@ add_test(NAME rtkrcv_rt_empty_epoch
 )
 set_tests_properties(rtkrcv_rt_empty_epoch PROPERTIES
     FIXTURES_REQUIRED rtksvr_empty_data
+    FIXTURES_SETUP    rtkrcv_rt_empty_epoch_out
     TIMEOUT           200
     LABELS            "regression;realtime"
 )
@@ -2935,7 +2941,7 @@ add_test(NAME rtkrcv_rt_empty_epoch_check
         --gap-start 21381 --gap-end 21430
 )
 set_tests_properties(rtkrcv_rt_empty_epoch_check PROPERTIES
-    DEPENDS           rtkrcv_rt_empty_epoch
+    FIXTURES_REQUIRED rtkrcv_rt_empty_epoch_out
     LABELS            "regression;realtime"
 )
 
@@ -2968,6 +2974,7 @@ add_test(NAME rtkrcv_rt_dgs_clas
 )
 set_tests_properties(rtkrcv_rt_dgs_clas PROPERTIES
     FIXTURES_REQUIRED "claslib_data;ma10p_dgs_data"
+    FIXTURES_SETUP    rtkrcv_rt_dgs_clas_out
     TIMEOUT           200
     LABELS            "regression;claslib;realtime"
 )
@@ -2977,7 +2984,7 @@ add_test(NAME rtkrcv_rt_dgs_clas_check
         --min-epochs 270 --first-fix 60 --min-fix 200
 )
 set_tests_properties(rtkrcv_rt_dgs_clas_check PROPERTIES
-    DEPENDS           rtkrcv_rt_dgs_clas
+    FIXTURES_REQUIRED rtkrcv_rt_dgs_clas_out
     LABELS            "regression;claslib;realtime"
 )
 
@@ -3785,6 +3792,7 @@ add_test(NAME rtkrcv_has
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_has PROPERTIES
     FIXTURES_REQUIRED "has_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_has_out
     TIMEOUT           420
     LABELS            "regression;realtime;has"
 )
@@ -3802,8 +3810,7 @@ add_test(NAME rtkrcv_has_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_has_check PROPERTIES
-    DEPENDS           rtkrcv_has
-    FIXTURES_REQUIRED has_data
+    FIXTURES_REQUIRED "rtkrcv_has_out;has_data"
     LABELS            "regression;realtime;has"
 )
 # mrtk run vs mrtk post per-system signal usage (#603/#640; see
@@ -3820,8 +3827,7 @@ add_test(NAME rtkrcv_has_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
-    DEPENDS           rtkrcv_has
-    FIXTURES_REQUIRED has296_ppp_out
+    FIXTURES_REQUIRED "rtkrcv_has_out;has296_ppp_out"
     LABELS  "regression;realtime;has")
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3937,6 +3943,7 @@ add_test(NAME rtkrcv_b2b
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_b2b PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_b2b_out
     TIMEOUT           420
     LABELS            "regression;realtime;b2b"
 )
@@ -3953,8 +3960,7 @@ add_test(NAME rtkrcv_b2b_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_b2b_check PROPERTIES
-    DEPENDS           rtkrcv_b2b
-    FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_REQUIRED "rtkrcv_b2b_out;g5p3_296u_data"
     LABELS            "regression;realtime;b2b"
 )
 # Per-system signal usage vs b2b_ppp (#640; see rtkrcv_has_sat_usage_check).
@@ -3964,8 +3970,7 @@ add_test(NAME rtkrcv_b2b_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_b2b_sat_usage_check PROPERTIES
-    DEPENDS           rtkrcv_b2b
-    FIXTURES_REQUIRED b2b_ppp_out
+    FIXTURES_REQUIRED "rtkrcv_b2b_out;b2b_ppp_out"
     LABELS  "regression;realtime;b2b")
 
 # ── SouthPAN PVS on the same dataset (#418) ───────────────────────────────────
@@ -4039,6 +4044,7 @@ add_test(NAME rtkrcv_pvs
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_pvs PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_pvs_out
     TIMEOUT           420
     LABELS            "regression;realtime;pvs"
 )
@@ -4055,8 +4061,7 @@ add_test(NAME rtkrcv_pvs_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_pvs_check PROPERTIES
-    DEPENDS           rtkrcv_pvs
-    FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_REQUIRED "rtkrcv_pvs_out;g5p3_296u_data"
     LABELS            "regression;realtime;pvs"
 )
 # Per-system signal usage vs pvs_ppp (#640; see rtkrcv_has_sat_usage_check).
@@ -4066,8 +4071,7 @@ add_test(NAME rtkrcv_pvs_sat_usage_check
         ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos.stat
         --require-code)
 set_tests_properties(rtkrcv_pvs_sat_usage_check PROPERTIES
-    DEPENDS           rtkrcv_pvs
-    FIXTURES_REQUIRED pvs_ppp_out
+    FIXTURES_REQUIRED "rtkrcv_pvs_out;pvs_ppp_out"
     LABELS  "regression;realtime;pvs")
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -4208,14 +4212,14 @@ function(_handover_rt name case port rover corr overrides check_args)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_handover_${name} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
+        FIXTURES_SETUP    rtkrcv_handover_${name}_out
         TIMEOUT           420
         LABELS            "regression;realtime;handover;claslib")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
     add_test(NAME rtkrcv_handover_${name}_check
         COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args})
     set_tests_properties(rtkrcv_handover_${name}_check PROPERTIES
-        DEPENDS           rtkrcv_handover_${name}
-        FIXTURES_REQUIRED handover_data
+        FIXTURES_REQUIRED "rtkrcv_handover_${name}_out;handover_data"
         LABELS            "regression;realtime;handover;claslib")
 endfunction()
 
@@ -4335,8 +4339,7 @@ foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
             ${CMAKE_BINARY_DIR}/out_post_handover_${_case}.nmea.stat
             --require-code)
     set_tests_properties(rtkrcv_handover_${_case}_sat_usage_check PROPERTIES
-        DEPENDS           rtkrcv_handover_${_case}
-        FIXTURES_REQUIRED post_handover_${_case}_out
+        FIXTURES_REQUIRED "rtkrcv_handover_${_case}_out;post_handover_${_case}_out"
         LABELS  "regression;realtime;handover;claslib")
 endforeach()
 
@@ -4430,6 +4433,7 @@ function(_clas_l6gap_rt name port l6_merge)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_clas_l6gap_${name} PROPERTIES
         FIXTURES_REQUIRED "clas_l6gap_data;claslib_data"
+        FIXTURES_SETUP    rtkrcv_clas_l6gap_${name}_out
         TIMEOUT           420
         LABELS            "regression;realtime;claslib")
     add_test(NAME rtkrcv_clas_l6gap_${name}_check
@@ -4437,8 +4441,7 @@ function(_clas_l6gap_rt name port l6_merge)
             --llh ${_HO_TRUTH_LLH} --end 20:24:41 --min-fix 0.95 --max-herr 1.0 --max-misfix 0
             --max-gap 5)
     set_tests_properties(rtkrcv_clas_l6gap_${name}_check PROPERTIES
-        DEPENDS           rtkrcv_clas_l6gap_${name}
-        FIXTURES_REQUIRED clas_l6gap_data
+        FIXTURES_REQUIRED "rtkrcv_clas_l6gap_${name}_out;clas_l6gap_data"
         LABELS            "regression;realtime;claslib")
 endfunction()
 _clas_l6gap_rt(nomerge 52018 0)
