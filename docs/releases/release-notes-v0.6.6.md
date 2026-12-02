@@ -84,8 +84,8 @@ Both exceptions are documented at the top of `docs/guide/cli.md` and inside each
 
 Two new files:
 
-- [`include/mrtklib/mrtk_cli.h`](../../include/mrtklib/mrtk_cli.h)
-- [`src/core/mrtk_cli.c`](../../src/core/mrtk_cli.c)
+- [`include/mrtklib/mrtk_cli.h`](https://github.com/h-shiono/MRTKLIB/blob/main/include/mrtklib/mrtk_cli.h)
+- [`src/core/mrtk_cli.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/core/mrtk_cli.c)
 
 Expose two small helpers:
 
@@ -94,7 +94,7 @@ Expose two small helpers:
 
 #### Other
 
-- [`scripts/analysis/compare_rtcm3.py`](../../scripts/analysis/compare_rtcm3.py) — RTCM3 byte-level diff utility preserved from the cssr2rtcm3 development workflow (PR #103).
+- [`scripts/analysis/compare_rtcm3.py`](https://github.com/h-shiono/MRTKLIB/blob/main/scripts/analysis/compare_rtcm3.py) — RTCM3 byte-level diff utility preserved from the cssr2rtcm3 development workflow (PR #103).
 
 ---
 

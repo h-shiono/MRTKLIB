@@ -297,7 +297,7 @@ Controls how far from the rover position to search for CLAS grid points.
 
 ### Fix Rate Lower Than Expected
 
-1. **nf=3 instead of nf=2** — Most common cause. See [Frequency](#frequency-must-be-l1-2) above.
+1. **nf=3 instead of nf=2** — Most common cause. See [Frequency](#frequency-must-be-l12) above.
 2. **Wrong ANTEX** — The antenna or radome is missing from the file, or a stock `igs20.atx` is used, which has no L5 values for some antennas.
 3. **Receiver type mismatch** — Check `[positioning.clas].receiver_type` matches `isb.tbl`.
 

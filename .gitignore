@@ -13,7 +13,7 @@ __astcache
 # CMake build directory
 build/
 
-# MkDocs generated site
+# Documentation site build output (Zensical)
 site/
 
 # Python virtual environments
