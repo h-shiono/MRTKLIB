@@ -833,8 +833,8 @@ set_tests_properties(recvbias_rb_check PROPERTIES
 
 # ── rtkrcv RT-PPP regression ──────────────────────────────────────────────────
 # Slower test (~60-120s): replays SBF files at x10 speed via rtkrcv file stream.
-# Uses a line-count threshold (≥90% of reference) rather than exact comparison
-# because real-time cycle timing can vary slightly between runs.
+# The run itself gates the count of output lines (≥90% of the upstream MALIB
+# rtkrcv reference); fix rate and position are gated by rtkrcv_rt_check.
 add_test(NAME rtkrcv_rt
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
@@ -844,7 +844,7 @@ add_test(NAME rtkrcv_rt
         conf/malib/rtkrcv.toml
         52003
         300
-        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.pos
         ""
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -894,6 +894,41 @@ set_tests_properties(malib_ppp_twin PROPERTIES
     FIXTURES_SETUP    malib_ppp_twin_out
     TIMEOUT           120
     LABELS            "regression;ppp"
+)
+
+# ── PPP-AR gates of the MALIB data set (#656) ─────────────────────────────────
+# Until #656 neither run fixed an ambiguity and nothing looked at it. The
+# references are solutions of the upstream MALIB binaries (per-frequency ILS,
+# bin/*.conf); MRTKLIB runs the MADOCALIB wide-lane / narrow-lane engine, so
+# this is parity between two engines, not accuracy: the data set has no
+# surveyed coordinate. The first 600 epochs (convergence) are skipped.
+#
+# Post twin vs upstream rnx2rtkp (.pp.pos). Measured 2026-12-02: 3D RMS
+# 9.8 cm (E 5.0 / N 1.0 / U 8.3), Q=1 84.1 % vs 94.7 % (-10.6 points; first fix
+# 11:11:17 vs 11:12:44, then two float spans of ~5 min and ~1 min).
+add_test(NAME malib_ppp_twin_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${_REFDATA}/MALIB_OSS_data_obsnav_240822-1100.pp.pos
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        --skip-epochs 600 --fix-q 1 --max-fix-drop 15 --tolerance 0.15
+)
+set_tests_properties(malib_ppp_twin_check PROPERTIES
+    FIXTURES_REQUIRED malib_ppp_twin_out
+    LABELS            "regression;ppp"
+)
+# Replay vs post twin (same conf, same SBF files). Measured 2026-12-02 on an
+# 8-core Mac, three replays identical: 3D RMS 3.2 cm, Q=1 82.5 % vs 83.7 %
+# (-1.2 points). Both checks give the same figures with Accelerate and with
+# the embedded LU solver (the CI build).
+add_test(NAME rtkrcv_rt_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.pos
+        --skip-epochs 600 --fix-q 1 --max-fix-drop 5 --tolerance 0.06
+)
+set_tests_properties(rtkrcv_rt_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_out;malib_ppp_twin_out"
+    LABELS            "regression;realtime"
 )
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2661,8 +2696,8 @@ set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
     LABELS  "regression;claslib;realtime"
 )
 # MADOCA-PPP (#642): rtkrcv_rt vs malib_ppp_twin. Keys G 1C/2W, R 1C/2C,
-# J 1C/5Q. Galileo is not gated: the stream carries no E5b code/phase bias, so
-# the conf's E1/E5b is rejected on both paths and Galileo has no valid record. Before the conf listed R2C, mrtk run used R 2P and
+# E 1C/5Q (since #655; with the earlier E1/E5b the stream carried no E5b bias
+# and Galileo had no valid record), J 1C/5Q. Before the conf listed R2C, mrtk run used R 2P and
 # mrtk post R 2C. Measured 2026-12-02 on an 8-core Mac: count difference 0.000
 # on every key; lowest system coverage R 0.929 (no replay record for
 # some GLONASS satellites at start-up, ~130 s, and ~100 s after 11:30). Default tolerance (0.05).

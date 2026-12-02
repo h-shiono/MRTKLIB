@@ -11,8 +11,9 @@ satellite_ephemeris = "brdc+ssrapc"             # (0:brdc,1:precise,2:brdc+sbas,
 excluded_sats = []                              # (prn ...)
 systems = ["GPS", "GLONASS", "Galileo", "QZSS"]
 # GLONASS L2C/A on both paths: without this the SBF decoder takes L2P and the
-# RINEX reader L2C/A (#642).
-signals = ["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J5Q"]
+# RINEX reader L2C/A (#642). Galileo E5a: MADOCA-PPP has no E5b code bias, so
+# an E5b selection leaves Galileo unused (#655).
+signals = ["G1C", "G2W", "R1C", "R2C", "E1C", "E5Q", "J1C", "J5Q"]
 
 [positioning.snr_mask]
 rover_enabled = false            # (0:off,1:on)
@@ -36,7 +37,9 @@ troposphere = "est-ztd" # (0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad)
 
 [ambiguity_resolution]
 mode = "continuous" # (0:off,1:continuous,2:instantaneous,3:fix-and-hold)
-systems = 1         # (1:gps+8:gal+16:qzs)
+# GPS + Galileo + QZSS: the wide-lane / narrow-lane search has too few
+# candidates with GPS alone and never passes the ratio test (#656).
+systems = 25 # (1:gps+8:gal+16:qzs)
 
 [ambiguity_resolution.thresholds]
 ratio = 3.0
