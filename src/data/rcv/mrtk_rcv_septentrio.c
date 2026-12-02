@@ -301,13 +301,13 @@ static int sig2idx(int sat, int sig, const raw_t* raw, uint8_t* code) {
      * through to the legacy -R/-G option logic only when this system has no sigcfg
      * entry (NOOPINION). */
     if (raw->sigcfg_set) {
-        int r = mrtk_sigcfg_freq_idx(sys, *code, raw->sigcfg, nex);
+        int r = mrtk_sigcfg_freq_idx(sys, *code, raw->sigcfg, nex, &raw->nav.sigplan);
         if (r != MRTK_SIGCFG_NOOPINION) {
             return r;
         }
     }
 
-    idx = code2freq_idx(sys, *code);
+    idx = code2freq_idx(sys, *code, &raw->nav.sigplan);
 
     /* resolve code priority in a freq-index */
     if (sys == SYS_GPS) {
@@ -437,10 +437,12 @@ static int decode_measepoch(raw_t* raw) {
 
         /* Always extract Type-1 pseudorange, Doppler, and frequency —
          * these are the base values for Type-2 delta computation
-         * regardless of whether the Type-1 signal is in obsdef. */
+         * regardless of whether the Type-1 signal is in obsdef: freq1 is
+         * the frequency of its band (NULL plan: every band), as the Type-2
+         * Doppler is coded relative to it (#600). */
         freq1 = 0.0;
         if (sig >= 0 && sig <= SBF_MAXSIG && sig_tbl[sig][0] == sys) {
-            freq1 = code2freq(sys, sig_tbl[sig][1], fcn);
+            freq1 = code2freq(sys, sig_tbl[sig][1], fcn, NULL);
         }
         if ((U1(p + 3) & 0x1f) != 0 || U4(p + 4) != 0) {
             P1 = (U1(p + 3) & 0x0f) * 4294967.296 + U4(p + 4) * 0.001;
@@ -495,7 +497,7 @@ static int decode_measepoch(raw_t* raw) {
                 continue;
             }
             P2 = 0.0;
-            freq2 = code2freq(sys, code, fcn);
+            freq2 = code2freq(sys, code, fcn, &raw->nav.sigplan);
 
             if (P1 != 0.0 && (getbits(p + 3, 5, 3) != -4 || U2(p + 6) != 0)) {
                 P2 = P1 + getbits(p + 3, 5, 3) * 65.536 + U2(p + 6) * 0.001;

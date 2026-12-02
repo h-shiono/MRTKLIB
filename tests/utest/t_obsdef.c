@@ -1,17 +1,19 @@
 /*------------------------------------------------------------------------------
- * unit test : obsdef signal-selection idempotency and reset (#186)
+ * unit test : signal plan selection idempotency and independence (#186, #600)
  *
- * apply_pppsig()/set_obsdef() rewrite the global obsdef tables in place. This
- * test guards that:
- *   - selection rebuilds from the pristine defaults, so switching the selected
- *     2nd band restores a band a previous selection had trimmed (idempotency);
- *   - reset_obsdef() returns the tables to their full multi-band defaults.
- * Before the #186 fix, a band zeroed by one selection could not be recovered by
- * the next (it stayed 0), which corrupts code2freq_idx() slot mapping after an
- * rtkrcv restart. Uses explicit checks (not assert) so it is robust under
- * -DNDEBUG.
+ * apply_pppsig()/set_obsdef() select the bands of a signal plan. This test
+ * guards that:
+ *   - selection rebuilds from the default layout, so switching the selected
+ *     2nd band restores a band a previous selection had trimmed (#186: before
+ *     that fix a trimmed band stayed 0, which corrupted code2freq_idx() slot
+ *     mapping after an rtkrcv restart);
+ *   - mrtk_sigplan_default() returns a plan to the full multi-band layout;
+ *   - a plan is per solver (#600): selecting bands in one plan leaves another
+ *     plan, a never-built (zero) plan and the NULL plan at the default layout.
+ * Uses explicit checks (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
 #include <stdio.h>
+#include <string.h>
 
 #include "mrtklib/rtklib.h"
 
@@ -27,16 +29,19 @@ static int fails = 0;
         }                                \
     } while (0)
 
-static int gal(int idx) { return freq_idx2freq_num(SYS_GAL, idx); }
-static int gps(int idx) { return freq_idx2freq_num(SYS_GPS, idx); }
+static int gal(const mrtk_sigplan_t* p, int idx) { return freq_idx2freq_num(SYS_GAL, idx, p); }
+static int gps(const mrtk_sigplan_t* p, int idx) { return freq_idx2freq_num(SYS_GPS, idx, p); }
 
 int main(void) {
+    mrtk_sigplan_t plan, other, zero;
     int pppsig[5];
 
-    /* 1. pristine defaults (the first reset_obsdef snapshots them) */
-    reset_obsdef();
-    CHECK(gal(0) == 1 && gal(1) == 5 && gal(2) == 7 && gal(3) == 6 && gal(4) == 8, "GAL pristine = E1,E5a,E5b,E6,E5ab");
-    CHECK(gps(0) == 1 && gps(1) == 2 && gps(2) == 5, "GPS pristine = L1,L2,L5");
+    /* 1. default layout */
+    mrtk_sigplan_default(&plan);
+    CHECK(gal(&plan, 0) == 1 && gal(&plan, 1) == 5 && gal(&plan, 2) == 7 && gal(&plan, 3) == 6 && gal(&plan, 4) == 8,
+          "GAL default = E1,E5a,E5b,E6,E5ab");
+    CHECK(gps(&plan, 0) == 1 && gps(&plan, 1) == 2 && gps(&plan, 2) == 5, "GPS default = L1,L2,L5");
+    other = plan;
 
     /* 2. select GAL E1-E5b (pppsig[2]=1) and GPS L1-L5 (pppsig[0]=1) */
     pppsig[0] = 1;
@@ -44,30 +49,43 @@ int main(void) {
     pppsig[2] = 1;
     pppsig[3] = 0;
     pppsig[4] = 0;
-    apply_pppsig(pppsig);
-    CHECK(gal(0) == 1 && gal(1) == 7 && gal(2) == 0, "GAL E1-E5b: idx1=E5b(7), idx2 trimmed");
-    CHECK(gps(0) == 1 && gps(1) == 5 && gps(2) == 0, "GPS L1-L5: idx1=L5(5), idx2 trimmed");
+    apply_pppsig(&plan, pppsig);
+    CHECK(gal(&plan, 0) == 1 && gal(&plan, 1) == 7 && gal(&plan, 2) == 0, "GAL E1-E5b: idx1=E5b(7), idx2 trimmed");
+    CHECK(gps(&plan, 0) == 1 && gps(&plan, 1) == 5 && gps(&plan, 2) == 0, "GPS L1-L5: idx1=L5(5), idx2 trimmed");
 
     /* 3. #186 idempotency: switch GAL to E1-E5a and GPS to L1-L2 from the trimmed
      *    state. The restored band must reappear (not stay 0). */
     pppsig[0] = 0;
     pppsig[2] = 0;
-    apply_pppsig(pppsig);
-    CHECK(gal(1) == 5, "GAL E1-E5a after E1-E5b: idx1 restored to E5a(5), not 0");
-    CHECK(gps(1) == 2, "GPS L1-L2 after L1-L5: idx1 restored to L2(2), not 0");
+    apply_pppsig(&plan, pppsig);
+    CHECK(gal(&plan, 1) == 5, "GAL E1-E5a after E1-E5b: idx1 restored to E5a(5), not 0");
+    CHECK(gps(&plan, 1) == 2, "GPS L1-L2 after L1-L5: idx1 restored to L2(2), not 0");
 
-    /* 4. reset_obsdef() restores the full multi-band defaults from any state */
+    /* 4. #600: the selection stays in its plan */
     pppsig[0] = 1;
     pppsig[2] = 1;
-    apply_pppsig(pppsig); /* leave tables trimmed */
-    reset_obsdef();
-    CHECK(gal(1) == 5 && gal(2) == 7 && gal(3) == 6 && gal(4) == 8, "reset_obsdef restores GAL E5a/E5b/E6/E5ab");
-    CHECK(gps(2) == 5, "reset_obsdef restores GPS L5");
+    apply_pppsig(&plan, pppsig); /* leave the plan trimmed */
+    memset(&zero, 0, sizeof(zero));
+    CHECK(gal(&other, 1) == 5 && gal(&other, 2) == 7 && gps(&other, 2) == 5, "a second plan keeps the default layout");
+    CHECK(gal(&zero, 1) == 5 && gal(&zero, 4) == 8 && gps(&zero, 2) == 5, "a never-built plan is the default layout");
+    CHECK(gal(NULL, 1) == 5 && gal(NULL, 4) == 8 && gps(NULL, 2) == 5, "the NULL plan is the default layout");
+    CHECK(freq_num2freq_idx(SYS_GPS, 5, &plan) == 1 && freq_num2freq_idx(SYS_GPS, 5, &other) == 2 &&
+              freq_num2freq_idx(SYS_GPS, 2, &plan) == -1,
+          "freq_num2freq_idx follows the plan it is given");
+    CHECK(freq_num2freq(SYS_GPS, 2, 0, &plan) == 0.0 && freq_num2freq(SYS_GPS, 2, 0, &other) == FREQ2 &&
+              freq_num2freq(SYS_GPS, 2, 0, NULL) == FREQ2,
+          "a band has a frequency only in a plan that has a slot for it");
+
+    /* 5. mrtk_sigplan_default() restores the full multi-band layout from any state */
+    mrtk_sigplan_default(&plan);
+    CHECK(gal(&plan, 1) == 5 && gal(&plan, 2) == 7 && gal(&plan, 3) == 6 && gal(&plan, 4) == 8,
+          "mrtk_sigplan_default restores GAL E5a/E5b/E6/E5ab");
+    CHECK(gps(&plan, 2) == 5, "mrtk_sigplan_default restores GPS L5");
 
     if (fails) {
         printf("\n%d check(s) FAILED\n", fails);
         return 1;
     }
-    printf("\nall obsdef #186 checks passed\n");
+    printf("\nall signal plan #186/#600 checks passed\n");
     return 0;
 }

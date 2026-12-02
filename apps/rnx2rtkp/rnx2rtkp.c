@@ -306,8 +306,9 @@ int mrtk_post(int argc, char** argv) {
             return -2;
         }
     }
-    /* observation slot tables: signals list or pppsig (not for igs, #135), the
-     * claslib slot layout for qzs-clas (#535) */
+    /* signal plan (observation slot layout): signals list or pppsig (not for
+     * igs, #135), the claslib slot layout for qzs-clas (#535); postpos() hands
+     * it to the solver and its readers (#600) */
     mrtk_apply_obsdef(&prcopt, obsdef_flags);
     ret = postpos(ctx, ts, te, tint, 0.0, &prcopt, &solopt, &filopt, infile, n, outfile, "", "");
 

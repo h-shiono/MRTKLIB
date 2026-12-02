@@ -36,9 +36,6 @@
 
 /* forward declarations for functions in mrtk_nav.c */
 extern int satsys_bd2(int sat, int* prn);
-extern int freq_idx2freq_num(int sys, int freq_idx);
-extern double freq_num2freq(int sys, int freq_num, int fcn);
-extern int freq_idx2ant_idx(int sys, int freq_idx);
 #include <math.h>
 #include <string.h>
 
@@ -816,8 +813,8 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
 
     /* iono-free LC coefficients */
     sys = satsys_bd2(sat, NULL);
-    freq[0] = freq_num2freq(sys, freq_idx2freq_num(sys, 0), 0);
-    freq[1] = freq_num2freq(sys, freq_idx2freq_num(sys, 1), 0);
+    freq[0] = freq_num2freq(sys, freq_idx2freq_num(sys, 0, &nav->sigplan), 0, &nav->sigplan);
+    freq[1] = freq_num2freq(sys, freq_idx2freq_num(sys, 1, &nav->sigplan), 0, &nav->sigplan);
 
     if (sys == SYS_GLO) { /* GLONASS: use sat-dependent freq */
         freq[0] = sat2freq(sat, CODE_L1C, nav);
@@ -832,8 +829,8 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
 
     /* antenna indices for each frequency */
     {
-        int a1 = freq_idx2ant_idx(sys, 0);
-        int a2 = freq_idx2ant_idx(sys, 1);
+        int a1 = freq_idx2ant_idx(sys, 0, &nav->sigplan);
+        int a2 = freq_idx2ant_idx(sys, 1, &nav->sigplan);
 
         /* iono-free LC */
         for (i = 0; i < 3; i++) {

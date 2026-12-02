@@ -34,7 +34,6 @@ static const double CLIGHT = 299792458.0;
 /*--- forward declarations for legacy functions resolved at link time -------*/
 extern int satid2no(const char* id);
 extern int satsys(int sat, int* prn);
-extern double code2freq(int sys, uint8_t code, int fcn);
 
 static biass_t fcbs = {0};
 
@@ -116,7 +115,10 @@ static int readfcbf(const char* file) {
             for (j = 0; j < 16; j++) {
                 if (sigs[i][j] > 0) {
                     bia.code[0] = sigs[i][j];
-                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0);
+                    /* the wavelength of the band, not of a solver's plan: the
+                     * store is shared by every solver in the process and a band
+                     * outside one plan would store inf for the others (#600) */
+                    cyc2m = CLIGHT / code2freq(sys, bia.code[0], 0, NULL);
                     bia.val = bias[i] * cyc2m;
                     bia.valstd = std[i] * cyc2m;
                     addbia(&bia, &fcbsp->sat.pb[sat - 1], &fcbsp->sat.npb[sat - 1], &fcbsp->sat.npbmax[sat - 1]);

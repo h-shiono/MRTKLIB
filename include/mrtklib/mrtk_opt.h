@@ -299,6 +299,8 @@ typedef struct prcopt_t {         /* processing options type */
     /* Signal configuration (explicit band/code specification) */
     mrtk_sigcfg_t sigcfg[MRTK_NSYS]; /* per-constellation signal config */
     int sigcfg_set;                  /* 1: sigcfg explicitly configured (overrides nf/pppsig) */
+    mrtk_sigplan_t sigplan;          /* signal plan built by mrtk_apply_obsdef() (#600); the
+                                      * solvers copy it into their nav_t, zero = default layout */
 
     int correction; /* correction source (CORR_???; CORR_AUTO=infer from mode+sateph) */
 

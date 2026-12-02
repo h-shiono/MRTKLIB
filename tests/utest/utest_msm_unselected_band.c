@@ -1,9 +1,9 @@
 /*------------------------------------------------------------------------------
  * unit test : RTCM3 MSM decode of a signal whose band is not in obsdef (#548)
  *
- * A GPS MSM7 epoch with L1C, L2W and L5Q is encoded with the default obsdef
- * and decoded after apply_pppsig() with the default selection (GPS L1/L2),
- * which removes L5 from obsdef. L1C and L2W must stay in slots 0 and 1, and
+ * A GPS MSM7 epoch with L1C, L2W and L5Q is encoded with the default layout
+ * and decoded by an rtcm_t whose signal plan has the default selection of
+ * apply_pppsig() (GPS L1/L2), which has no slot for L5. L1C and L2W must stay in slots 0 and 1, and
  * L5Q must be dropped, as mrtk_sigcfg_freq_idx() drops a band that is not
  * configured (include/mrtklib/mrtk_obs.h, #189). The same message decoded
  * after the GPS L1/L5 selection drops L2W, the middle signal: L5Q must then
@@ -75,10 +75,12 @@ static void decode_check(const rtcm_t* enc, const int* pppsig, const int* want, 
         free(dec);
         return;
     }
-    apply_pppsig(pppsig);
+    /* the decoder places cells by the signal plan of its own nav (#600) */
+    mrtk_sigplan_default(&dec->nav.sigplan);
+    apply_pppsig(&dec->nav.sigplan, pppsig);
     for (i = 0; i < 3; i++) {
         snprintf(msg, sizeof(msg), "selection: %s -> %d", code2obs(codes[i]), want[i]);
-        CHECK(code2freq_idx(SYS_GPS, codes[i]) == want[i], msg);
+        CHECK(code2freq_idx(SYS_GPS, codes[i], &dec->nav.sigplan) == want[i], msg);
     }
     dec->time = enc->time;
     for (i = 0; i < enc->nbyte; i++) {
@@ -101,7 +103,6 @@ static void decode_check(const rtcm_t* enc, const int* pppsig, const int* want, 
             CHECK(fabs(d->P[slot] - P[i]) < TOL_P, msg);
         }
     }
-    reset_obsdef();
     free_rtcm(dec);
     free(dec);
 }
@@ -122,8 +123,7 @@ int main(void) {
         return 1;
     }
 
-    /* encode with the default obsdef: L1C/L2W/L5Q in slots 0/1/2 */
-    reset_obsdef();
+    /* encode with the default layout: L1C/L2W/L5Q in slots 0/1/2 */
     enc->time = t0;
     enc->staid = 1;
     enc->obs.n = 1;
@@ -133,7 +133,7 @@ int main(void) {
     for (i = 0; i < 3; i++) {
         e->code[i] = codes[i];
         e->P[i] = P[i];
-        e->L[i] = P[i] * code2freq(SYS_GPS, codes[i], 0) / CLIGHT - 3.0;
+        e->L[i] = P[i] * code2freq(SYS_GPS, codes[i], 0, NULL) / CLIGHT - 3.0;
         e->SNR[i] = (uint16_t)(40.0 / SNR_UNIT + 0.5);
     }
     CHECK(gen_rtcm3(enc, 1077, 0, 0) == 1, "gen_rtcm3 type 1077 (GPS MSM7) succeeds");

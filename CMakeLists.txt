@@ -653,6 +653,15 @@ add_test(NAME utest_sbf_qzss_svid COMMAND utest_sbf_qzss_svid
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_sbf_qzss_svid PROPERTIES LABELS "utest")
 
+# SBF MeasEpoch Type-2 Doppler with the Type-1 band left out of the signal
+# plan (#600); reuses the MeasEpoch of tests/utest/sbfqzs_g5.sbf.
+add_executable(utest_sbf_type2_doppler ${_UTEST_DIR}/utest_sbf_type2_doppler.c)
+target_compile_options(utest_sbf_type2_doppler PRIVATE -std=c11)
+target_link_libraries(utest_sbf_type2_doppler PRIVATE mrtklib)
+add_test(NAME utest_sbf_type2_doppler COMMAND utest_sbf_type2_doppler
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_sbf_type2_doppler PROPERTIES LABELS "utest")
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)

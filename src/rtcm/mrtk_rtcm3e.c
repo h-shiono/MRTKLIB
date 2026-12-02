@@ -2901,7 +2901,7 @@ static void gen_msm_sat(rtcm_t* rtcm, int sys, int nsat, const uint8_t* sat_ind,
                 continue;
             }
             k = sat_ind[sat - 1] - 1;
-            freq = code2freq(sys, data->code[j], fcn - 7);
+            freq = code2freq(sys, data->code[j], fcn - 7, &rtcm->nav.sigplan);
 
             /* rough range (ms) and rough phase-range-rate (m/s) */
             if (rrng[k] == 0.0 && data->P[j] != 0.0) {
@@ -2954,7 +2954,7 @@ static void gen_msm_sig(rtcm_t* rtcm, int sys, int nsat, int nsig, int ncell, co
                 continue;
             }
 
-            freq = code2freq(sys, data->code[j], fcn - 7);
+            freq = code2freq(sys, data->code[j], fcn - 7, &rtcm->nav.sigplan);
             lambda = freq == 0.0 ? 0.0 : CLIGHT / freq;
             psrng_s = data->P[j] == 0.0 ? 0.0 : data->P[j] - rrng[k];
             phrng_s = data->L[j] == 0.0 || lambda <= 0.0 ? 0.0 : data->L[j] * lambda - rrng[k];

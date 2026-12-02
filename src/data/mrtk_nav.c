@@ -346,13 +346,16 @@ extern int set_bdsopt(const prcopt_t* opt, int warn) {
     }
     return stat;
 }
-/* observation definition type for frequency mapping ---------------------------*/
+/* default observation slot layout and carrier frequency of each band --------
+ * The default signal plan places band obsdef_XXX[i].freq_num in slot i. The
+ * tables are constant: a run's layout is a mrtk_sigplan_t built from them
+ * (#600), and the frequency of a band does not depend on the layout. */
 typedef struct {
     int freq_num;   /* frequency number [1,2,5,...] */
     double freq_hz; /* frequency [Hz] */
 } obsdef_t;
 
-static obsdef_t obsdef_GPS[MAXFREQ] = {
+static const obsdef_t obsdef_GPS[MAXFREQ] = {
     /* freq-index:freq */
     {1, FREQ1}, /* 0:L1 (MRTK_BAND_GPS_L1) */
     {2, FREQ2}, /* 1:L2 (MRTK_BAND_GPS_L2) */
@@ -362,7 +365,7 @@ static obsdef_t obsdef_GPS[MAXFREQ] = {
     {0, 0.0},   /* 5 */
     {0, 0.0},   /* 6 */
 };
-static obsdef_t obsdef_GLO[MAXFREQ] = {
+static const obsdef_t obsdef_GLO[MAXFREQ] = {
     /* freq-index:freq */
     {1, FREQ1_GLO}, /* 0:G1 (MRTK_BAND_GLO_G1) */
     {2, FREQ2_GLO}, /* 1:G2 (MRTK_BAND_GLO_G2) */
@@ -372,7 +375,7 @@ static obsdef_t obsdef_GLO[MAXFREQ] = {
     {0, 0.0},       /* 5 */
     {0, 0.0},       /* 6 */
 };
-static obsdef_t obsdef_GAL[MAXFREQ] = {
+static const obsdef_t obsdef_GAL[MAXFREQ] = {
     /* freq-index:freq */
     {1, FREQ1}, /* 0:E1  (MRTK_BAND_GAL_E1)  */
     {5, FREQ5}, /* 1:E5a (MRTK_BAND_GAL_E5a) */
@@ -382,7 +385,7 @@ static obsdef_t obsdef_GAL[MAXFREQ] = {
     {0, 0.0},   /* 5 */
     {0, 0.0},   /* 6 */
 };
-static obsdef_t obsdef_QZS[MAXFREQ] = {
+static const obsdef_t obsdef_QZS[MAXFREQ] = {
     /* freq-index:freq */
     {1, FREQ1}, /* 0:L1 (MRTK_BAND_QZS_L1) */
     {5, FREQ5}, /* 1:L5 (MRTK_BAND_QZS_L5) */
@@ -392,7 +395,7 @@ static obsdef_t obsdef_QZS[MAXFREQ] = {
     {0, 0.0},   /* 5 */
     {0, 0.0},   /* 6 */
 };
-static obsdef_t obsdef_SBS[MAXFREQ] = {
+static const obsdef_t obsdef_SBS[MAXFREQ] = {
     /* freq-index:freq */
     {1, FREQ1}, /* 0:L1 (MRTK_BAND_SBS_L1) */
     {5, FREQ5}, /* 1:L5 (MRTK_BAND_SBS_L5) */
@@ -402,7 +405,7 @@ static obsdef_t obsdef_SBS[MAXFREQ] = {
     {0, 0.0},   /* 5 */
     {0, 0.0},   /* 6 */
 };
-static obsdef_t obsdef_BDS[MAXFREQ] = {
+static const obsdef_t obsdef_BDS[MAXFREQ] = {
     /* freq-index:freq */
     {2, FREQ1_CMP}, /* 0:B1I    (MRTK_BAND_BDS_B1I)  */
     {6, FREQ3_CMP}, /* 1:B3I    (MRTK_BAND_BDS_B3)   */
@@ -412,7 +415,7 @@ static obsdef_t obsdef_BDS[MAXFREQ] = {
     {8, FREQ8},     /* 5:B2     (MRTK_BAND_BDS_B2ab) */
     {0, 0.0},       /* 6 */
 };
-static obsdef_t obsdef_BD2[MAXFREQ] = {
+static const obsdef_t obsdef_BD2[MAXFREQ] = {
     /* freq-index:freq */
     {2, FREQ1_CMP}, /* 0:B1I (MRTK_BAND_BDS_B1I) */
     {6, FREQ3_CMP}, /* 1:B3I (MRTK_BAND_BDS_B3)  */
@@ -422,7 +425,7 @@ static obsdef_t obsdef_BD2[MAXFREQ] = {
     {0, 0.0},       /* 5 */
     {0, 0.0},       /* 6 */
 };
-static obsdef_t obsdef_IRN[MAXFREQ] = {
+static const obsdef_t obsdef_IRN[MAXFREQ] = {
     /* freq-index:freq */
     {5, FREQ5}, /* 0:L5 (MRTK_BAND_IRN_L5) */
     {9, FREQ9}, /* 1:S  (MRTK_BAND_IRN_S)  */
@@ -432,8 +435,10 @@ static obsdef_t obsdef_IRN[MAXFREQ] = {
     {0, 0.0},   /* 5 */
     {0, 0.0},   /* 6 */
 };
-/* helper: select obsdef table by system -------------------------------------*/
-static obsdef_t* get_obsdef(int sys) {
+_Static_assert(MRTK_SIGPLAN_NSLOT == MAXFREQ, "signal plan slots must cover MAXFREQ");
+
+/* helper: default table of a system -----------------------------------------*/
+static const obsdef_t* get_obsdef(int sys) {
     switch (sys) {
         case SYS_GPS:
             return obsdef_GPS;
@@ -455,123 +460,93 @@ static obsdef_t* get_obsdef(int sys) {
             return NULL;
     }
 }
-/* pristine default snapshots of the obsdef tables ----------------------------
- * #186: set_obsdef() rewrites the working tables in place, zeroing the bands
- * not in the selected pair. Without a pristine reference, signal selection is
- * not idempotent across rtkrcv restarts — a band trimmed by one selection
- * cannot be restored by a later one, and switching to correction=igs (which
- * skips apply_pppsig) leaves the tables trimmed. We snapshot the default tables
- * on first use, before any mutation, so set_obsdef() / reset_obsdef() can always
- * rebuild from them. The working-table initialisers above stay the single
- * source of truth for the default values.
- *---------------------------------------------------------------------------*/
-static obsdef_t obsdef_GPS_def[MAXFREQ], obsdef_GLO_def[MAXFREQ], obsdef_GAL_def[MAXFREQ], obsdef_QZS_def[MAXFREQ],
-    obsdef_SBS_def[MAXFREQ], obsdef_BDS_def[MAXFREQ], obsdef_BD2_def[MAXFREQ], obsdef_IRN_def[MAXFREQ];
-static int obsdef_defaults_saved = 0;
-
-/* helper: select pristine-default obsdef table by system (mirrors get_obsdef) */
-static obsdef_t* get_obsdef_default(int sys) {
+/* helper: signal plan row of a system (mrtk_sigplan_t order) ----------------*/
+static int sigplan_row(int sys) {
     switch (sys) {
         case SYS_GPS:
-            return obsdef_GPS_def;
+            return 0;
         case SYS_GLO:
-            return obsdef_GLO_def;
+            return 1;
         case SYS_GAL:
-            return obsdef_GAL_def;
+            return 2;
         case SYS_QZS:
-            return obsdef_QZS_def;
+            return 3;
         case SYS_SBS:
-            return obsdef_SBS_def;
+            return 4;
         case SYS_CMP:
-            return obsdef_BDS_def;
-        case SYS_BD2:
-            return obsdef_BD2_def;
+            return 5;
         case SYS_IRN:
-            return obsdef_IRN_def;
+            return 6;
+        case SYS_BD2:
+            return 7;
         default:
-            return NULL;
+            return -1;
     }
 }
-
-/* capture the pristine default tables on first use (before any mutation) */
-static void save_obsdef_defaults(void) {
-    if (obsdef_defaults_saved) {
-        return;
-    }
-    memcpy(obsdef_GPS_def, obsdef_GPS, sizeof(obsdef_GPS));
-    memcpy(obsdef_GLO_def, obsdef_GLO, sizeof(obsdef_GLO));
-    memcpy(obsdef_GAL_def, obsdef_GAL, sizeof(obsdef_GAL));
-    memcpy(obsdef_QZS_def, obsdef_QZS, sizeof(obsdef_QZS));
-    memcpy(obsdef_SBS_def, obsdef_SBS, sizeof(obsdef_SBS));
-    memcpy(obsdef_BDS_def, obsdef_BDS, sizeof(obsdef_BDS));
-    memcpy(obsdef_BD2_def, obsdef_BD2, sizeof(obsdef_BD2));
-    memcpy(obsdef_IRN_def, obsdef_IRN, sizeof(obsdef_IRN));
-    obsdef_defaults_saved = 1;
-}
-
-/* reset obsdef tables to their pristine defaults -----------------------------
- * #186: restore the full multi-band tables, e.g. before re-applying signal
- * selection on an rtkrcv restart, or when switching to correction=igs (which
- * skips apply_pppsig and must see the receiver's actual bands, #135).
- * return : none
- *-----------------------------------------------------------------------------*/
-extern void reset_obsdef(void) {
-    save_obsdef_defaults();
-    memcpy(obsdef_GPS, obsdef_GPS_def, sizeof(obsdef_GPS));
-    memcpy(obsdef_GLO, obsdef_GLO_def, sizeof(obsdef_GLO));
-    memcpy(obsdef_GAL, obsdef_GAL_def, sizeof(obsdef_GAL));
-    memcpy(obsdef_QZS, obsdef_QZS_def, sizeof(obsdef_QZS));
-    memcpy(obsdef_SBS, obsdef_SBS_def, sizeof(obsdef_SBS));
-    memcpy(obsdef_BDS, obsdef_BDS_def, sizeof(obsdef_BDS));
-    memcpy(obsdef_BD2, obsdef_BD2_def, sizeof(obsdef_BD2));
-    memcpy(obsdef_IRN, obsdef_IRN_def, sizeof(obsdef_IRN));
-}
-
-/* set observation definition by frequency number array -----------------------
- * rearrange obsdef table so that freq_nums[0..MAXFREQ-1] appear at indices
- * 0,1,2,... — used to apply pos2-sig* signal selection options.
- * args   : int    sys         I   satellite system (SYS_GPS,SYS_CMP,...)
- *          const int *freq_nums I  array of frequency numbers (1 x MAXFREQ)
- * return : none
- *-----------------------------------------------------------------------------*/
-extern void set_obsdef(int sys, const int* freq_nums) {
-    obsdef_t* obsdef;
+/* helper: frequency number of slot i of a system in a plan ------------------
+ * a NULL plan, or one never built, is the default layout; -1: unknown system */
+static int sigplan_slot_fn(const mrtk_sigplan_t* plan, int sys, int i) {
     const obsdef_t* def;
-    obsdef_t obsdef0 = {0};
+    int row = sigplan_row(sys);
+
+    if (row < 0 || !(def = get_obsdef(sys))) {
+        return -1;
+    }
+    return (plan && plan->set) ? plan->freq_num[row][i] : def[i].freq_num;
+}
+/* default signal plan -------------------------------------------------------*/
+extern void mrtk_sigplan_default(mrtk_sigplan_t* plan) {
+    static const int sys_list[MRTK_SIGPLAN_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS,
+                                                    SYS_SBS, SYS_CMP, SYS_IRN, SYS_BD2};
+    const obsdef_t* def;
     int i, j;
 
-    save_obsdef_defaults();
+    memset(plan, 0, sizeof(*plan));
+    for (i = 0; i < MRTK_SIGPLAN_NSYS; i++) {
+        def = get_obsdef(sys_list[i]);
+        for (j = 0; j < MAXFREQ; j++) {
+            plan->freq_num[sigplan_row(sys_list[i])][j] = (uint8_t)def[j].freq_num;
+        }
+    }
+    plan->set = 1;
+}
+/* select the bands of a system by frequency number array ---------------------
+ * slot i of the system gets band freq_nums[i] (#186: from the default table,
+ * not the current plan, so selections do not stack and a band trimmed by an
+ * earlier selection can come back).
+ * args   : mrtk_sigplan_t *plan  IO  signal plan
+ *          int    sys            I   satellite system (SYS_GPS,SYS_CMP,...)
+ *          const int *freq_nums  I   array of frequency numbers (1 x MAXFREQ)
+ * return : none
+ *-----------------------------------------------------------------------------*/
+extern void set_obsdef(mrtk_sigplan_t* plan, int sys, const int* freq_nums) {
+    const obsdef_t* def;
+    int i, j, row;
 
-    if (!(obsdef = get_obsdef(sys)) || !(def = get_obsdef_default(sys))) {
+    if (!plan->set) {
+        mrtk_sigplan_default(plan);
+    }
+    if ((row = sigplan_row(sys)) < 0 || !(def = get_obsdef(sys))) {
         return;
     }
-    /* #186: rebuild from the pristine defaults (not the current table) so a band
-       trimmed by a previous selection can still be restored — idempotent. On the
-       first call the defaults equal the current table, so the result is
-       bit-identical to the historical in-place behaviour. */
     for (i = 0; i < MAXFREQ; i++) {
-        obsdef[i] = obsdef0;
-    }
-    for (i = 0; i < MAXFREQ; i++) {
+        plan->freq_num[row][i] = 0;
         for (j = 0; j < MAXFREQ; j++) {
             if (def[j].freq_num == freq_nums[i]) {
+                plan->freq_num[row][i] = (uint8_t)def[j].freq_num;
                 break;
             }
         }
-        if (j == MAXFREQ) {
-            continue;
-        }
-        obsdef[i].freq_num = def[j].freq_num;
-        obsdef[i].freq_hz = def[j].freq_hz;
     }
 }
-/* apply PPP signal selection options to obsdef tables -----------------------
- * rearrange obsdef tables based on pppsig[] options for madocalib PPP engine.
- * args   : const int *pppsig  I   signal selection [0]GPS,[1]QZS,[2]GAL,
+/* apply PPP signal selection options to a signal plan ----------------------
+ * select the bands of the plan by pppsig[] options for madocalib PPP engine.
+ * args   : mrtk_sigplan_t *plan IO signal plan
+ *          const int *pppsig  I   signal selection [0]GPS,[1]QZS,[2]GAL,
  *                                 [3]BDS2,[4]BDS3 (from prcopt_t.pppsig)
  * return : none
  *-----------------------------------------------------------------------------*/
-extern void apply_pppsig(const int* pppsig) {
+extern void apply_pppsig(mrtk_sigplan_t* plan, const int* pppsig) {
     static const int fn_l1l2[MAXFREQ] = {1, 2, 0, 0, 0, 0, 0};
     static const int fn_l1l5[MAXFREQ] = {1, 5, 0, 0, 0, 0, 0};
     static const int fn_l1l2l5[MAXFREQ] = {1, 2, 5, 0, 0, 0, 0};
@@ -592,67 +567,67 @@ extern void apply_pppsig(const int* pppsig) {
     /* GPS signal selection */
     switch (pppsig[0]) {
         case 0:
-            set_obsdef(SYS_GPS, fn_l1l2);
+            set_obsdef(plan, SYS_GPS, fn_l1l2);
             break;
         case 1:
-            set_obsdef(SYS_GPS, fn_l1l5);
+            set_obsdef(plan, SYS_GPS, fn_l1l5);
             break;
         case 2:
-            set_obsdef(SYS_GPS, fn_l1l2l5);
+            set_obsdef(plan, SYS_GPS, fn_l1l2l5);
             break;
     }
     /* QZS signal selection */
     switch (pppsig[1]) {
         case 0:
-            set_obsdef(SYS_QZS, fn_l1l5);
+            set_obsdef(plan, SYS_QZS, fn_l1l5);
             break;
         case 1:
-            set_obsdef(SYS_QZS, fn_l1l2);
+            set_obsdef(plan, SYS_QZS, fn_l1l2);
             break;
         case 2:
-            set_obsdef(SYS_QZS, fn_l1l5l2);
+            set_obsdef(plan, SYS_QZS, fn_l1l5l2);
             break;
     }
     /* GAL signal selection */
     switch (pppsig[2]) {
         case 0:
-            set_obsdef(SYS_GAL, fn_e1e5a);
+            set_obsdef(plan, SYS_GAL, fn_e1e5a);
             break;
         case 1:
-            set_obsdef(SYS_GAL, fn_e1e5b);
+            set_obsdef(plan, SYS_GAL, fn_e1e5b);
             break;
         case 2:
-            set_obsdef(SYS_GAL, fn_e1e6);
+            set_obsdef(plan, SYS_GAL, fn_e1e6);
             break;
         case 3:
-            set_obsdef(SYS_GAL, fn_e1e5ae5be6);
+            set_obsdef(plan, SYS_GAL, fn_e1e5ae5be6);
             break;
         case 4:
-            set_obsdef(SYS_GAL, fn_e1e5ae6e5b);
+            set_obsdef(plan, SYS_GAL, fn_e1e5ae6e5b);
             break;
     }
     /* BDS-2 signal selection */
     switch (pppsig[3]) {
         case 0:
-            set_obsdef(SYS_BD2, fn_b1b3);
+            set_obsdef(plan, SYS_BD2, fn_b1b3);
             break;
         case 1:
-            set_obsdef(SYS_BD2, fn_b1b2i);
+            set_obsdef(plan, SYS_BD2, fn_b1b2i);
             break;
         case 2:
-            set_obsdef(SYS_BD2, fn_b1b3b2i);
+            set_obsdef(plan, SYS_BD2, fn_b1b3b2i);
             break;
     }
     /* BDS-3 signal selection */
     switch (pppsig[4]) {
         case 0:
-            set_obsdef(SYS_CMP, fn_b1b3);
+            set_obsdef(plan, SYS_CMP, fn_b1b3);
             break;
         case 1:
-            set_obsdef(SYS_CMP, fn_b1b2a);
+            set_obsdef(plan, SYS_CMP, fn_b1b2a);
             break;
         case 2:
-            set_obsdef(SYS_CMP, fn_b1b3b2a);
+            set_obsdef(plan, SYS_CMP, fn_b1b3b2a);
             break;
     }
 }
@@ -667,40 +642,42 @@ extern void apply_pppsig(const int* pppsig) {
  * upstream so cssr2osr's GAL slot-1 skip and QZS L2 default select the same
  * ambiguities as claslib.
  *-----------------------------------------------------------------------------*/
-extern void apply_claslib_ppprtk_obsdef(void) {
+extern void apply_claslib_ppprtk_obsdef(mrtk_sigplan_t* plan) {
     static const int fn_gps_clas[MAXFREQ] = {1, 2, 5, 0, 0, 0, 0};
     static const int fn_gal_clas[MAXFREQ] = {1, 0, 5, 6, 7, 8, 0};
     static const int fn_qzs_clas[MAXFREQ] = {1, 2, 5, 6, 0, 0, 0};
 
-    set_obsdef(SYS_GPS, fn_gps_clas);
-    set_obsdef(SYS_GAL, fn_gal_clas);
-    set_obsdef(SYS_QZS, fn_qzs_clas);
+    set_obsdef(plan, SYS_GPS, fn_gps_clas);
+    set_obsdef(plan, SYS_GAL, fn_gal_clas);
+    set_obsdef(plan, SYS_QZS, fn_qzs_clas);
+    plan->qzs_l1_claslib = 1;
 }
 /* convert frequency index to frequency number --------------------------------
  * args   : int    sys        I   satellite system
  *          int    freq_idx   I   frequency index (0,1,2,...)
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
  * return : frequency number (1,2,5,6,7,...) or 0 on error
  *-----------------------------------------------------------------------------*/
-extern int freq_idx2freq_num(int sys, int freq_idx) {
-    obsdef_t* obsdef = get_obsdef(sys);
-    if (!obsdef || freq_idx < 0 || MAXFREQ <= freq_idx) {
+extern int freq_idx2freq_num(int sys, int freq_idx, const mrtk_sigplan_t* plan) {
+    int fn;
+    if (freq_idx < 0 || MAXFREQ <= freq_idx || (fn = sigplan_slot_fn(plan, sys, freq_idx)) < 0) {
         return 0;
     }
-    return obsdef[freq_idx].freq_num;
+    return fn;
 }
 /* convert frequency number to frequency index --------------------------------
  * args   : int    sys        I   satellite system
  *          int    freq_num   I   frequency number (1,2,5,6,7,...)
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
  * return : frequency index (0,1,2,...) or -1 on error
  *-----------------------------------------------------------------------------*/
-extern int freq_num2freq_idx(int sys, int freq_num) {
-    obsdef_t* obsdef = get_obsdef(sys);
+extern int freq_num2freq_idx(int sys, int freq_num, const mrtk_sigplan_t* plan) {
     int i;
-    if (!obsdef || freq_num <= 0) {
+    if (freq_num <= 0) {
         return -1;
     }
     for (i = 0; i < MAXFREQ; i++) {
-        if (obsdef[i].freq_num == freq_num) {
+        if (sigplan_slot_fn(plan, sys, i) == freq_num) {
             return i;
         }
     }
@@ -710,14 +687,20 @@ extern int freq_num2freq_idx(int sys, int freq_num) {
  * args   : int    sys        I   satellite system
  *          int    freq_num   I   frequency number (1,2,5,6,7,...)
  *          int    fcn        I   GLONASS frequency channel number (-7..6)
- * return : carrier frequency (Hz) or 0.0 on error
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
+ * return : carrier frequency (Hz) or 0.0 on error or if the band has no slot
+ *          in the plan
  *-----------------------------------------------------------------------------*/
-extern double freq_num2freq(int sys, int freq_num, int fcn) {
+extern double freq_num2freq(int sys, int freq_num, int fcn, const mrtk_sigplan_t* plan) {
     const double dfrq_glo[] = {DFRQ1_GLO, DFRQ2_GLO, 0.0};
-    obsdef_t* obsdef = get_obsdef(sys);
+    const obsdef_t* obsdef;
     double freq = 0.0, dfrq = 0.0;
     int i;
-    if (!obsdef || freq_num <= 0) {
+
+    /* a band without a slot has no frequency: several decoders place codes
+       without consulting the plan and rely on this to drop them (#600) */
+    obsdef = get_obsdef(sys);
+    if (!obsdef || freq_num <= 0 || freq_num2freq_idx(sys, freq_num, plan) < 0) {
         return 0.0;
     }
 
@@ -773,10 +756,11 @@ extern int freq_num2ant_idx(int sys, int freq_num) {
 /* convert frequency index to antenna PCV index --------------------------------
  * args   : int    sys        I   satellite system
  *          int    freq_idx   I   frequency index (0,1,2,...)
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
  * return : antenna PCV index (0..NFREQPCV-1)
  *-----------------------------------------------------------------------------*/
-extern int freq_idx2ant_idx(int sys, int freq_idx) {
-    int fn = freq_idx2freq_num(sys, freq_idx);
+extern int freq_idx2ant_idx(int sys, int freq_idx, const mrtk_sigplan_t* plan) {
+    int fn = freq_idx2freq_num(sys, freq_idx, plan);
     return freq_num2ant_idx(sys, fn);
 }
 /* satellite id to satellite number --------------------------------------------

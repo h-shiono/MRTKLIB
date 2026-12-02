@@ -154,8 +154,8 @@ on read paths.
 
 ### P-20 — Never hardcode frequency slot indices
 
-The obsdef array can be reordered. For example, `apply_pppsig()` reshuffles
-obsdef for MADOCA-style signal selection. Code such as:
+The slot layout (signal plan, `mrtk_sigplan_t`) can be reordered. For example,
+`apply_pppsig()` reshuffles it for MADOCA-style signal selection. Code such as:
 
 ```c
 if (f == 1 && sys == SYS_GAL) continue;   /* WRONG */
@@ -176,6 +176,19 @@ The signature is `int code2freq_num(uint8_t code)` — a single code argument; n
 Under the default obsdef order for QZS, slot 0 is L1, **slot 1 is L5** (not L2),
 and slot 2 is L2. Do not rely on any specific slot mapping without a runtime
 lookup.
+
+The plan is per solver (#600): `mrtk_apply_obsdef()` builds it into
+`prcopt_t.sigplan`, `postpos()` / `rtksvrstart()` copy it into their `nav_t`
+and into each decoder's `raw_t.nav` / `rtcm_t.nav`, and the slot lookups
+(`code2freq_idx()`, `freq_idx2freq_num()`, `freq_num2freq_idx()`,
+`freq_idx2ant_idx()`, `getcodepri()`) take that plan. Pass the `nav->sigplan`
+of the solver or decoder at hand, not `NULL`: a `NULL` or never-built plan is the
+default layout, so a new decoder context or application `nav_t` that does not
+get the run's plan places observations in the wrong slots without any error.
+Carrier frequencies (`code2freq()`, `sat2freq()`, `freq_num2freq()`) follow the
+plan too: a band without a slot has no frequency (0), which is what drops the
+codes that some decoders (legacy RTCM3 1004/1012, rt17, crescent) place
+without consulting the plan.
 
 ### P-21 — `nav->eph[]` is time-sorted, not satellite-indexed
 

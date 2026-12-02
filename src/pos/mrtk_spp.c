@@ -906,7 +906,7 @@ static int estvel(const obsd_t* obs, int n, const double* rs, const double* dts,
 int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const prcopt_t* opt, sol_t* sol, double* azel,
            ssat_t* ssat, char* msg) {
     prcopt_t opt_ = *opt;
-    mrtk_sigplan_t plan;
+    const mrtk_sigplan_t* plan = &nav->sigplan;
     double *rs, *dts, *var, *azel_, *resp;
     int i, stat, vsat[MAXOBS] = {0}, svh[MAXOBS], slip[MAXOBS] = {0};
     double prev_rr[3];
@@ -930,9 +930,6 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
     sol->time = obs[0].time;
     msg[0] = '\0';
 
-    /* until #600 the plan is the obsdef layout of the process */
-    mrtk_sigplan_from_obsdef(&plan);
-
     rs = mat(6, n);
     dts = mat(2, n);
     var = mat(1, n);
@@ -954,19 +951,19 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
     satposs(sol->time, obs, n, nav, opt_.sateph, rs, dts, var, svh);
 
     /* estimate receiver position with pseudorange */
-    stat = estpos(obs, n, rs, dts, var, svh, nav, &opt_, &plan, sol, azel_, vsat, resp, msg);
+    stat = estpos(obs, n, rs, dts, var, svh, nav, &opt_, plan, sol, azel_, vsat, resp, msg);
 
     /* RAIM FDE */
     if (!stat && n >= 6 && opt->posopt[4]) {
-        stat = raim_fde(obs, n, rs, dts, var, svh, nav, &opt_, &plan, sol, azel_, vsat, resp, msg);
+        stat = raim_fde(obs, n, rs, dts, var, svh, nav, &opt_, plan, sol, azel_, vsat, resp, msg);
     }
     /* #116 P4: cycle-slip detection so TDCP only uses slip-free phase */
     if (opt_.tdcp == 1 && ssat) {
-        spp_detslp(obs, n, ssat, opt_.thresdop, &plan, slip);
+        spp_detslp(obs, n, ssat, opt_.thresdop, plan, slip);
     }
     /* estimate receiver velocity (TDCP primary, Doppler fallback) */
     if (stat) {
-        int velok = estvel(obs, n, rs, dts, nav, &opt_, &plan, sol, azel_, vsat, ssat, slip);
+        int velok = estvel(obs, n, rs, dts, nav, &opt_, plan, sol, azel_, vsat, ssat, slip);
 
         /* #116 P4b: TDCP jump-rejection — drop epochs whose code position change
          * disagrees with the TDCP-derived displacement (velocity * dt). Catches
@@ -1006,7 +1003,7 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
             int f;
             ssat[obs[i].sat - 1].azel[0] = azel_[i * 2];
             ssat[obs[i].sat - 1].azel[1] = azel_[1 + i * 2];
-            ssat[obs[i].sat - 1].snr[0] = obsSNR(obs + i, &plan, 0);
+            ssat[obs[i].sat - 1].snr[0] = obsSNR(obs + i, plan, 0);
             /* #116 P4: store carrier phase for next-epoch TDCP / slip detection
              * (unconditional — keep continuity even for this epoch's unused sats).
              * Private spt/sph slots: writing pt[0]/ph[0] here clobbered the
@@ -1014,7 +1011,7 @@ int pntpos(mrtk_ctx_t* ctx, const obsd_t* obs, int n, const nav_t* nav, const pr
              * detslp_ll/detslp_dop in relative RTK and detslp_dop in PPP
              * (issue #318). */
             for (f = 0; f < NFREQ; f++) {
-                ssat[obs[i].sat - 1].sph[f] = obsL(obs + i, &plan, f);
+                ssat[obs[i].sat - 1].sph[f] = obsL(obs + i, plan, f);
                 ssat[obs[i].sat - 1].spt[f] = obs[i].time;
             }
             if (!vsat[i]) {

@@ -839,7 +839,7 @@ static int actualdist(gtime_t time, obs_t* obs, nav_t* nav, const double* x) {
  * assigns signal codes, this function scales D[0] by frequency ratio to fill
  * D[j] for each active signal.
  */
-static void fill_doppler(obs_t* obs) {
+static void fill_doppler(obs_t* obs, const mrtk_sigplan_t* plan) {
     int i, j;
     for (i = 0; i < obs->n; i++) {
         float d0 = obs->data[i].D[0];
@@ -852,7 +852,7 @@ static void fill_doppler(obs_t* obs) {
                 obs->data[i].D[j] = 0.0f;
                 continue;
             }
-            freq = code2freq(satsys(obs->data[i].sat, NULL), obs->data[i].code[j], 0);
+            freq = code2freq(satsys(obs->data[i].sat, NULL), obs->data[i].code[j], 0, plan);
             obs->data[i].D[j] = (freq > 0.0) ? (float)(d0 * freq / FREQ1) : 0.0f;
         }
     }
@@ -1327,6 +1327,10 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
         fprintf(stderr, "Failed to initialize raw_t.\n");
         goto cleanup;
     }
+    /* signal plan of the run (#600): the OSR engine and the decoders */
+    nav->sigplan = prcopt.sigplan;
+    rtcm->nav.sigplan = prcopt.sigplan;
+    raw_sbf->nav.sigplan = prcopt.sigplan;
 
     /* read navigation files (optional, bootstrap only) */
     for (i = 0; i < nnav; i++) {
@@ -1601,7 +1605,7 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
                     apply_sig_remap(&obs);
 
                     /* scale L1 Doppler to per-frequency for MSM7 rate fields */
-                    fill_doppler(&obs);
+                    fill_doppler(&obs, &nav->sigplan);
 
                     if (obs.n > 0) {
                         int bytes = encode_and_send_rtcm3(&strm_out, rtcm, &obs, nav, user_pos);

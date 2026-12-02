@@ -384,7 +384,7 @@ static int sig2code(int sys, int sigtype) {
  * notes  : refer [1][3]
  *-----------------------------------------------------------------------------*/
 static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int* plock, int* clock, int* parity,
-                             int* halfc) {
+                             int* halfc, const mrtk_sigplan_t* plan) {
     int satsys, sigtype, idx = -1;
 
     *code = CODE_NONE;
@@ -422,7 +422,7 @@ static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int
             trace(NULL, 2, "oem4 unknown system: sys=%d\n", satsys);
             return -1;
     }
-    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(*sys, *code)) < 0) {
+    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(*sys, *code, plan)) < 0) {
         trace(NULL, 2, "oem4 signal type error: sys=%d sigtype=%d\n", *sys, sigtype);
         return -1;
     }
@@ -514,7 +514,8 @@ static int decode_rangecmpb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 24) {
-        if ((idx = decode_track_stat(U4(p), &sys, &code, &track, &plock, &clock, &parity, &halfc)) < 0) {
+        if ((idx = decode_track_stat(U4(p), &sys, &code, &track, &plock, &clock, &parity, &halfc, &raw->nav.sigplan)) <
+            0) {
             continue;
         }
         prn = U1(p + 17);
@@ -613,7 +614,8 @@ static int decode_rangeb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 44) {
-        if ((idx = decode_track_stat(U4(p + 40), &sys, &code, &track, &plock, &clock, &parity, &halfc)) < 0) {
+        if ((idx = decode_track_stat(U4(p + 40), &sys, &code, &track, &plock, &clock, &parity, &halfc,
+                                     &raw->nav.sigplan)) < 0) {
             continue;
         }
         prn = U2(p);

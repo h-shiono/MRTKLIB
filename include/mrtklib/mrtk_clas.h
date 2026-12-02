@@ -1319,9 +1319,12 @@ int clas_osr_corrmeas(const obsd_t* obs, nav_t* nav, const double* pos, const do
  * @param[in] code   Observation code (CODE_???)
  * @param[in] pbias  Phase biases of the satellite indexed by signal mode - 1
  *                   (nav->ssr_ch[ch][sat-1].pbias)
+ * @param[in] plan   Signal plan of the solver (nav->sigplan), for the band of
+ *                   a code
  * @return CLAS signal mode (CODE_???) indexing ssr_t pbias/cbias/discnt, 0 if none
  */
-int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias);
+int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias,
+                        const mrtk_sigplan_t* plan);
 
 /**
  * @brief Initialize OSR conversion context.
