@@ -851,6 +851,7 @@ add_test(NAME rtkrcv_rt
 )
 set_tests_properties(rtkrcv_rt PROPERTIES
     FIXTURES_REQUIRED regression_data
+    FIXTURES_SETUP    rtkrcv_rt_out
     TIMEOUT           300
     LABELS            "regression;realtime"
 )
@@ -864,7 +865,7 @@ set_tests_properties(rtkrcv_rt PROPERTIES
 # PRN 209, not the PRN 204 of the SBF.
 set(_MALIB_TWIN ${CMAKE_BINARY_DIR}/malib_twin)
 add_test(NAME malib_ppp_twin_inputs
-    COMMAND bash -c "mkdir -p \"$2\" && \
+    COMMAND bash -c "mkdir -p \"$2\" && rm -f \"$2\"/rover.* \"$2\"/mdc.* && \
         \"$1\" convert -r sbf -o \"$2/rover.obs\" -n \"$2/rover.nav\" \"$3\" >\"$2/convert.log\" 2>&1 || { tail -5 \"$2/convert.log\"; exit 1; } ; \
         \"$1\" l6extract -no-has -no-b2b -o \"$2/mdc\" \"$4\" && \
         test -s \"$2/rover.obs\" && test -s \"$2/rover.nav\" && test -s \"$2/mdc.204.l6e\"" _
@@ -2672,8 +2673,7 @@ add_test(NAME rtkrcv_rt_sat_usage_check
         --require-code
 )
 set_tests_properties(rtkrcv_rt_sat_usage_check PROPERTIES
-    DEPENDS           rtkrcv_rt
-    FIXTURES_REQUIRED malib_ppp_twin_out
+    FIXTURES_REQUIRED "rtkrcv_rt_out;malib_ppp_twin_out"
     LABELS  "regression;realtime"
 )
 
