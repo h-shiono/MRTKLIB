@@ -544,6 +544,7 @@ static int decode_measepoch(raw_t* raw) {
         }
     }
     raw->obs.n = n;
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode SBF GNSS measurements extra info -----------------------------------*/
@@ -1844,7 +1845,8 @@ static int sync_sbf(uint8_t* buff, uint8_t data) {
  *          -GL1L   : select 1L for GPS L1 (default: 1C)
  *          -GL2L   : select 2L for GPS L2 (default: 2W)
  *          -RL1P   : select 1P for GLO G1 (default: 1C)
- *          -RL2C   : select 2C for GLO G2 (default: 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -JL1L   : select 1L for QZS L1 (default: 1C)
  *          -JL1Z   : select 1Z for QZS L1 (default: 1C)
  *          -CL1P   : select 1P for BDS B1 (default: 2I)

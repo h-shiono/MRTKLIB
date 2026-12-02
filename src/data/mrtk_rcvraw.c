@@ -16,6 +16,7 @@
 #include "mrtklib/mrtk_rcvraw.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1694,6 +1695,32 @@ extern int decode_qzss_l6frame(rtcm_t* rtcm, int is_l6d, double tag) {
             return 0;
     }
 }
+/* GLONASS L2 code of the second-frequency slot (#665) -----------------------
+ * L2C/A first, L2P when the satellite has no L2C/A (getcodepri() order), for
+ * decoders that place L2P in the slot and L2C/A in an extended slot (SBF,
+ * NovAtel, Javad). A GLONASS L2 code listed in [positioning].signals takes
+ * precedence over the receiver options -RL2C / -RL2P. A slot whose code
+ * changed gets LLI_SLIP (raw->selcode).
+ * args   : raw_t  *raw      IO  receiver raw data (obs of the epoch)
+ * return : none
+ *-----------------------------------------------------------------------------*/
+extern void mrtk_raw_selglol2(raw_t* raw) {
+    char opt[sizeof(raw->opt) + 16] = "";
+    const char* obs;
+    int i, slot = code2freq_idx(SYS_GLO, CODE_L2C, &raw->nav.sigplan);
+
+    if (raw->sigcfg_set) {
+        for (i = 0; i < raw->sigcfg[1].nsig; i++) { /* sigcfg[1]: GLONASS */
+            if (raw->sigcfg[1].sig[i].band == MRTK_BAND_GLO_G2 && raw->sigcfg[1].sig[i].preferred_code &&
+                *(obs = code2obs(raw->sigcfg[1].sig[i].preferred_code))) {
+                snprintf(opt, sizeof(opt), "-RL%s ", obs);
+                break;
+            }
+        }
+    }
+    strcat(opt, raw->opt);
+    mrtk_obs_selcode(raw->obs.data, raw->obs.n, SYS_GLO, slot, opt, &raw->nav.sigplan, raw->selcode);
+}
 /* initialize receiver raw data control ----------------------------------------
  * initialize receiver raw data control struct and reallocate observation and
  * epheris buffer
@@ -1741,6 +1768,7 @@ extern int init_raw(raw_t* raw, int format) {
     raw->opt[0] = '\0';
     memset(raw->sigcfg, 0, sizeof(raw->sigcfg)); /* #189: default = no sigcfg (legacy -R/-G path) */
     raw->sigcfg_set = 0;
+    memset(raw->selcode, 0, sizeof(raw->selcode));
     raw->format = -1;
 
     raw->obs.data = NULL;

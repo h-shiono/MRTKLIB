@@ -111,9 +111,21 @@ typedef struct {
     char opt[256];                          /**< receiver dependent options */
     mrtk_sigcfg_t sigcfg[MRTK_NSYS]; /**< #189: per-constellation signal config (drives decoder code selection) */
     int sigcfg_set;                  /**< #189: 1 if sigcfg is configured (else fall back to opt/-Rxxx defaults) */
-    int format;                      /**< receiver stream format */
-    void* rcv_data;                  /**< receiver dependent data */
+    uint8_t selcode[MAXSAT][NFREQ + NEXOBS]; /**< #665: last code of each slot under mrtk_obs_selcode() */
+    int format;                              /**< receiver stream format */
+    void* rcv_data;                          /**< receiver dependent data */
 } raw_t;
+
+/**
+ * @brief Select the GLONASS L2 code of the second-frequency slot (#665).
+ *
+ * L2C/A first, L2P when the satellite has no L2C/A, per satellite of the
+ * epoch in raw->obs. A GLONASS L2 code listed in [positioning].signals
+ * (raw->sigcfg) takes precedence over the receiver options -RL2C / -RL2P. A
+ * slot whose code changed since the last epoch gets LLI_SLIP.
+ * @param[in,out] raw  Receiver raw data control struct
+ */
+void mrtk_raw_selglol2(raw_t* raw);
 
 /*============================================================================
  * Core Raw Data Functions

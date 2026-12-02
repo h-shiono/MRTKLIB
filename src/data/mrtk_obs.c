@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_nav.h"
 #include "mrtklib/mrtk_opt.h"
 #include "mrtklib/mrtk_trace.h"
@@ -348,6 +349,78 @@ extern int getcodepri(int sys, uint8_t code, const char* opt, const mrtk_sigplan
         }
     }
     return 0;
+}
+/* swap the observations of two slots of a record ----------------------------*/
+static void swap_slot(obsd_t* d, int i, int j) {
+    double tmp;
+    float tmpf;
+    uint16_t tmps;
+    uint8_t tmpc;
+
+    tmp = d->L[i], d->L[i] = d->L[j], d->L[j] = tmp;
+    tmp = d->P[i], d->P[i] = d->P[j], d->P[j] = tmp;
+    tmpf = d->D[i], d->D[i] = d->D[j], d->D[j] = tmpf;
+    tmps = d->SNR[i], d->SNR[i] = d->SNR[j], d->SNR[j] = tmps;
+    tmpc = d->LLI[i], d->LLI[i] = d->LLI[j], d->LLI[j] = tmpc;
+    tmpc = d->code[i], d->code[i] = d->code[j], d->code[j] = tmpc;
+}
+/* select the highest-priority code of a slot's band ---------------------------
+ * swap the extended-slot observation with the highest code priority of the
+ * band of slot into slot, per satellite. Decoders that place one code of the
+ * band in the slot and the others in extended slots call it per epoch, so the
+ * slot follows the priority table (getcodepri(), -xLnn options), with a
+ * lower-priority code taking the slot when the satellite has no other.
+ * args   : obsd_t *data     IO  observation data records
+ *          int     n        I   number of records
+ *          int     sys      I   system (SYS_???)
+ *          int     slot     I   frequency slot (0..NFREQ-1)
+ *          char   *opt      I   code options (NULL: no option)
+ *          mrtk_sigplan_t *plan I signal plan (NULL: default layout)
+ *          uint8_t (*prev)[] IO last code per satellite and slot (NULL: none);
+ *                              a slot of the band whose code changed gets
+ *                              LLI_SLIP (a different signal, no continuity)
+ * return : none
+ *-----------------------------------------------------------------------------*/
+extern void mrtk_obs_selcode(obsd_t* data, int n, int sys, int slot, const char* opt, const mrtk_sigplan_t* plan,
+                             uint8_t (*prev)[NFREQ + NEXOBS]) {
+    obsd_t* d;
+    int i, k, best, pri, pri_best;
+
+    if (slot < 0 || slot >= NFREQ) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        d = data + i;
+        if (satsys(d->sat, NULL) != sys) {
+            continue;
+        }
+        best = slot;
+        pri_best = d->code[slot] ? getcodepri(sys, d->code[slot], opt, plan) : 0;
+        for (k = NFREQ; k < NFREQ + NEXOBS; k++) {
+            if (!d->code[k] || code2freq_idx(sys, d->code[k], plan) != slot) {
+                continue;
+            }
+            if ((pri = getcodepri(sys, d->code[k], opt, plan)) > pri_best) {
+                best = k;
+                pri_best = pri;
+            }
+        }
+        if (best != slot) {
+            swap_slot(d, slot, best);
+        }
+        if (!prev || d->sat <= 0 || d->sat > MAXSAT) {
+            continue;
+        }
+        for (k = 0; k < NFREQ + NEXOBS; k++) {
+            if (!d->code[k] || (k != slot && (k < NFREQ || code2freq_idx(sys, d->code[k], plan) != slot))) {
+                continue;
+            }
+            if (prev[d->sat - 1][k] && prev[d->sat - 1][k] != d->code[k]) {
+                d->LLI[k] |= LLI_SLIP;
+            }
+            prev[d->sat - 1][k] = d->code[k];
+        }
+    }
 }
 /* sort and unique observation data --------------------------------------------
  * sort and unique observation data by time, rcv, sat

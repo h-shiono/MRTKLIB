@@ -147,7 +147,7 @@ TOML section: `[positioning.ppp]`
 
 TOML section: `[signals]`
 
-> **Legacy preset form.** These per-constellation presets are the older, coarser signal-selection surface (no per-code control, no GLONASS entry). Prefer [`[positioning].signals`](#positioning) for new configurations; when `signals` is set it overrides this section. GLONASS L2 code selection (e.g. L2C/A vs L2P) can only be expressed via `[positioning].signals`.
+> **Legacy preset form.** These per-constellation presets are the older, coarser signal-selection surface (no per-code control, no GLONASS entry). Prefer [`[positioning].signals`](#positioning) for new configurations; when `signals` is set it overrides this section. GLONASS L2 code selection (e.g. L2C/A vs L2P) can only be expressed via `[positioning].signals`. Without it, GLONASS L2 is L2C/A first, L2P otherwise, in the RINEX reader (per file, from the header), RTCM3 MSM (per message) and the SBF / NovAtel / Javad / BINEX decoders (per satellite and epoch; a GLONASS L2 code listed in `signals` takes precedence) ([#665](https://github.com/h-shiono/MRTKLIB/issues/665)). `mrtk run` has no key for receiver options, so the legacy `-RL2P` (L2P first) applies to `mrtk convert -ro` and `mrtk relay -opt` only; in real time, list `R2P` in a full `signals` list instead.
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|

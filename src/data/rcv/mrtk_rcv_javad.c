@@ -361,6 +361,7 @@ static int flushobuf(raw_t* raw) {
         raw->obs.data[n++] = raw->obuf.data[i];
     }
     raw->obs.n = n;
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
 
     /* clear observation data buffer */
     for (i = 0; i < MAXOBS; i++) {
@@ -2313,7 +2314,8 @@ static void clearbuff(raw_t* raw) {
  *          -GL1X   : select 1X for GPS L1 (default 1C)
  *          -GL2X   : select 2X for GPS L2 (default 2W)
  *          -RL1P   : select 1C for GLO G1 (default 1C)
- *          -RL2C   : select 2C for GLO G2 (default 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -JL1Z   : select 1Z for QZS L1 (default 1C)
  *          -JL1X   : select 1X for QZS L1 (default 1C)
  *          -NOET   : discard epoch time message ET (::)
