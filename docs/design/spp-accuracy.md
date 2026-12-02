@@ -16,7 +16,7 @@
 ## 1. Background
 
 MRTKLIB's SPP is a faithful port of RTKLIB 2.4.3 `pntpos.c`, living in
-[`src/pos/mrtk_spp.c`](../../src/pos/mrtk_spp.c). It is a **per-epoch
+[`src/pos/mrtk_spp.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_spp.c). It is a **per-epoch
 weighted-least-squares (WLS) snapshot estimator** with these characteristics:
 
 - `estpos()` — pseudorange WLS, state `x[NX]` = position(3) + 7 inter-system
@@ -131,7 +131,7 @@ tolerances are never silently changed).
 ### 4.1 P0 baseline (measured 2026-05-24)
 
 The current SPP code path, measured on all six PPC-Dataset urban-driving runs
-via the new `single` benchmark mode (config: [`conf/benchmark/single.toml`](../../conf/benchmark/single.toml)
+via the new `single` benchmark mode (config: [`conf/benchmark/single.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/benchmark/single.toml)
 — single-frequency L1, Klobuchar iono, Saastamoinen tropo, broadcast ephemeris,
 elevation-only weighting, RAIM-FDE; first 60 epochs skipped for convergence):
 
@@ -171,7 +171,7 @@ These six rows are the fixed before/after reference for P1–P6.
 
 ### 4.2 P1 result (C/N0 weighting, measured 2026-05-24)
 
-P1 ([§5.8](#58-cn0-sigma-epsilon-weighting-p1)) was measured against the P0
+P1 ([§5.8](#58-cn0-sigma-epsilon-weighting-p1-implemented)) was measured against the P0
 baseline across a small `(snr_max, snr_error)` sweep (mean over the six runs):
 
 | Setting | <2 m rate | RMS 2D | p68 | p95 |
@@ -193,7 +193,7 @@ the tail. Per-run it is not uniform: a clear win on tokyo_run2 (<2 m
 This is exactly the designed division of labour: **C/N0 weighting moves the bulk,
 not the outlier tail** — the tail (the dominant P0 error) is the job of P2
 (robust residual re-weighting) and P3 (RAIM). C/N0 weighting is therefore
-**shipped but left default-off** (`snr_error = 0`) in [`single.toml`](../../conf/benchmark/single.toml);
+**shipped but left default-off** (`snr_error = 0`) in [`single.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/benchmark/single.toml);
 the enable decision is deferred until P2/P3, after which P1+P2 are evaluated
 together (the hybrid validated in Remote Sensing 12(16):2550).
 
@@ -270,7 +270,7 @@ of <2 m epochs rises by ~900. The residual extreme tail (a few worst urban
 epochs, visible in nagoya_run1's RMS) is the consistent-bias class that snapshot
 methods cannot catch — that is the remit of the temporal work (P4 TDCP / P6 EKF).
 
-P1+P2+P3 is therefore enabled together in [`single.toml`](../../conf/benchmark/single.toml);
+P1+P2+P3 is therefore enabled together in [`single.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/benchmark/single.toml);
 the library default (`prcopt_default`) keeps all three off, so non-benchmark and
 existing-test behaviour is bit-identical.
 
@@ -301,12 +301,12 @@ works precisely because the TDCP velocity is accurate (a noisy velocity would
 mis-reject and hurt) — but a direct velocity check against the reference
 `East/North/Up Velocity` columns is deferred tooling.
 
-All four (P1–P4) are enabled in [`single.toml`](../../conf/benchmark/single.toml);
+All four (P1–P4) are enabled in [`single.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/benchmark/single.toml);
 `prcopt_default` keeps them off (`tdcp=0`), so existing behaviour is bit-identical.
 
 ### 4.6 P6 investigated and reverted — the position EKF does not pay off here (2026-05-24)
 
-The loosely-coupled position EKF ([§5.1](#51-architecture-decision--reuse-rtk_t-for-pmode_single)) was
+The loosely-coupled position EKF ([§5.1](#51-architecture-decision-reuse-rtk_t-for-pmode_single)) was
 implemented (`spp_posfilt()`: `udpos()` CV/CA time update + `filter()` with the
 WLS position and TDCP velocity as measurements) and measured against P4:
 
@@ -421,7 +421,7 @@ Independently cross-reviewed (Codex), which reached the same conclusion.
 
 ### 5.1 Architecture decision — reuse `rtk_t` for `PMODE_SINGLE`
 
-> **Status: investigated and reverted ([§4.6](#46-p6-investigated-and-reverted--the-position-ekf-does-not-pay-off-here-2026-05-24)).**
+> **Status: investigated and reverted ([§4.6](#46-p6-investigated-and-reverted-the-position-ekf-does-not-pay-off-here-2026-05-24)).**
 > The loosely-coupled variant below was built and measured; it gave no gain and
 > diverged on the geodetic kinematic benchmark. Retained as design rationale for
 > a future tightly-coupled attempt on static/smartphone data.
@@ -429,29 +429,29 @@ Independently cross-reviewed (Codex), which reached the same conclusion.
 The decisive finding is that the EKF infrastructure SPP needs already exists and
 is already wired into the SPP code path:
 
-- [`rtkpos()`](../../src/pos/mrtk_rtkpos.c) owns a **persistent `rtk_t`**
+- [`rtkpos()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c) owns a **persistent `rtk_t`**
   (`rtk->x`, `rtk->P`, `rtk->ssat`, `rtk->tt`) across epochs.
 - For `PMODE_SINGLE`, `rtkpos()` already calls `pntpos()` **with `rtk->ssat`**,
   so the per-satellite phase-history slots (`ssat.ph[]`, `ssat.pt[]`) used by
   TDCP are already reachable.
 - The inter-epoch time delta `rtk->tt` is already computed.
 - A constant-velocity / constant-acceleration position EKF (the kinematic
-  dynamics model) already exists in [`udpos()`](../../src/pos/mrtk_rtkpos.c)
+  dynamics model) already exists in [`udpos()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c)
   (`NP(opt) = 9` when `dynamics != 0`), with its state-transition matrix.
-- The Kalman primitives [`filter()`](../../src/core/mrtk_mat.c) and
+- The Kalman primitives [`filter()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/core/mrtk_mat.c) and
   `smoother()` are battle-tested across PPP/RTK/VRS.
 
 **Decision:** add an EKF path for `PMODE_SINGLE` inside `rtkpos()` that stores
 state in the existing persistent `rtk_t`, reusing the `udpos()`-style time
 update, `ssat` phase history, and `rtk->tt`. The snapshot `pntpos()` is **left
 unchanged** because it is still the initial-position seed for RTK/PPP/PPP-RTK/VRS
-([`mrtk_rtkpos.c` rover seed](../../src/pos/mrtk_rtkpos.c) and base seed). The
+([`mrtk_rtkpos.c` rover seed](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c) and base seed). The
 EKF is a parallel, gated path. The alternative — threading a new persistent SPP
 state struct through `pntpos()`, `postpos`, and `rtksvr` — duplicates what
 `rtk_t` already provides and was rejected.
 
 > Note: the realtime helper SPP call in
-> [`src/stream/mrtk_rtksvr.c`](../../src/stream/mrtk_rtksvr.c) passes
+> [`src/stream/mrtk_rtksvr.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/stream/mrtk_rtksvr.c) passes
 > `ssat = NULL`; it computes a throwaway base position, not the user solution,
 > and stays on the snapshot path. Only the `rtkpos()` `PMODE_SINGLE` user
 > solution is EKF-enabled.
@@ -477,14 +477,14 @@ x = [ rx ry rz | vx vy vz | ax ay az | cdt cddt | isb_glo isb_gal isb_bds3 ... ]
 
 ### 5.3 Pseudorange + Doppler measurement update
 
-A single [`filter()`](../../src/core/mrtk_mat.c) update stacks all measurement
+A single [`filter()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/core/mrtk_mat.c) update stacks all measurement
 rows:
 
 - **Pseudorange** rows constrain position / clock / ISB. The Jacobian and
   correction terms are lifted directly from
-  [`rescode()`](../../src/pos/mrtk_spp.c).
+  [`rescode()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_spp.c).
 - **Doppler** rows constrain velocity / clock-drift, lifted from
-  [`resdop()`](../../src/pos/mrtk_spp.c) (existing, validated logic).
+  [`resdop()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_spp.c) (existing, validated logic).
 
 ### 5.4 TDCP velocity + jump rejection (P4, implemented)
 
@@ -510,11 +510,11 @@ P6). Two pieces, plus the enabling infrastructure:
   so TDCP continuity survives.
 
 Gated by `[positioning] tdcp` (default off → bit-identical). Measured effect:
-[§4.5](#45-p4-result--tdcp-velocity--jump-rejection-measured-2026-05-24).
+[§4.5](#45-p4-result-tdcp-velocity-jump-rejection-measured-2026-05-24).
 
 ### 5.5 Common-mode clock-jump correction (P5)
 
-> **Status: deferred — no validation target in the available data ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc--confirmed-and-reverted-2026-05-25)).**
+> **Status: deferred — no validation target in the available data ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc-confirmed-and-reverted-2026-05-25)).**
 > PPC is geodetic (clocks do not step) and the GSDC `device_gnss.csv` source has
 > its clock already reconstructed (zero `HardwareClockDiscontinuityCount`
 > increments). P5 only bites on the raw `gnss_log.txt` smartphone path or a live
@@ -559,13 +559,13 @@ TDCP breaks on a single undetected slip, so detection is layered:
 
 - `obs.LLI[]` loss-of-lock bits.
 - Doppler-predicted vs. measured phase consistency (port/share
-  [`detslp_dop()`](../../src/pos/mrtk_ppp.c) logic).
+  [`detslp_dop()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_ppp.c) logic).
 - Geometry-free phase jump (dual-frequency,
-  [`detslp_gf()`](../../src/pos/mrtk_ppp.c) equivalent).
+  [`detslp_gf()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_ppp.c) equivalent).
 
 A satellite flagged as slipped drops only its TDCP row for that epoch; its
 pseudorange row is still used. The existing `detslp_*` helpers are `rtk_t`-bound
-file statics in [`mrtk_ppp.c`](../../src/pos/mrtk_ppp.c); sharing them with SPP
+file statics in [`mrtk_ppp.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_ppp.c); sharing them with SPP
 needs a small refactor to a common helper, designed at P4.
 
 ### 5.8 Pre-robust acceptance gate (P3, implemented)
@@ -585,8 +585,8 @@ is active only when `robust != "off"`, so the default path is unchanged.
 
 ### 5.8 C/N0 (Sigma-epsilon) weighting (P1, implemented)
 
-[`varerr()`](../../src/pos/mrtk_spp.c) gains an optional C/N0 term, identical in
-form to the RTK `varerr()` ([`mrtk_rtkpos.c`](../../src/pos/mrtk_rtkpos.c)):
+[`varerr()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_spp.c) gains an optional C/N0 term, identical in
+form to the RTK `varerr()` ([`mrtk_rtkpos.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c)):
 
 ```
 sigma^2 += (fact * err[6])^2 * 10^(0.1 * max(0, err[5] - CN0))
@@ -620,7 +620,7 @@ replacements** for the pseudorange path:
      over-constrain position (the update degenerates to pseudorange-only ≈ WLS);
   2. a **safety valve**: if an epoch has zero Doppler *and* zero TDCP rows, that
      epoch falls back to the snapshot WLS solution (mirroring the
-     `var > VAR_POS` reset already in [`udpos()`](../../src/pos/mrtk_rtkpos.c)).
+     `var > VAR_POS` reset already in [`udpos()`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c)).
 
 **Verification:** the P0 benchmark is rerun on Doppler-stripped observations and
 must reproduce the baseline metrics; this becomes a CI assertion.
@@ -733,14 +733,14 @@ primary, ○ corroborating / applied.
   (epoch-propagated, not a station webpage coordinate).
 - **`detslp_*` sharing.** Exact refactor to expose cycle-slip detection to SPP
   without disturbing PPP/RTK — settled at P4.
-- **demo5 clock-jump parity.** *Resolved ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc--confirmed-and-reverted-2026-05-25)):* demo5 has no
+- **demo5 clock-jump parity.** *Resolved ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc-confirmed-and-reverted-2026-05-25)):* demo5 has no
   smartphone clock-jump primitive to port — `pntpos.c` is clean and only `ppp.c`
   carries a day-boundary ambiguity reset. P5 deferred for want of a data source
   that actually exhibits common-mode clock jumps.
 - **IGG-III thresholds.** The `k0`/`k1` segment thresholds need tuning against
   the P0 baseline; start from the literature range and validate per [§4.1](#41-p0-baseline-measured-2026-05-24).
 - **Tightly-coupled SPP EKF (Stage B).** The only credible remaining accuracy
-  lever ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc--confirmed-and-reverted-2026-05-25)): a raw-pseudorange/Doppler EKF with clock + ISB states
+  lever ([§4.7](#47-p6-re-attempt-on-smartphone-data-gsdc-confirmed-and-reverted-2026-05-25)): a raw-pseudorange/Doppler EKF with clock + ISB states
   (§5.2/§5.3), able to absorb errors the loose post-filter cannot. Not pursued
   now; the residual tail is largely NLOS bias, which no filter fixes (needs
   3DMA / external aiding).
@@ -751,7 +751,7 @@ primary, ○ corroborating / applied.
 
 PPP-RTK/VRS computes a single-point fix every epoch (`pntpos`) that seeds and,
 on reset, re-seeds the CLAS/VRS filter position state `x[0..2]`
-([`mrtk_rtkpos.c`](../../src/pos/mrtk_rtkpos.c) seed block). On filter resets
+([`mrtk_rtkpos.c`](https://github.com/h-shiono/MRTKLIB/blob/main/src/pos/mrtk_rtkpos.c) seed block). On filter resets
 (obs-loss gap, persistent-FLOAT, large PPP-RTK↔SPP divergence) `udpos_ppp`
 re-initialises the position from this seed, and `resamb_LAMBDA` then builds its
 float vector — including the position states — from `rtk->x`. So a poor seed can

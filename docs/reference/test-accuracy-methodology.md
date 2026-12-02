@@ -123,7 +123,7 @@ upstream after accounting for known numerical divergence sources.
 MADOCA ranges are measured across internal LU / Accelerate / OpenBLAS builds
 of MRTKLIB against the internal-LU references; the tolerances are the same in
 every build. The PPP-AR checks also gate the integer-fix rate (Q = 1, at most
-−5 %; measured worst −3.4 %). See `_PPPAR_TOL` in [CMakeLists.txt](../CMakeLists.txt).
+−5 %; measured worst −3.4 %). See `_PPPAR_TOL` in [CMakeLists.txt](https://github.com/h-shiono/MRTKLIB/blob/main/CMakeLists.txt).
 
 ---
 
