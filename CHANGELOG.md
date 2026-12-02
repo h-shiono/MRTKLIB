@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- **Documentation site builds with Zensical instead of Material for MkDocs** ([#667](https://github.com/h-shiono/MRTKLIB/issues/667)). Material for MkDocs reaches end of life on 2027-05-05, and Zensical is its successor from the same team. `mkdocs.yml` is unchanged; `docs/requirements.txt` pins `zensical~=0.1.4` and the Pages workflow runs `zensical build --clean`. All 88 pages keep the same text. Search now uses Zensical's own engine, and minification is built in, so `mkdocs-minify-plugin` is gone. Zensical resolves relative paths in raw HTML and in links to non-Markdown files from the `.md` file, where MkDocs left them as written (relative to the page URL). Two places relied on the MkDocs behaviour and now use file-relative paths: the five `<img>` screenshots in `docs/hardware/cssr2rtcm3-mosaic-g5.md` and the Open API Reference button in `docs/reference/api.md`.
+
 - **Broken links fixed: 8 in-page anchors and 26 links to repository files** ([#667](https://github.com/h-shiono/MRTKLIB/issues/667)). Seven anchors in `docs/design/spp-accuracy.md` and one in `docs/guide/quickstart-clas.md` pointed at heading ids that do not exist (a doubled `-`, a missing `-implemented`, `l1-2` for `l12`). Links from the design notes, `docs/reference/test-accuracy-methodology.md` and the v0.6.5 / v0.6.6 release notes to files outside `docs/` (`src/`, `conf/`, `include/`, `scripts/`, `CMakeLists.txt`) are not part of the published site and returned 404; they now point at the files on GitHub.
 
 ## [v0.7.19] - 2026-11-30
