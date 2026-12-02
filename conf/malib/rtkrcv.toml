@@ -37,7 +37,9 @@ troposphere = "est-ztd" # (0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad)
 
 [ambiguity_resolution]
 mode = "continuous" # (0:off,1:continuous,2:instantaneous,3:fix-and-hold)
-systems = 1         # (1:gps+8:gal+16:qzs)
+# GPS + Galileo + QZSS: the wide-lane / narrow-lane search has too few
+# candidates with GPS alone and never passes the ratio test (#656).
+systems = 25 # (1:gps+8:gal+16:qzs)
 
 [ambiguity_resolution.thresholds]
 ratio = 3.0
