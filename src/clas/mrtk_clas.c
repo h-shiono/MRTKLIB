@@ -858,6 +858,12 @@ static void set_cssr_bank_pbias(clas_ctx_t* ctx, int ch, gtime_t time, int netwo
 static void set_cssr_latest_trop(clas_bank_ctrl_t* bank, gtime_t time, ssrn_t* ssrn, int network) {
     int i, j, sat;
 
+    /* only networks 1-12 of the grid definition are read back (get_close_trop());
+       14 is on air and has no row here (upstream sizes these for 32 networks) */
+    if (network < 1 || network >= CLAS_MAX_NETWORK) {
+        return;
+    }
+
     for (i = 0; i < ssrn->ngp; i++) {
         for (j = 0; j < ssrn->nsat[i]; j++) {
             if (ssrn->stec[i][j] != CSSR_INVALID_VALUE) {
@@ -921,6 +927,11 @@ static void set_cssr_bank_trop(clas_ctx_t* ctx, int ch, gtime_t time, ssrn_t* ss
         }
         memset(trop->gridnum, 0, sizeof(trop->gridnum));
         memset(trop->satnum, 0, sizeof(trop->satnum));
+    }
+    /* after the slot is taken, so the ring advances as with upstream's 32
+       network rows; only networks 1-12 are read back (get_close_trop()) */
+    if (network < 1 || network >= CLAS_MAX_NETWORK) {
+        return;
     }
 
     trop->gridnum[network - 1] = ssrn->ngp;
@@ -2562,7 +2573,9 @@ static int decode_cssr_grid(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
         ssrn->nsat[j] = 0;
     }
 
-    for (j = 0; j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13 and 14 are on
+       air and keep the zeroed positions, as in upstream claslib's 32 rows */
+    for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;
         ssrn->grid[j][2] = ctx->grid_pos[inet][j][2];
@@ -2848,7 +2861,9 @@ static int decode_cssr_atmos(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
         }
     }
 
-    for (j = 0; j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13 and 14 are on
+       air and keep the zeroed positions, as in upstream claslib's 32 rows */
+    for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;
         ssrn->grid[j][2] = ctx->grid_pos[inet][j][2];

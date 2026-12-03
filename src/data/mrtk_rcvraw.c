@@ -92,7 +92,7 @@ static uint32_t getbitu2(const uint8_t* buff, int p1, int l1, int p2, int l2) {
 }
 static int32_t getbits2(const uint8_t* buff, int p1, int l1, int p2, int l2) {
     if (getbitu(buff, p1, 1)) {
-        return (int32_t)((getbits(buff, p1, l1) << l2) + getbitu(buff, p2, l2));
+        return (int32_t)(((uint32_t)getbits(buff, p1, l1) << l2) + getbitu(buff, p2, l2));
     } else {
         return (int32_t)getbitu2(buff, p1, l1, p2, l2);
     }
@@ -103,14 +103,15 @@ static uint32_t getbitu3(const uint8_t* buff, int p1, int l1, int p2, int l2, in
 }
 static int32_t getbits3(const uint8_t* buff, int p1, int l1, int p2, int l2, int p3, int l3) {
     if (getbitu(buff, p1, 1)) {
-        return (int32_t)((getbits(buff, p1, l1) << (l2 + l3)) + (getbitu(buff, p2, l2) << l3) + getbitu(buff, p3, l3));
+        return (int32_t)(((uint32_t)getbits(buff, p1, l1) << (l2 + l3)) + (getbitu(buff, p2, l2) << l3) +
+                         getbitu(buff, p3, l3));
     } else {
         return (int32_t)getbitu3(buff, p1, l1, p2, l2, p3, l3);
     }
 }
 /* merge two components ------------------------------------------------------*/
 static uint32_t merge_two_u(uint32_t a, uint32_t b, int n) { return (a << n) + b; }
-static int32_t merge_two_s(int32_t a, uint32_t b, int n) { return (int32_t)((a << n) + b); }
+static int32_t merge_two_s(int32_t a, uint32_t b, int n) { return (int32_t)(((uint32_t)a << n) + b); }
 /* get sign-magnitude bits ---------------------------------------------------*/
 static double getbitg(const uint8_t* buff, int pos, int len) {
     double value = getbitu(buff, pos + 1, len - 1);

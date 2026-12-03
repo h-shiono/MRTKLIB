@@ -49,6 +49,7 @@ void utest1(void) {
     readsp3(file3, &nav, 0);
     assert(nav.ne == 192);
     dumpeph(nav.peph, nav.ne);
+    freenav(&nav, 0xFF);
 
     printf("%s utest1 : OK\n", __FILE__);
 }
@@ -80,6 +81,7 @@ void utest2(void) {
         if (!(pcv = searchpcv(i + 1, "", time, &pcvs))) continue;
         printf("PRN%02d : %7.4f %7.4f %7.4f\n", i + 1, pcv->off[0][0], pcv->off[0][1], pcv->off[0][2]);
     }
+    free(pcvs.pcv);
 
     printf("%s utest2 : OK\n", __FILE__);
 }
@@ -148,6 +150,7 @@ void utest4(void) {
                 dts[0] * 1E9, rs[3], rs[4], rs[5], dts[1] * 1E9);
     }
     fclose(fp);
+    freenav(&nav, 0xFF);
     printf("%s utest4 : OK\n", __FILE__);
 }
 /* satpos() */
@@ -192,6 +195,8 @@ void utest5(void) {
                 rs1[2], dts1[0] * 1E9, rs2[0], rs2[1], rs2[2], dts2[0] * 1E9);
     }
     fclose(fp);
+    freenav(&nav, 0xFF);
+    free(pcvs.pcv);
     printf("%s utest5 : OK\n", __FILE__);
 }
 int main(int argc, char** argv) {

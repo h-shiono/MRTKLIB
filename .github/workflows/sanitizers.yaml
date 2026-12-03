@@ -1,0 +1,153 @@
+# Sanitizer and coverage builds (#298). Separate from build.yaml so the fast
+# default build stays the merge gate: these jobs are slower and are not
+# required checks.
+name: Sanitizers and coverage
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  asan-ubsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      # Every report is fatal (-fno-sanitize-recover=all in the asan preset)
+      # and also written to san-logs/, so a report from a process that a test
+      # wrapper runs without checking its exit status still fails the job.
+      ASAN_OPTIONS: detect_leaks=1:log_path=${{ github.workspace }}/san-logs/asan
+      UBSAN_OPTIONS: print_stacktrace=1:log_path=${{ github.workspace }}/san-logs/ubsan
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install Python dependencies
+      run: pip install numpy
+
+    # Some ASan runtimes crash at start-up ("DEADLYSIGNAL") when the kernel
+    # randomises mmap with 32 bits; 28 is safe for every runtime.
+    - name: Limit mmap randomisation
+      run: sudo sysctl vm.mmap_rnd_bits=28
+
+    # Internal LU solver, as in build.yaml (#302).
+    - name: Configure
+      run: cmake --preset asan -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+
+    - name: Build
+      run: cmake --build build-asan -j4
+
+    - name: Cache test datasets
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mrtklib-data
+        key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+    # The real-time replays pace against the wall clock; their timing gates
+    # do not hold under the sanitizer slowdown (#671 S1).
+    - name: Run tests
+      run: |
+        mkdir -p san-logs
+        ctest --test-dir build-asan --output-on-failure -j4 -LE realtime
+
+    - name: Check sanitizer reports
+      if: always()
+      run: |
+        if compgen -G "san-logs/*" > /dev/null; then
+          for f in san-logs/*; do echo "::group::$f"; cat "$f"; echo "::endgroup::"; done
+          echo "::error::sanitizer reports in san-logs/"
+          exit 1
+        fi
+        echo "no sanitizer reports"
+
+    - name: Upload sanitizer reports
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sanitizer-reports
+        path: san-logs/
+        if-no-files-found: ignore
+        retention-days: 14
+
+  coverage:
+    # develop pushes and manual runs only: the report tracks the trend, it is
+    # not a per-PR check.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install Python dependencies
+      run: pip install numpy gcovr
+
+    - name: Configure
+      run: cmake --preset coverage -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+
+    - name: Build
+      run: cmake --build build-coverage -j4
+
+    - name: Cache test datasets
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mrtklib-data
+        key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+    - name: Run tests
+      run: ctest --test-dir build-coverage --output-on-failure -j4 -LE realtime
+
+    # Library and apps only; vendored code (tomlc99) and the tests themselves
+    # are not measured.
+    - name: Coverage report
+      if: always()
+      run: |
+        mkdir -p coverage
+        gcovr --root . \
+          --filter 'src/' --filter 'apps/' --exclude 'src/core/tomlc99/' \
+          --html-details coverage/index.html \
+          --txt coverage/coverage.txt --txt-summary \
+          build-coverage | tee coverage/summary.txt
+        {
+          echo "## Coverage (non-realtime tests)"
+          echo '```'
+          grep -E '^(lines|functions|branches):' coverage/summary.txt
+          echo '```'
+          echo '<details><summary>Per file</summary>'
+          echo
+          echo '```'
+          cat coverage/coverage.txt
+          echo '```'
+          echo '</details>'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-html
+        path: coverage/
+        retention-days: 30

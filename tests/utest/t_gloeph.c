@@ -33,6 +33,7 @@ void utest1(void) {
     assert(nav.ng > 0);
     dumpgeph(nav.geph, nav.ng);
 
+    freenav(&nav, 0xFF);
     printf("%s utest1 : OK\n", __FILE__);
 }
 /* readsp3() */
@@ -58,6 +59,7 @@ void utest2(void) {
     }
     printf("\n");
 
+    freenav(&nav, 0xFF);
     printf("%s utest2 : OK\n", __FILE__);
 }
 /* broadcast ephemeris */
@@ -86,6 +88,7 @@ void utest3(void) {
         assert(dts[1] != 0.0);
     }
     printf("\n");
+    freenav(&nav, 0xFF);
 
     printf("%s utest3 : OK\n", __FILE__);
 }
@@ -115,6 +118,7 @@ void utest4(void) {
     }
     printf("\n");
 
+    freenav(&nav, 0xFF);
     printf("%s utest4 : OK\n", __FILE__);
 }
 /* readsap() */
@@ -188,6 +192,7 @@ void utest6(void) {
 
     printf("output to: %s\n", outfile);
 
+    freenav(&nav, 0xFF);
     printf("%s utest6 : OK\n", __FILE__);
 }
 /* unit test main */

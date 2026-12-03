@@ -78,6 +78,7 @@ void utest1(void) {
     dumptec(nav.tec, 1, 1);
     dumptec(nav.tec + 12, 1, 1);
     dumpdcb(&nav);
+    freenav(&nav, 0xFF);
 
     printf("%s utest1 : OK\n", __FILE__);
 }
@@ -130,6 +131,7 @@ void utest2(void) {
     stat = iontec(time1, &nav, pos1, azel3, 1, &delay1, &var1);
     assert(stat == 1 && delay1 == 0.0);
 
+    freenav(&nav, 0xFF);
     printf("%s utest2 : OK\n", __FILE__);
 }
 /* iontec() 2 */
@@ -183,6 +185,7 @@ void utest3(void) {
     fprintf(fp, "];\n");
     fclose(fp);
 
+    freenav(&nav, 0xFF);
     printf("%s utest3 : OK\n", __FILE__);
 }
 /* iontec() 3 */
@@ -213,6 +216,7 @@ void utest4(void) {
     fprintf(fp, "];\n");
     fclose(fp);
 
+    freenav(&nav, 0xFF);
     printf("%s utest4 : OK\n", __FILE__);
 }
 int main(int argc, char** argv) {

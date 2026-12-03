@@ -1480,6 +1480,9 @@ static int readobsnav(gtime_t ts, gtime_t te, double ti, char** infile, const in
     nav->n = nav->nmax = 0;
     nav->geph = NULL;
     nav->ng = nav->ngmax = 0;
+    /* readpreceph() allocated SBAS ephemeris slots; they are replaced by
+       the SBAS ephemerides of the navigation files */
+    free(nav->seph);
     nav->seph = NULL;
     nav->ns = nav->nsmax = 0;
     nepoch = 0;

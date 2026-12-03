@@ -117,6 +117,24 @@ All tests must pass before you open a PR. If your change makes a test
 fail intentionally, update the test in the same commit and explain why in
 the commit message.
 
+#### Sanitizer and coverage builds
+
+CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs
+every non-real-time test there (`.github/workflows/sanitizers.yaml`); any
+sanitizer report fails the job. To reproduce a report locally:
+
+```bash
+cmake --preset asan -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+cmake --build build-asan -j
+cd build-asan && ctest --output-on-failure -j8 -LE realtime
+```
+
+The `coverage` preset (`build-coverage/`) is the gcov build that the
+coverage job measures on `develop`. Both presets multiply every test
+`TIMEOUT` (`MRTK_TEST_TIMEOUT_SCALE`), since instrumented runs are slower.
+The real-time replays are left out: they pace against the wall clock and
+their timing gates do not hold under the sanitizer slowdown.
+
 #### Test datasets
 
 Large regression datasets are not part of this repository. They are release

@@ -1138,6 +1138,8 @@ extern int savenav(const char* file, const nav_t* nav) {
  * return : none
  *-----------------------------------------------------------------------------*/
 extern void freenav(nav_t* nav, int opt) {
+    int i;
+
     if (opt & 0x01) {
         free(nav->eph);
         nav->eph = NULL;
@@ -1171,6 +1173,10 @@ extern void freenav(nav_t* nav, int opt) {
         nav->na = nav->namax = 0;
     }
     if (opt & 0x40) {
+        for (i = 0; i < nav->nt; i++) {
+            free(nav->tec[i].data);
+            free(nav->tec[i].rms);
+        }
         free(nav->tec);
         nav->tec = NULL;
         nav->nt = nav->ntmax = 0;

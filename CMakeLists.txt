@@ -418,6 +418,16 @@ add_test(NAME utest_clas_mask COMMAND utest_clas_mask
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_clas_mask PROPERTIES LABELS "utest")
 
+# CLAS network 14 (no bank row, no grid definition) leaves the rows of the
+# other networks and the ring indices intact, ST9 and ST12 (#298).
+add_executable(utest_clas_net14 ${_UTEST_DIR}/utest_clas_net14.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_net14 PRIVATE -std=c11)
+target_link_libraries(utest_clas_net14 PRIVATE mrtklib)
+add_test(NAME utest_clas_net14 COMMAND utest_clas_net14
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_net14 PROPERTIES LABELS "utest")
+
 # CLAS channels from several L6 files (#373): pattern grouping and block-wise
 # time order on synthetic files; mrtk post equivalence in post_handover_*_prn.
 add_executable(utest_clas_l6seq ${_UTEST_DIR}/utest_clas_l6seq.c)
@@ -4482,3 +4492,18 @@ _cssr2rtcm3_l6gap(_t5   5  230 10)
 add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
+
+# ── Test timeouts under instrumentation (#298) ──────────────────────────────
+# The sanitizer and coverage presets run every test several times slower; they
+# scale each TIMEOUT above instead of raising it for the default build.
+set(MRTK_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor applied to every test TIMEOUT")
+if(NOT MRTK_TEST_TIMEOUT_SCALE EQUAL 1)
+    get_property(_mrtk_tests DIRECTORY PROPERTY TESTS)
+    foreach(_t IN LISTS _mrtk_tests)
+        get_test_property(${_t} TIMEOUT _to)
+        if(_to)
+            math(EXPR _to "${_to} * ${MRTK_TEST_TIMEOUT_SCALE}")
+            set_tests_properties(${_t} PROPERTIES TIMEOUT ${_to})
+        endif()
+    endforeach()
+endif()

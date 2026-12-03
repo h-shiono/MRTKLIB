@@ -657,7 +657,7 @@ static int decode_gpsrawca(raw_t* raw) { return decode_rawca(raw, SYS_GPS); }
 /* decode SBF GLONASS L1CA or L2CA navigation string -------------------------*/
 static int decode_glorawca(raw_t* raw) {
     geph_t geph = {0};
-    gtime_t* time;
+    gtime_t time;
     double utc[8] = {0};
     uint8_t *p = raw->buff + 14, buff[12];
     int i, svid, sat, prn, m;
@@ -686,10 +686,11 @@ static int decode_glorawca(raw_t* raw) {
         trace(NULL, 2, "sbf glorawca string number error: prn=%d m=%d\n", prn, m);
         return -1;
     }
-    time = (gtime_t*)(raw->subfrm[sat - 1] + 150);
-    if (fabs(timediff(raw->time, *time)) > 30.0) {
+    /* the string time sits at an unaligned offset of the byte buffer */
+    memcpy(&time, raw->subfrm[sat - 1] + 150, sizeof(gtime_t));
+    if (fabs(timediff(raw->time, time)) > 30.0) {
         memset(raw->subfrm[sat - 1], 0, 40);
-        memcpy(time, &raw->time, sizeof(gtime_t));
+        memcpy(raw->subfrm[sat - 1] + 150, &raw->time, sizeof(gtime_t));
     }
     memcpy(raw->subfrm[sat - 1] + (m - 1) * 10, buff, 10);
     if (m != 4) {
