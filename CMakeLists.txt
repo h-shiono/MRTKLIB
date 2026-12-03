@@ -4482,3 +4482,18 @@ _cssr2rtcm3_l6gap(_t5   5  230 10)
 add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
+
+# ── Test timeouts under instrumentation (#298) ──────────────────────────────
+# The sanitizer and coverage presets run every test several times slower; they
+# scale each TIMEOUT above instead of raising it for the default build.
+set(MRTK_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor applied to every test TIMEOUT")
+if(NOT MRTK_TEST_TIMEOUT_SCALE EQUAL 1)
+    get_property(_mrtk_tests DIRECTORY PROPERTY TESTS)
+    foreach(_t IN LISTS _mrtk_tests)
+        get_test_property(${_t} TIMEOUT _to)
+        if(_to)
+            math(EXPR _to "${_to} * ${MRTK_TEST_TIMEOUT_SCALE}")
+            set_tests_properties(${_t} PROPERTIES TIMEOUT ${_to})
+        endif()
+    endforeach()
+endif()

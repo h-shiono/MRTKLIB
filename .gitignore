@@ -10,8 +10,9 @@ Debug_Build
 __history
 __astcache
 
-# CMake build directory
+# CMake build directories (build-asan/, build-coverage/: CMakePresets.json)
 build/
+build-*/
 
 # Documentation site build output (Zensical)
 site/
