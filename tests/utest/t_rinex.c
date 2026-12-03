@@ -118,6 +118,7 @@ void utest2(void) {
     printf("\n\nn=%d\n", n);
     dumpobs(&obs);
     free(obs.data);
+    freenav(nav, 0xFF);
     free(nav);
 
     printf("%s utset2 : OK\n", __FILE__);
@@ -174,6 +175,7 @@ void utest4(void) {
         while (j < obs.n && timediff(obs.data[j].time, obs.data[i].time) <= 0.0) j++;
         outrnxobsb(stdout, &opt2, obs.data + i, j - i, 0);
     }
+    free(obs.data);
     printf("%s utest4 : OK\n", __FILE__);
 }
 /* outrnxnavh() */
@@ -190,6 +192,7 @@ void utest5(void) {
     outrnxnavh(stdout, &opt1, nav);
     outrnxnavh(stdout, &opt2, nav);
 
+    freenav(nav, 0xFF);
     free(nav);
     printf("%s utest5 : OK\n", __FILE__);
 }
@@ -202,6 +205,7 @@ void utest6(void) {
     for (i = 0; i < nav->n; i++) {
         outrnxnavb(stdout, &opt2, nav->eph + i);
     }
+    freenav(nav, 0xFF);
     free(nav);
     printf("%s utest6 : OK\n", __FILE__);
 }
