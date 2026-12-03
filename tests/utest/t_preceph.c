@@ -81,6 +81,7 @@ void utest2(void) {
         if (!(pcv = searchpcv(i + 1, "", time, &pcvs))) continue;
         printf("PRN%02d : %7.4f %7.4f %7.4f\n", i + 1, pcv->off[0][0], pcv->off[0][1], pcv->off[0][2]);
     }
+    free(pcvs.pcv);
 
     printf("%s utest2 : OK\n", __FILE__);
 }
