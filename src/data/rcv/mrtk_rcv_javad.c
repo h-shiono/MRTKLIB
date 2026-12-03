@@ -244,7 +244,8 @@ static int sig2idx(int sys, char sig, int* code, const mrtk_sigplan_t* plan) {
     return idx < NFREQ ? idx : -1;
 }
 /* check code priority and return freq-index ---------------------------------*/
-static int checkpri(int sys, int code, const char* opt, int idx) {
+static int checkpri(int sys, int code, const raw_t* raw, int idx) {
+    const char* opt = raw->opt;
     int nex = NEXOBS; /* number of extended obs data */
 
     if (sys == SYS_GPS) {
@@ -270,7 +271,8 @@ static int checkpri(int sys, int code, const char* opt, int idx) {
         if (strstr(opt, "-RL1P") && idx == 0) {
             return code == CODE_L1P ? 0 : -1;
         }
-        if (strstr(opt, "-RL2C") && idx == 1) {
+        /* a GLONASS L2 code listed in signals wins over -RL2C (#665) */
+        if (strstr(opt, "-RL2C") && idx == 1 && !mrtk_raw_glol2code(raw)) {
             return code == CODE_L2C ? 1 : -1;
         }
         if (code == CODE_L1P) {
@@ -361,6 +363,7 @@ static int flushobuf(raw_t* raw) {
         raw->obs.data[n++] = raw->obuf.data[i];
     }
     raw->obs.n = n;
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
 
     /* clear observation data buffer */
     for (i = 0; i < MAXOBS; i++) {
@@ -1487,7 +1490,7 @@ static int decode_Rx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1550,7 +1553,7 @@ static int decode_rx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1594,7 +1597,7 @@ static int decode_xR(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1641,7 +1644,7 @@ static int decode_xr(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1684,7 +1687,7 @@ static int decode_Px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1727,7 +1730,7 @@ static int decode_px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1771,7 +1774,7 @@ static int decode_xP(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1819,7 +1822,7 @@ static int decode_xp(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1873,7 +1876,7 @@ static int decode_Dx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1917,7 +1920,7 @@ static int decode_xd(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1963,7 +1966,7 @@ static int decode_Ex(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2005,7 +2008,7 @@ static int decode_xE(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2048,7 +2051,7 @@ static int decode_Fx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2313,7 +2316,8 @@ static void clearbuff(raw_t* raw) {
  *          -GL1X   : select 1X for GPS L1 (default 1C)
  *          -GL2X   : select 2X for GPS L2 (default 2W)
  *          -RL1P   : select 1C for GLO G1 (default 1C)
- *          -RL2C   : select 2C for GLO G2 (default 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -JL1Z   : select 1Z for QZS L1 (default 1C)
  *          -JL1X   : select 1X for QZS L1 (default 1C)
  *          -NOET   : discard epoch time message ET (::)

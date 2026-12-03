@@ -669,6 +669,16 @@ add_test(NAME utest_sbf_type2_doppler COMMAND utest_sbf_type2_doppler
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_sbf_type2_doppler PROPERTIES LABELS "utest")
 
+# GLONASS L2 code in slot 1 follows the code priority (L2C/A, else L2P) in the
+# SBF / NovAtel / Javad decoders (#665); reuses tests/utest/sbfqzs_g5.sbf (mosaic-G5,
+# L2C/A + L2P) and adds sbfglo_mcla.sbf (one mosaic-CLAS MeasEpoch, L2C/A only).
+add_executable(utest_glo_l2_pri ${_UTEST_DIR}/utest_glo_l2_pri.c)
+target_compile_options(utest_glo_l2_pri PRIVATE -std=c11)
+target_link_libraries(utest_glo_l2_pri PRIVATE mrtklib)
+add_test(NAME utest_glo_l2_pri COMMAND utest_glo_l2_pri
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_glo_l2_pri PROPERTIES LABELS "utest")
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)

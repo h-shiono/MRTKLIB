@@ -149,6 +149,30 @@ double code2freq(int sys, uint8_t code, int fcn, const mrtk_sigplan_t* plan);
  */
 int getcodepri(int sys, uint8_t code, const char* opt, const mrtk_sigplan_t* plan);
 
+/**
+ * @brief Put the highest-priority code of a slot's band into the slot.
+ *
+ * Per satellite of @p sys, swaps the extended-slot observation of the band of
+ * @p slot that has a higher getcodepri() than the slot's own code into the
+ * slot (an empty slot takes any code of its band with a non-zero priority).
+ * Called per epoch by decoders that place one code of a band in the slot and
+ * the others in extended slots (GLONASS L2 of SBF / NovAtel / Javad, #665).
+ * The code in a slot can thus change between epochs: with @p prev, a slot of
+ * the band whose code differs from the last one seen there gets LLI_SLIP, so
+ * slot-keyed state downstream (RTCM3 encoder phase offset / lock time,
+ * mrtk convert slip cache) restarts with the new signal. Requires NEXOBS >= 2
+ * for the decoders to keep the second code at all.
+ * @param[in,out] data  Observation data records
+ * @param[in]     n     Number of records
+ * @param[in]     sys   System (SYS_???)
+ * @param[in]     slot  Frequency slot (0..NFREQ-1; others: no-op)
+ * @param[in]     opt   Code options (NULL: no option)
+ * @param[in]     plan  Signal plan (NULL: default layout)
+ * @param[in,out] prev  Last code per satellite and slot (NULL: no LLI_SLIP)
+ */
+void mrtk_obs_selcode(obsd_t* data, int n, int sys, int slot, const char* opt, const mrtk_sigplan_t* plan,
+                      uint8_t (*prev)[NFREQ + NEXOBS]);
+
 /*============================================================================
  * Observation Utility Functions
  *===========================================================================*/

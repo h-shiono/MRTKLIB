@@ -212,8 +212,7 @@ max_age = 30.0
 time_interpolation = false
 
 [input.rinex]
-# GLONASS L2P, as the SBF decoder of `mrtk run` (the RINEX reader would take L2C/A first) (#657)
-option_1 = "-RL2P"
+option_1 = ""
 option_2 = ""
 
 [input.rtcm]

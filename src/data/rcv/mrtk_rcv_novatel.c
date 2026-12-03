@@ -429,7 +429,8 @@ static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int
     return idx;
 }
 /* check code priority and return freq-index ---------------------------------*/
-static int checkpri(const char* opt, int sys, int code, int idx) {
+static int checkpri(const raw_t* raw, int sys, int code, int idx) {
+    const char* opt = raw->opt;
     int nex = NEXOBS;
 
     if (sys == SYS_GPS) {
@@ -452,7 +453,8 @@ static int checkpri(const char* opt, int sys, int code, int idx) {
             return (nex < 3) ? -1 : NFREQ + 2;
         }
     } else if (sys == SYS_GLO) {
-        if (strstr(opt, "-RL2C") && idx == 1) {
+        /* a GLONASS L2 code listed in signals wins over -RL2C (#665) */
+        if (strstr(opt, "-RL2C") && idx == 1 && !mrtk_raw_glol2code(raw)) {
             return (code == CODE_L2C) ? 1 : -1;
         }
         if (code == CODE_L2C) {
@@ -536,7 +538,7 @@ static int decode_rangecmpb(raw_t* raw) {
             continue; /* invalid if GLO parity unknown */
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 
@@ -591,6 +593,7 @@ static int decode_rangecmpb(raw_t* raw) {
             raw->obs.data[index].code[idx] = (uint8_t)code;
         }
     }
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode RANGEB -------------------------------------------------------------*/
@@ -636,7 +639,7 @@ static int decode_rangeb(raw_t* raw) {
             continue;
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 
@@ -689,6 +692,7 @@ static int decode_rangeb(raw_t* raw) {
             raw->obs.data[index].code[idx] = (uint8_t)code;
         }
     }
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode RAWEPHEMB ----------------------------------------------------------*/
@@ -2025,7 +2029,8 @@ static int sync_oem3(uint8_t* buff, uint8_t data) {
  *          -GL1L   : select 1L for GPS L1 (default 1C)
  *          -GL2S   : select 2S for GPS L2 (default 2W)
  *          -GL2P   : select 2P for GPS L2 (default 2W)
- *          -RL2C   : select 2C for GLO G2 (default 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -EL6B   : select 6B for GAL E6 (default 6C)
  *          -JL1L   : select 1L for QZS L1 (default 1C)
  *          -JL1Z   : select 1Z for QZS L1 (default 1C)
