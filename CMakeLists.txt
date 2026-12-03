@@ -418,6 +418,16 @@ add_test(NAME utest_clas_mask COMMAND utest_clas_mask
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_clas_mask PROPERTIES LABELS "utest")
 
+# CLAS network 14 (no bank row, no grid definition) leaves the rows of the
+# other networks and the ring indices intact, ST9 and ST12 (#298).
+add_executable(utest_clas_net14 ${_UTEST_DIR}/utest_clas_net14.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_net14 PRIVATE -std=c11)
+target_link_libraries(utest_clas_net14 PRIVATE mrtklib)
+add_test(NAME utest_clas_net14 COMMAND utest_clas_net14
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_net14 PROPERTIES LABELS "utest")
+
 # CLAS channels from several L6 files (#373): pattern grouping and block-wise
 # time order on synthetic files; mrtk post equivalence in post_handover_*_prn.
 add_executable(utest_clas_l6seq ${_UTEST_DIR}/utest_clas_l6seq.c)
