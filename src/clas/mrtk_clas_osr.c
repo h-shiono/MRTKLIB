@@ -1805,6 +1805,9 @@ int clas_ssr2osr(rtk_t* rtk, obsd_t* obs, int n, nav_t* nav, clas_osrd_t* osr, i
     for (i = 0; i < n && i < MAXOBS; i++) {
         double age_d;
         sati = obs[i].sat;
+        if (sati <= 0) {
+            continue;
+        }
         age_d = timediff(obs[i].time, nav->ssr_ch[ch][sati - 1].t0[1]);
         if (rtk->sol.age > age_d) {
             rtk->sol.age = age_d;
