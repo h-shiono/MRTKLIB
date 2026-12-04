@@ -1044,7 +1044,8 @@ static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, c
     int i, nf = NF(opt), f2;
 
     if (opt->ionoopt == IONOOPT_IFLC) { /* iono-free linear combination */
-        f2 = seliflc(nf, satsys(obs->sat, NULL));
+        /* opt->nf, not nf: NF(opt) is 1 here (#676) */
+        f2 = seliflc(opt->nf, satsys(obs->sat, NULL));
         freq1 = sat2freq(obs->sat, obs->code[0], nav);
         freq2 = sat2freq(obs->sat, obs->code[f2], nav);
         if (freq1 == 0.0 || freq2 == 0.0) {
