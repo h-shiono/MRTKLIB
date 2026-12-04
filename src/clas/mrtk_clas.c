@@ -858,8 +858,9 @@ static void set_cssr_bank_pbias(clas_ctx_t* ctx, int ch, gtime_t time, int netwo
 static void set_cssr_latest_trop(clas_bank_ctrl_t* bank, gtime_t time, ssrn_t* ssrn, int network) {
     int i, j, sat;
 
-    /* only networks 1-12 of the grid definition are read back (get_close_trop());
-       14 is on air and has no row here (upstream sizes these for 32 networks) */
+    /* only networks 1-12 are read back (get_close_trop()) and have a row here;
+       IS-QZSS-L6-001 to -003 also defined 13-19, deleted in -004 (2021-07), and
+       2019 data carries 14-19 (upstream sizes these for 32 networks) */
     if (network < 1 || network >= CLAS_MAX_NETWORK) {
         return;
     }
@@ -2573,8 +2574,8 @@ static int decode_cssr_grid(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
         ssrn->nsat[j] = 0;
     }
 
-    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13 and 14 are on
-       air and keep the zeroed positions, as in upstream claslib's 32 rows */
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13-19, deleted in
+       IS-QZSS-L6-004, keep the zeroed positions, as in upstream's 32 rows */
     for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;
@@ -2861,8 +2862,8 @@ static int decode_cssr_atmos(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
         }
     }
 
-    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13 and 14 are on
-       air and keep the zeroed positions, as in upstream claslib's 32 rows */
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13-19, deleted in
+       IS-QZSS-L6-004, keep the zeroed positions, as in upstream's 32 rows */
     for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;

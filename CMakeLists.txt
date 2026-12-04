@@ -418,7 +418,7 @@ add_test(NAME utest_clas_mask COMMAND utest_clas_mask
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_clas_mask PROPERTIES LABELS "utest")
 
-# CLAS network 14 (no bank row, no grid definition) leaves the rows of the
+# CLAS network 14 (deleted in IS-QZSS-L6-004, no bank row) leaves the rows of the
 # other networks and the ring indices intact, ST9 and ST12 (#298).
 add_executable(utest_clas_net14 ${_UTEST_DIR}/utest_clas_net14.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).

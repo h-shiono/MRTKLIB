@@ -1,8 +1,11 @@
 /*------------------------------------------------------------------------------
  * unit test : CLAS network 14 troposphere/STEC (#298)
  *
- * CLAS broadcasts networks 1-14, but the bank rows (LatestTrop, TropBank) are
- * sized CLAS_MAX_NETWORK = 13 and only networks 1-12 have a grid definition.
+ * IS-QZSS-L6-001 to -003 defined compact networks 1-19; -004 (2021-07) deleted
+ * 13 and above. L6 data of 2019 still carries ST9 of networks 14-19 (one grid
+ * point, no satellite, invalid troposphere). The bank rows (LatestTrop,
+ * TropBank) are sized CLAS_MAX_NETWORK = 13, for networks 1-12. The valid
+ * values sent here for network 14 are synthetic: they reach every array.
  * Network 14 wrote row 13: past LatestTrop.stec into Facility and the ring
  * indices, LatestTrop.stec0[13] onto the STEC of network 1, and past a
  * TropBank entry into the next one. All of it stays inside clas_ctx_t, where
