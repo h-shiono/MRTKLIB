@@ -413,7 +413,7 @@ static int search_amb_ewl(rtk_t* rtk, const double* x, const double* P, const in
                           int nf, int* sat1s, int* sat2s, int* frqs, double* a, double* N, double* D,
                           const mrtk_sigplan_t* plan) {
     int i, j1, j2, k1, k2, na = 0;
-    int f, f1, f2;
+    int f, f1 = 1, f2 = 2;
     double lam[NFREQ];
     double b, n, var, frac;
     double th_frac = MAX_FRAC_WL_FIX, th_std = MAX_STD_WL_FIX;

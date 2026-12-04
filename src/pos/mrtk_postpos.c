@@ -931,7 +931,7 @@ static void procpos(mrtk_ctx_t* ctx, FILE* fp, const prcopt_t* popt, const solop
     rtkfree(&rtk);
 }
 /* validation of combined solutions ------------------------------------------*/
-static int valcomb(const sol_t* solf, const sol_t* solb) {
+static int valcomb(const sol_t* sf, const sol_t* sb) {
     double dr[3], var[3];
     int i;
     char tstr[32];
@@ -940,15 +940,15 @@ static int valcomb(const sol_t* solf, const sol_t* solb) {
 
     /* compare forward and backward solution */
     for (i = 0; i < 3; i++) {
-        dr[i] = solf->rr[i] - solb->rr[i];
-        var[i] = solf->qr[i] + solb->qr[i];
+        dr[i] = sf->rr[i] - sb->rr[i];
+        var[i] = sf->qr[i] + sb->qr[i];
     }
     for (i = 0; i < 3; i++) {
         if (dr[i] * dr[i] <= 16.0 * var[i]) {
             continue; /* ok if in 4-sigma */
         }
 
-        time2str(solf->time, tstr, 2);
+        time2str(sf->time, tstr, 2);
         trace(NULL, 2, "degrade fix to float: %s dr=%.3f %.3f %.3f std=%.3f %.3f %.3f\n", tstr + 11, dr[0], dr[1],
               dr[2], SQRT(var[0]), SQRT(var[1]), SQRT(var[2]));
         return 0;

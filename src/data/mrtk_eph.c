@@ -474,7 +474,7 @@ static double var_urassr(int ura) {
 /* select ephemeris ----------------------------------------------------------*/
 eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
     double t, tmax, tmin;
-    int i, j = -1, sys, sel;
+    int i, j = -1, sys, sel = 0;
 
     trace(NULL, 4, "seleph  : time=%s sat=%2d iode=%d\n", time_str(time, 3), sat, iode);
 
@@ -752,7 +752,7 @@ int ephpos(gtime_t time, gtime_t teph, int sat, const nav_t* nav, int iode, doub
 /* satellite position and clock with sbas correction -------------------------*/
 static int satpos_sbas(gtime_t time, gtime_t teph, int sat, const nav_t* nav, double* rs, double* dts, double* var,
                        int* svh) {
-    const sbssatp_t* sbs;
+    const sbssatp_t* sbs = NULL;
     int i;
 
     trace(NULL, 4, "satpos_sbas: time=%s sat=%2d\n", time_str(time, 3), sat);

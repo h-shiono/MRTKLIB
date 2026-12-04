@@ -2675,7 +2675,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     double *y[SSR_CH_NUM] = {0}, *rs[SSR_CH_NUM] = {0}, *dts[SSR_CH_NUM] = {0}, *var[SSR_CH_NUM] = {0};
     double* pbslip[SSR_CH_NUM] = {0};
     double pos[3], pdop;
-    int i, j, k, f, l, nv, nvtmp[SSR_CH_NUM], nvsum, info, nf = rtk->opt.nf, sati;
+    int i, j, k = 0, f, l, nv, nvtmp[SSR_CH_NUM], nvsum, info, nf = rtk->opt.nf, sati;
     int ch, pch = 0, nch = opt->l6mrg ? SSR_CH_NUM : 1;
     int stat = (rtk->opt.mode <= PMODE_DGPS) ? SOLQ_DGPS : SOLQ_FLOAT;
     int vflg[MAXOBS * NFREQ * 4 + 1], nb, svh[SSR_CH_NUM][MAXOBS];
@@ -2829,8 +2829,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
      * OR semantics as in claslib get_close_cssr(): a channel that cannot supply
      * corrections is skipped and the epoch fails only if every channel fails. */
     {
-        int nch = opt->l6mrg ? SSR_CH_NUM : 1;
-        int ch, nok = 0;
+        int nok = 0;
         int chok[SSR_CH_NUM] = {0};
         for (ch = 0; ch < nch && !use_backup; ch++) {
             /* a merge channel whose L6 source has gone silent is no source: its
@@ -3124,7 +3123,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
 
         /* partial AR: exclude satellites to improve fix (posopt[6]=on) */
         if (nb <= 1 && rtk->opt.posopt[6]) {
-            int isat[MAXOBS], exsat = 0, sati, nf2 = NF_RTK(&rtk->opt);
+            int isat[MAXOBS], exsat = 0, nf2 = NF_RTK(&rtk->opt);
             double el[MAXOBS], ratio = 0.0;
             uint8_t vsat0[NFREQ];
             elsort(rtk, obs, isat, el, n);

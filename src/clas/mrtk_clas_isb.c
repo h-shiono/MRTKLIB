@@ -58,12 +58,8 @@ static void setstr(char* dst, const char* src, int n) {
         *p++ = *q++;
     }
     *p = '\0';
-    p--;
-    while (p >= dst && *p == ' ') {
-        *p = '\0';
-        if (p > dst) {
-            p--;
-        }
+    while (p > dst && p[-1] == ' ') {
+        *--p = '\0';
     }
 }
 

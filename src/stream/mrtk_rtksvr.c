@@ -672,10 +672,10 @@ static int decoderaw(rtksvr_t* svr, int index) {
         if (svr->has && ret == 18) {
             gtime_t htime = svr->raw[index].has_time;
             const uint8_t* msg;
-            int nbyte;
+            int nmsg;
 
-            if ((msg = qgc_has_msg(svr->raw + index, &nbyte)) &&
-                has_input_msg(svr->has, svr->raw[index].has_prn, msg, nbyte, htime) == 10) {
+            if ((msg = qgc_has_msg(svr->raw + index, &nmsg)) &&
+                has_input_msg(svr->has, svr->raw[index].has_prn, msg, nmsg, htime) == 10) {
                 int k;
                 for (k = 0; k < MAXSAT; k++) {
                     if (!svr->has->ssr[k].update || svr->has->ssr[k].iod[0] != svr->has->ssr[k].iod[1] ||

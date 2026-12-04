@@ -715,7 +715,7 @@ extern int loadopts_toml(const char* file, opt_t* opts) {
                     }
                 }
                 {
-                    opt_t* opt = searchopt("pos1-navsys", opts);
+                    opt = searchopt("pos1-navsys", opts);
                     if (opt) {
                         *(int*)opt->var = mask;
                     }
@@ -730,7 +730,7 @@ extern int loadopts_toml(const char* file, opt_t* opts) {
         if (pos_tbl) {
             toml_array_t* arr = toml_array_in(pos_tbl, "excluded_sats");
             if (arr) {
-                opt_t* opt = searchopt("pos1-exclsats", opts);
+                opt = searchopt("pos1-exclsats", opts);
                 if (opt) {
                     char* buf = (char*)opt->var;
                     int nelem = toml_array_nelem(arr), k, pos = 0;

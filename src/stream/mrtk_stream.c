@@ -728,8 +728,8 @@ static int statexfile(file_t* file, char* msg) {
 static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     struct timeval tv = {0};
     fd_set rs;
-    uint64_t fpos_8B;
-    uint32_t t, tick, fpos_4B;
+    uint64_t fpos_8B = 0;
+    uint32_t t, tick, fpos_4B = 0;
     long pos, n;
     int nr = 0;
 
@@ -3673,14 +3673,14 @@ extern void strsetopt(const int* opt) {
 /* set timeout time ------------------------------------------------------------
  * set timeout time
  * args   : stream_t *stream I   stream (STR_TCPCLI,STR_NTRIPCLI,STR_NTRIPSVR)
- *          int     toinact  I   inactive timeout (ms) (0: no timeout)
+ *          int     tinact   I   inactive timeout (ms) (0: no timeout)
  *          int     tirecon  I   reconnect interval (ms) (0: no reconnect)
  * return : none
  *-----------------------------------------------------------------------------*/
-extern void strsettimeout(stream_t* stream, int toinact, int tirecon) {
+extern void strsettimeout(stream_t* stream, int tinact, int tirecon) {
     tcpcli_t* tcpcli;
 
-    tracet(NULL, 3, "strsettimeout: toinact=%d tirecon=%d\n", toinact, tirecon);
+    tracet(NULL, 3, "strsettimeout: toinact=%d tirecon=%d\n", tinact, tirecon);
 
     if (stream->type == STR_TCPCLI) {
         tcpcli = (tcpcli_t*)stream->port;
@@ -3690,7 +3690,7 @@ extern void strsettimeout(stream_t* stream, int toinact, int tirecon) {
         return;
     }
 
-    tcpcli->toinact = toinact;
+    tcpcli->toinact = tinact;
     tcpcli->tirecon = tirecon;
 }
 /* set local directory ---------------------------------------------------------

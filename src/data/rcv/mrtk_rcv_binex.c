@@ -1654,9 +1654,9 @@ static void setstr_bnx(char* dst, const char* src, int n) {
     while (*q && q < src + n) {
         *p++ = *q++;
     }
-    *p-- = '\0';
-    while (p >= dst && *p == ' ') {
-        *p-- = '\0';
+    *p = '\0';
+    while (p > dst && p[-1] == ' ') {
+        *--p = '\0';
     }
 }
 /* save cycle-slip flags -----------------------------------------------------*/

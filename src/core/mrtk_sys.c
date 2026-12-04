@@ -105,6 +105,9 @@ extern int expath(const char* path, char* paths[], int nmax) {
 
     if ((p = strrchr(path, '/')) || (p = strrchr(path, '\\'))) {
         file = p + 1;
+        if ((size_t)(file - path) >= sizeof(dir)) {
+            return 0;
+        }
         strncpy(dir, path, p - path + 1);
         dir[p - path + 1] = '\0';
     }
@@ -115,8 +118,8 @@ extern int expath(const char* path, char* paths[], int nmax) {
         if (*(d->d_name) == '.') {
             continue;
         }
-        sprintf(s1, "^%s$", d->d_name);
-        sprintf(s2, "^%s$", file);
+        snprintf(s1, sizeof(s1), "^%s$", d->d_name);
+        snprintf(s2, sizeof(s2), "^%s$", file);
         for (p = s1; *p; p++) {
             *p = (char)tolower((int)*p);
         }

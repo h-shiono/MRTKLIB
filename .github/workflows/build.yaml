@@ -12,13 +12,20 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential
+        sudo apt-get install -y cmake build-essential clang
 
     - name: Configure
       run: cmake --preset default
 
     - name: Build
       run: cmake --build build
+
+    # Warning classes that are at zero (#671 S3) stay there
+    - name: Warning gate
+      run: |
+        cmake -S . -B build-warn -DCMAKE_C_COMPILER=clang \
+          -DCMAKE_C_FLAGS="-Werror=shadow -Werror=conditional-uninitialized"
+        cmake --build build-warn --target mrtk -j4
 
     - name: Verify binaries
       run: |
