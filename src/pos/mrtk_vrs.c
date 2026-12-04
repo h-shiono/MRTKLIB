@@ -651,19 +651,34 @@ static double gfmeasL1L5(const obsd_t* obs, const nav_t* nav) {
     return lam0 * obs->L[0] - lam2 * obs->L[2];
 }
 
-/* detect cycle slip by LLI --------------------------------------------------*/
+/* detect cycle slip by LLI ----------------------------------------------------
+ * A loss-of-lock flag marks a jump since the preceding epoch in time. A backward
+ * run crosses that jump one epoch later, so it uses the flag of the epoch it
+ * processed before, kept in the upper two bits of slip[] as in RTK.
+ *-----------------------------------------------------------------------------*/
 static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
+    uint8_t* slip;
+    uint32_t lli;
     int i, j;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            if (obs[i].L[j] == 0.0 || !(obs[i].LLI[j] & 3)) {
+            if (obs[i].L[j] == 0.0) {
+                continue;
+            }
+            slip = &rtk->ssat[obs[i].sat - 1].slip[j];
+            lli = obs[i].LLI[j] & (LLI_SLIP | LLI_HALFC);
+            if (rtk->tt < 0.0) { /* backward */
+                lli = (getbitu(slip, 0, 2) & LLI_SLIP) | (lli & LLI_HALFC);
+            }
+            setbitu(slip, 0, 2, obs[i].LLI[j] & (LLI_SLIP | LLI_HALFC));
+            if (!lli) {
                 continue;
             }
 
             trace(NULL, 2, "detslp_ll: slip detected sat=%2d f=%d\n", obs[i].sat, j + 1);
 
-            rtk->ssat[obs[i].sat - 1].slip[j] = 1;
+            *slip |= 1;
         }
     }
 }
@@ -721,7 +736,7 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
 
     for (i = 0; i < MAXSAT; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            rtk->ssat[i].slip[j] = 0;
+            rtk->ssat[i].slip[j] &= 0xFC; /* keep the LLI saved by detslp_ll() */
             rtk->ssat[i].pbreset[j] = 0;
         }
     }
@@ -2169,7 +2184,6 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
 }
 /* relative positioning ------------------------------------------------------*/
 extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav) {
-    static gtime_t regularly = {-1, 0.0};
     prcopt_t* opt = &rtk->opt;
     gtime_t time = obs[0].time;
     double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
@@ -2192,14 +2206,16 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
 
     check_vrs_facility(nav, obs, nu, nr, opt->l6mrg);
 
-    regularly = (regularly.time == -1 ? obs[0].time : regularly);
-    if (opt->regularly != 0 && timediff(obs[0].time, regularly) >= (double)opt->regularly) {
+    if (rtk->treset.time == 0) {
+        rtk->treset = obs[0].time;
+    }
+    if (opt->regularly != 0 && fabs(timediff(obs[0].time, rtk->treset)) >= (double)opt->regularly) {
         trace(NULL, 1, "relposvrs(): regularly reset filter, tow=%.1f\n", tow);
         for (i = 0; i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
         rtk->sol.stat = SOLQ_SINGLE;
-        regularly = obs[0].time;
+        rtk->treset = obs[0].time;
         resetfilterflag(nav);
         resetcnt = 0;
         return 0;
@@ -2210,7 +2226,6 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         for (i = NP(opt); i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
-        rtk->sol.stat = SOLQ_FLOAT;
         resetfilterflag(nav);
         stat = SOLQ_FLOAT;
         resetcnt = 0;

@@ -2241,6 +2241,62 @@ set_tests_properties(claslib_vrs_rtk_refsat_retry_check PROPERTIES
     LABELS            "regression;claslib;vrs"
 )
 
+# Filter resets of VRS-RTK (#682): a cycle slip flagged by LLI in a backward run,
+# a failed update right after a facility change, reset_interval in a backward run.
+set(_VRS_RESETS ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_resets.py)
+add_test(NAME claslib_vrs_rtk_resets_obs_slip
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RESETS} slip
+        ${_CLSDATA}/0627239Q.obs ${CMAKE_BINARY_DIR}/vrs_resets_slip.obs
+)
+add_test(NAME claslib_vrs_rtk_resets_obs_facility
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RESETS} facility
+        ${_CLSDATA}/vrs2019239Q.obs ${CMAKE_BINARY_DIR}/vrs_resets_facility.obs
+)
+set_tests_properties(claslib_vrs_rtk_resets_obs_slip claslib_vrs_rtk_resets_obs_facility PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    vrs_resets_obs
+    LABELS            "regression;claslib;vrs"
+)
+foreach(_rstcase slip_backward facility interval_backward)
+    set(_rstconf "")
+    set(_rstrover ${_CLSDATA}/0627239Q.obs)
+    set(_rstbase ${_CLSDATA}/vrs2019239Q.obs)
+    set(_rstout ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_${_rstcase}.nmea)
+    if(_rstcase STREQUAL "slip_backward")
+        set(_rstconf -k ${_CLSDATA}/vrs_backward.toml)
+        set(_rstrover ${CMAKE_BINARY_DIR}/vrs_resets_slip.obs)
+        set(_rstcheck ${_VRS_RESETS} check ${_rstout} --min-fixed 3500 --max-other 12)
+    elseif(_rstcase STREQUAL "facility")
+        set(_rstbase ${CMAKE_BINARY_DIR}/vrs_resets_facility.obs)
+        set(_rstcheck ${_VRS_RESETS} check ${_rstout} --min-fixed 3400 --max-other 100 --dropped)
+    else()
+        set(_rstconf -x 3 -k ${_CLSDATA}/vrs_backward_reset.toml)
+        set(_rstcheck ${CMAKE_SOURCE_DIR}/scripts/tests/check_regularly_reset.py
+            ${_rstout} ${_rstout}.trace --min-resets 4)
+    endif()
+    add_test(NAME claslib_vrs_rtk_${_rstcase}
+        COMMAND $<TARGET_FILE:mrtk> post
+            -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml ${_rstconf}
+            -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+            -o ${_rstout}
+            ${_rstrover} ${_CLSDATA}/sept_2019239.nav ${_rstbase}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(claslib_vrs_rtk_${_rstcase} PROPERTIES
+        FIXTURES_REQUIRED "claslib_data;vrs_resets_obs"
+        FIXTURES_SETUP    vrs_rtk_${_rstcase}_out
+        TIMEOUT           300
+        LABELS            "regression;claslib;vrs"
+    )
+    add_test(NAME claslib_vrs_rtk_${_rstcase}_check
+        COMMAND ${Python3_EXECUTABLE} ${_rstcheck}
+    )
+    set_tests_properties(claslib_vrs_rtk_${_rstcase}_check PROPERTIES
+        FIXTURES_REQUIRED vrs_rtk_${_rstcase}_out
+        LABELS            "regression;claslib;vrs"
+    )
+endforeach()
+
 # QZS frequency pair in VRS-RTK (#346, claslib 0.9.0 selfreqpair). The VRS
 # engine read gps_frequency for every system, so qzs_frequency = "l1+l5" was
 # ignored: 1349 valid QZS records on frequency 2 and none on 3 in this window
