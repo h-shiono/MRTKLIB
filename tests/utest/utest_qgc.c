@@ -248,7 +248,8 @@ static void test_examples(void) {
 }
 /* (2c) L6 tags only when NAV-TIME comes every second or faster ---------------*/
 static void test_navtime_rate(void) {
-    uint8_t nav[sizeof(ex_navtime)];
+    uint8_t nav[sizeof(ex_navtime)], l6[sizeof(ex_qzssl6)];
+    int i, prn, n = (int)sizeof(l6);
     double tag0 = 2393 * 604800.0 + 567125.251;
 
     reset();
@@ -265,10 +266,22 @@ static void test_navtime_rate(void) {
     feed(nav, sizeof(nav));
     feed(ex_qzssl6, sizeof(ex_qzssl6));
     CHECK(raw->l6tag == tag0 + 6.0, "L6 tag at a 1 s NAV-TIME interval");
+    for (prn = 4; prn <= 7; prn++) { /* ex_qzssl6 is PRN 195, bit 3 */
+        uint8_t c1 = 0, c2 = 0;
+
+        memcpy(l6, ex_qzssl6, sizeof(l6));
+        l6[6 + 5] = (uint8_t)prn;
+        for (i = 2; i < n - 2; i++) {
+            c1 = (uint8_t)(c1 + l6[i]);
+            c2 = (uint8_t)(c2 + c1);
+        }
+        l6[n - 2] = c1;
+        l6[n - 1] = c2;
+        feed(l6, n);
+        CHECK(raw->l6tag == tag0 + 6.0, "frames of all satellites in the same second tagged");
+    }
     feed(ex_qzssl6, sizeof(ex_qzssl6));
-    CHECK(raw->l6tag == tag0 + 6.0, "second channel frame of the same second tagged");
-    feed(ex_qzssl6, sizeof(ex_qzssl6));
-    CHECK(raw->l6tag == 0.0, "no L6 tag once NAV-TIME stops (3rd frame)");
+    CHECK(raw->l6tag == 0.0, "no L6 tag once NAV-TIME stops (2nd frame of a satellite)");
 }
 /* (2b) HAS through the whole chain: QGC frame -> ret 18 -> has_input_msg() -----*/
 static void test_has_chain(void) {

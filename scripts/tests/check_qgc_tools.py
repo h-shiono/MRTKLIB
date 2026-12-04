@@ -163,6 +163,19 @@ def check_convert(mrtk, rtcm_file, mixed, work):
                 f"convert: {name} differs from -r rtcm3 at record line {diff} "
                 f"({len(b)} vs {len(a)} lines)"
             )
+    # a copied log: the file time is after the recording and after the end time.
+    # The frames before the first NAV-TIME must not be dated by the file time,
+    # or the conversion ends there with no observations.
+    late = os.path.join(work, "late.qgc")
+    late_obs = os.path.join(qgc, "late.obs")
+    shutil.copy(mixed, late)
+    run(
+        [mrtk, "convert", "-r", "qgc", "-te", "2012/10/15", "00:00:00"]
+        + ["-o", late_obs, "-n", os.path.join(qgc, "late.nav"), late],
+        work,
+    )
+    if not os.path.exists(late_obs) or body(late_obs) != body(os.path.join(qgc, "x.obs")):
+        errors.append("convert: -te before the file time changes the observations")
     epochs = sum(1 for line in body(os.path.join(qgc, "x.obs")) if line.startswith(">"))
     print(f"convert: {epochs} epochs")
     return errors

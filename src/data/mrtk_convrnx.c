@@ -286,6 +286,26 @@ static int input_strfile(strfile_t* str) {
     trace(NULL, 4, "input_strfile: time=%s type=%d\n", time_str(str->time, 3), type);
     return type;
 }
+/* time of the first synchronized NAV-TIME of a QGC file (0: none) -------------
+ * Frames before it carry no time. The file time would stand in for them, and
+ * the time window options would then be applied to a wrong date.
+ *----------------------------------------------------------------------------*/
+static gtime_t qgc_file_time(FILE* fp) {
+    uint8_t buff[56] = {0}; /* NAV-TIME frame */
+    gtime_t time = {0}, t;
+    int c, n = (int)sizeof(buff);
+
+    while (!time.time && (c = fgetc(fp)) != EOF) {
+        memmove(buff, buff + 1, n - 1);
+        buff[n - 1] = (uint8_t)c;
+        if (buff[0] == QGC_SYNC1 && buff[2] == 0x08 && buff[3] == 0x21 && qgc_frame_len(buff, n) == n &&
+            qgc_frame_ok(buff, n) && qgc_navtime(buff + QGC_HDR_LEN, &t)) {
+            time = t;
+        }
+    }
+    rewind(fp);
+    return time;
+}
 /* open stream file ----------------------------------------------------------*/
 static int open_strfile(strfile_t* str, const char* file) {
     trace(NULL, 3, "open_strfile: file=%s\n", file);
@@ -300,6 +320,10 @@ static int open_strfile(strfile_t* str, const char* file) {
         if (!(str->fp = fopen(file, "rb"))) {
             showmsg("log open error: %s", file);
             return 0;
+        }
+        if (str->format == STRFMT_QGC) {
+            gtime_t time = qgc_file_time(str->fp);
+            if (time.time) str->time = time;
         }
         str->raw.time = str->time;
         str->rtcm.time = str->time;

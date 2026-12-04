@@ -70,7 +70,7 @@ typedef struct {                     /* QGC receiver dependent data */
     int time_ok;                     /* NAV-TIME synchronized time received */
     gtime_t time;                    /* latest synchronized NAV-TIME: tags the raw messages */
     double dt_nav;                   /* interval of the last two synchronized NAV-TIMEs (s) */
-    int nl6;                         /* L6 frames since the latest NAV-TIME */
+    uint32_t l6seen[2];              /* PRN bits of the L6E / L6D frames since the latest NAV-TIME */
 } qgc_t;
 
 static uint16_t U2(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -171,15 +171,19 @@ extern void free_qgc(raw_t* raw) {
 /* frame time of an L6 frame (s, 0: none) -----------------------------------
  * The L6 decoders discard a message when consecutive frames of a channel are
  * not about 1 s apart. The latest NAV-TIME tags a frame only when NAV-TIME
- * comes every second or faster and has not stopped (both channels deliver one
- * frame per second); otherwise frames between two NAV-TIMEs would share one
- * tag and every multi-frame message would be discarded.
+ * comes every second or faster and has not stopped (a satellite sends
+ * one frame per second, so its second frame after a NAV-TIME shows that one is
+ * missing); otherwise frames between two NAV-TIMEs would share one tag and
+ * every multi-frame message would be discarded.
  *----------------------------------------------------------------------------*/
-static double qgc_tag(const qgc_t* q) {
-    int week;
+static double qgc_tag(qgc_t* q, int prn, int is_l6d) {
+    uint32_t bit = 1u << (prn & 31);
+    int week, repeated = (q->l6seen[is_l6d] & bit) != 0;
     double tow;
 
-    if (!q->time_ok || q->dt_nav <= 0.0 || q->dt_nav > 1.001 || q->nl6 > 2) {
+    q->l6seen[is_l6d] |= bit;
+
+    if (!q->time_ok || q->dt_nav <= 0.0 || q->dt_nav > 1.001 || repeated) {
         return 0.0;
     }
     tow = time2gpst(q->time, &week);
@@ -198,7 +202,7 @@ static int decode_navtime(raw_t* raw, rtcm_t* rtcm, qgc_t* q, const uint8_t* p) 
         return 0;
     }
     q->dt_nav = q->time_ok ? timediff(time, q->time) : 0.0;
-    q->nl6 = 0;
+    q->l6seen[0] = q->l6seen[1] = 0;
     raw->time = q->time = time;
     rtcm->time = time; /* week of the RTCM3 MSM time of week */
     q->time_ok = 1;
@@ -217,8 +221,7 @@ static int decode_qzssl6(raw_t* raw, rtcm_t* rtcm, qgc_t* q, const uint8_t* p) {
         return -1;
     }
     memcpy(rtcm->buff, p + RAW_WRAP_LEN, L6_RAW_LEN);
-    q->nl6++;
-    raw->l6tag = qgc_tag(q);
+    raw->l6tag = qgc_tag(q, prn, is_l6d);
 
     /* the MADOCA decoder sets rtcm->time to the SSR epoch, while the RTCM3
      * decoder sharing this rtcm_t takes the MSM week from it */
