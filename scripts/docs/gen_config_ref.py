@@ -353,7 +353,7 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     # ── slip_detection ───────────────────────────────────────────────────────
     "pos2-slipthres": (
         "RTK, PPP, PPP-RTK, VRS",
-        "Geometry-free (LG) cycle slip detection threshold (m).",
+        "Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled.",
     ),
     "pos2-thresdop": (
         "RTK, PPP, PPP-RTK",
