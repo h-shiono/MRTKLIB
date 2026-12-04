@@ -60,7 +60,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| Process noise: RTK uses `fabs(tt)`, VRS-RTK and PPP-RTK use `tt`, so a backward run reduces the variance. Same in `udtrop`, `udbias_ppp` and `udrcvbias`. VRS-RTK can run backward; PPP-RTK cannot, because L6 decoding runs forward | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| Time step: RTK passes the signed `tt` and uses `fabs(tt)` for process noise. The CLAS engines pass `fabs(tt)` from `udstate` to every update, so the noise is correct, but the `udpos` transition has the wrong sign in a backward run with `dynamics`. VRS-RTK can run backward; PPP-RTK cannot, because L6 decoding runs forward | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
 | Noise scaled by baseline length: RTK. Adaptive noise: the CLAS engines | design |
 | Reset on outage: RTK needs both frequencies out, the CLAS engines any used one | upstream |
 
