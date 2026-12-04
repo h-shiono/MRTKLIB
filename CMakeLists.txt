@@ -1715,7 +1715,7 @@ set_tests_properties(claslib_ppp_rtk_qzs_ar_off PROPERTIES
 )
 add_test(NAME claslib_ppp_rtk_qzs_ar_off_check
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_qzs_freq.py
-        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea.stat --freqs 1,2
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea.stat --freqs 1,2 --no-fix
 )
 set_tests_properties(claslib_ppp_rtk_qzs_ar_off_check PROPERTIES
     FIXTURES_REQUIRED claslib_ppp_rtk_qzs_ar_off_out
