@@ -656,7 +656,8 @@ static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
     int i, j;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
-        for (j = 0; j < rtk->opt.nf; j++) {
+        /* slip[] is NFREQ long; observations run to NFREQ+NEXOBS (mrtk_ppp.c). */
+        for (j = 0; j < rtk->opt.nf && j < NFREQ; j++) {
             if (obs[i].L[j] == 0.0 || !(obs[i].LLI[j] & 3)) {
                 continue;
             }
@@ -716,7 +717,7 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
     trace(NULL, 3, "udbias  : tt=%.1f n=%d\n", tt, n);
 
     for (i = 0; i < MAXSAT; i++) {
-        for (j = 0; j < rtk->opt.nf; j++) {
+        for (j = 0; j < rtk->opt.nf && j < NFREQ; j++) {
             rtk->ssat[i].slip[j] = 0;
             rtk->ssat[i].pbreset[j] = 0;
         }

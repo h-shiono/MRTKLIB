@@ -454,6 +454,20 @@ target_link_libraries(utest_rtk_lli PRIVATE mrtklib)
 add_test(NAME utest_rtk_lli COMMAND utest_rtk_lli)
 set_tests_properties(utest_rtk_lli PROPERTIES LABELS "utest")
 
+# PPP-RTK and VRS must not write ssat_t.slip[] past NFREQ. Includes the
+# engine to reach the private detslp_ll().
+add_executable(utest_ppp_rtk_slip ${_UTEST_DIR}/utest_ppp_rtk_slip.c)
+target_compile_options(utest_ppp_rtk_slip PRIVATE -std=c11)
+target_link_libraries(utest_ppp_rtk_slip PRIVATE mrtklib)
+add_test(NAME utest_ppp_rtk_slip COMMAND utest_ppp_rtk_slip)
+set_tests_properties(utest_ppp_rtk_slip PROPERTIES LABELS "utest")
+
+add_executable(utest_vrs_slip ${_UTEST_DIR}/utest_vrs_slip.c)
+target_compile_options(utest_vrs_slip PRIVATE -std=c11)
+target_link_libraries(utest_vrs_slip PRIVATE mrtklib)
+add_test(NAME utest_vrs_slip COMMAND utest_vrs_slip)
+set_tests_properties(utest_vrs_slip PROPERTIES LABELS "utest")
+
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)
