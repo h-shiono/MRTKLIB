@@ -1275,7 +1275,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
     double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q;
-    int i, j, k, info = 0, *iv, nn[6];
+    int i, j, k, info = 0, *iv, nn[NFREQ * 2];
 
     Q = mat(m, m);
     F = mat(n, m);
@@ -1400,7 +1400,7 @@ static int filter2(rtk_t* rtk, double* x, double* P, const double* H, const doub
     xp_ = mat(k, 1);
     P_ = mat(k, k);
     Pp_ = mat(k, k);
-    Qp_ = mat(k, k);
+    Qp_ = zeros(k, k); /* stays 0 when every measurement is rejected */
     H_ = mat(k, m);
 
     for (i = 0; i < k; i++) {
