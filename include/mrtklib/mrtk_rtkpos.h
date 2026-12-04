@@ -66,6 +66,7 @@ typedef struct {            /* RTK control/result type */
     int excsat;             /* index of next satellite to exclude for partial AR */
     int nb_ar;              /* number of DD ambiguities used for AR last epoch */
     char holdamb;           /* fix-and-hold has occurred at least once */
+    gtime_t treset;         /* start of the current reset_interval period (CLAS engines) */
 } rtk_t;
 
 /**

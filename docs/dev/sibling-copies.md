@@ -83,6 +83,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | `Qp_` (allocated in `filter2`) was read uninitialised when every measurement was rejected: both copies | fixed |
 | More than 3 frequencies: `residual_test()` in both copies reads past `lam_carr[3]` | latent |
 | Filter failure on the last retry (in the caller): VRS-RTK kept the prediction as a float solution, PPP-RTK drops the epoch | fixed |
+| Status of a dropped epoch: PPP-RTK always reports Single, VRS-RTK keeps the status of the SPP seed, so the epoch is not output unless single solutions are. After a filter reset VRS-RTK reported Float | fixed |
 
 ## `detslp_ll` and `detslp_gf` (RTK, PPP, PPP-RTK, VRS-RTK)
 
@@ -91,7 +92,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Slip threshold 0 turns the geometry-free test off. The engines other than RTK compared with 0 and flagged a slip at every epoch | fixed |
 | Geometry-free test skipped when another test already found a slip: RTK only | upstream |
 | `detslp_ll`: RTK keeps the previous flags of rover and base and handles half-cycle changes. The others treat bit 0 or bit 1 as a slip | upstream |
-| `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK uses the flag of the current one, so the slip is applied one epoch late | open ([#682](https://github.com/h-shiono/MRTKLIB/issues/682)) |
+| `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK used the flag of the current one, so the slip was applied one epoch late | fixed |
 | PPP compares every frequency with the first; the CLAS engines compare L1-L2 and L1-L5 | upstream |
 
 ## `varerr` (RTK, PPP, PPP-RTK, VRS-RTK, SPP)

@@ -2279,6 +2279,7 @@ extern void rtkinit(rtk_t* rtk, const prcopt_t* opt) {
     rtk->excsat = 0;
     rtk->nb_ar = 0;
     rtk->holdamb = 0;
+    rtk->treset = sol0.time;
     rtk->opt = *opt;
     rtk->sol.thres = (float)opt->thresar[0];
 

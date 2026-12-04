@@ -2670,7 +2670,6 @@ static void restore_outc(rtk_t* rtk, const obsd_t* obs, int n, const uint32_t (*
  * @param[in,out] nav  Navigation data (includes SSR via nav->ssr_ch[][])
  */
 extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
-    static gtime_t regularly = {-1, 0.0};
     prcopt_t* opt = &rtk->opt;
     clas_ctx_t* clas;
     clas_grid_t* grid;
@@ -2734,14 +2733,16 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
      * (#264); mirrors the already-ported VRS path in relposvrs(). Returns
      * early to skip the epoch, so the buffers allocated above must be freed
      * here (unlike VRS, which allocates them after this check). */
-    regularly = (regularly.time == -1 ? obs[0].time : regularly);
-    if (opt->regularly != 0 && timediff(obs[0].time, regularly) >= (double)opt->regularly) {
+    if (rtk->treset.time == 0) {
+        rtk->treset = obs[0].time;
+    }
+    if (opt->regularly != 0 && fabs(timediff(obs[0].time, rtk->treset)) >= (double)opt->regularly) {
         trace(NULL, 1, "ppp_rtk_pos: regularly reset filter, tow=%.1f\n", time2gpst(obs[0].time, NULL));
         for (i = 0; i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
         rtk->sol.stat = SOLQ_SINGLE;
-        regularly = obs[0].time;
+        rtk->treset = obs[0].time;
         nav->filreset = 0;
         prtk_ctx.float_count = 0;
         prtk_ctx.tupd.time = 0;
