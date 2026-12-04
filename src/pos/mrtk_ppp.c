@@ -909,6 +909,10 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     char satid[4];
     trace(NULL, 3, "detslp_gf: n=%d\n", n);
 
+    if (rtk->opt.thresslip == 0.0) {
+        return; /* disabled */
+    }
+
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (f = 1; f < rtk->opt.nf && f < NFREQ; f++) {
             if ((g1 = gfmeas(obs + i, nav, f)) == 0.0) {

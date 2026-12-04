@@ -1037,6 +1037,38 @@ set_tests_properties(madocalib_ppp_check PROPERTIES
     LABELS            "regression;madocalib;ppp"
 )
 
+# Slip threshold 0 turns the geometry-free test off (#679). It flagged a slip at
+# nearly every epoch instead. 3D RMS against the reference: 0.91 m before, 0.07 m
+# after (the test also changes the convergence, so it is not zero).
+add_test(NAME madocalib_ppp_slip0
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/madocalib/rnx2rtkp.toml
+        -k ${CMAKE_SOURCE_DIR}/tests/data/slip_threshold_zero.toml
+        -ts 2025/04/01 0:00:00 -te 2025/04/01 0:59:30 -ti 30
+        -o ${CMAKE_BINARY_DIR}/out_madocalib_ppp_slip0.pos
+        ${_MDLDATA}/MIZU00JPN_R_20250910000_01D_30S_MO.obs
+        ${_MDLDATA}/BRDM00DLR_S_20250910000_01D_MN.rnx
+        ${_MDLDATA}/2025091A.204.l6
+        ${_MDLDATA}/2025091A.206.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(madocalib_ppp_slip0 PROPERTIES
+    FIXTURES_REQUIRED madocalib_data
+    FIXTURES_SETUP    madocalib_ppp_slip0_out
+    TIMEOUT           180
+    LABELS            "regression;madocalib;ppp"
+)
+add_test(NAME madocalib_ppp_slip0_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${_MDLDATA}/madocalib_MIZU_20250401-0000.pp.pos
+        ${CMAKE_BINARY_DIR}/out_madocalib_ppp_slip0.pos
+        --tolerance 0.20
+)
+set_tests_properties(madocalib_ppp_slip0_check PROPERTIES
+    FIXTURES_REQUIRED madocalib_ppp_slip0_out
+    LABELS            "regression;madocalib;ppp"
+)
+
 # ── rnx2rtkp MADOCA PPP-AR regression (mdc-004) ─────────────────────────────
 add_test(NAME madocalib_pppar
     COMMAND $<TARGET_FILE:mrtk> post
@@ -2106,6 +2138,47 @@ set_tests_properties(claslib_vrs_rtk_abs_check PROPERTIES
     FIXTURES_REQUIRED claslib_data
     LABELS            "absolute;claslib;vrs"
 )
+
+# Slip threshold 0 turns the geometry-free test off (#679): 0 of 3580 epochs were
+# fixed in both engines, 3575 with the test off.
+foreach(_slipcase IN ITEMS ppp_rtk vrs_rtk)
+    if(_slipcase STREQUAL "ppp_rtk")
+        set(_slipconf rnx2rtkp.toml)
+        set(_slipcorr ${_CLSDATA}/2019239Q.l6)
+        set(_slipref ref_L6.nmea)
+    else()
+        set(_slipconf rnx2rtkp_vrs.toml)
+        set(_slipcorr ${_CLSDATA}/vrs2019239Q.obs)
+        set(_slipref ref_VRS.nmea)
+    endif()
+    add_test(NAME claslib_${_slipcase}_slip0
+        COMMAND $<TARGET_FILE:mrtk> post
+            -k ${CMAKE_SOURCE_DIR}/conf/claslib/${_slipconf}
+            -k ${CMAKE_SOURCE_DIR}/tests/data/slip_threshold_zero.toml
+            -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+            -o ${CMAKE_BINARY_DIR}/out_claslib_${_slipcase}_slip0.nmea
+            ${_CLSDATA}/0627239Q.obs
+            ${_CLSDATA}/sept_2019239.nav
+            ${_slipcorr}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(claslib_${_slipcase}_slip0 PROPERTIES
+        FIXTURES_REQUIRED claslib_data
+        FIXTURES_SETUP    claslib_${_slipcase}_slip0_out
+        TIMEOUT           300
+        LABELS            "regression;claslib"
+    )
+    add_test(NAME claslib_${_slipcase}_slip0_check
+        COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
+            ${_CLSDATA}/${_slipref}
+            ${CMAKE_BINARY_DIR}/out_claslib_${_slipcase}_slip0.nmea
+            --tolerance 0.10
+    )
+    set_tests_properties(claslib_${_slipcase}_slip0_check PROPERTIES
+        FIXTURES_REQUIRED claslib_${_slipcase}_slip0_out
+        LABELS            "regression;claslib"
+    )
+endforeach()
 
 # Retry with another reference satellite after a failed residual test (#675).
 # No VRS data set triggers it, so the rover file gets a phase outlier on the GPS

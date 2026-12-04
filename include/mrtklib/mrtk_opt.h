@@ -214,7 +214,7 @@ typedef struct prcopt_t {         /* processing options type */
     double thresar[8];            /* AR validation threshold */
     double elmaskar;              /* elevation mask of AR for rising satellite (deg) */
     double elmaskhold;            /* elevation mask to hold ambiguity (deg) */
-    double thresslip;             /* slip threshold of geometry-free phase (m) */
+    double thresslip;             /* slip threshold of geometry-free phase (m) (0:off) */
     double thresdop;              /* slip threshold of doppler-phase difference (cycle/s) (0:off) */
     double maxtdiff;              /* max difference of time (sec) */
     double maxinno;               /* reject threshold of innovation (m) */

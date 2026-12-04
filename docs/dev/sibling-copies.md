@@ -88,7 +88,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| Slip threshold 0: RTK turns the geometry-free test off. The other engines compare with 0 and flag a slip at every epoch | open ([#679](https://github.com/h-shiono/MRTKLIB/issues/679)) |
+| Slip threshold 0 turns the geometry-free test off. The engines other than RTK compared with 0 and flagged a slip at every epoch | fixed |
 | Geometry-free test skipped when another test already found a slip: RTK only | upstream |
 | `detslp_ll`: RTK keeps the previous flags of rover and base and handles half-cycle changes. The others treat bit 0 or bit 1 as a slip | upstream |
 | `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK uses the flag of the current one, so the slip is applied one epoch late | open ([#682](https://github.com/h-shiono/MRTKLIB/issues/682)) |

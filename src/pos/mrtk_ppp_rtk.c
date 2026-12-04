@@ -814,6 +814,10 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
     trace(NULL, 3, "detslp_gf_L1_L2\n");
 
+    if (rtk->opt.thresslip == 0.0) {
+        return; /* disabled */
+    }
+
     /* slip detection for L1-L2 GF */
     for (i = 0; i < n && i < MAXOBS; i++) {
         if ((g1 = gfmeas_L1L2(obs + i, nav)) == 0.0) {
