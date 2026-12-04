@@ -323,6 +323,14 @@ the other channel's (a week reference moved one week ahead stops every clock
 lookup until restart). Set the week through `clas_set_week_ref()`, which
 initialises every channel.
 
+### P-28 — A fix in one engine does not reach the copies in the others
+
+`ddres`, `zdres`, `udion`, `resamb_LAMBDA`, `filter2_`, `detslp_ll`,
+`detslp_gf` and `varerr` exist once per positioning engine. When you change
+one, check the same place in the others. [Sibling copies](sibling-copies.md)
+lists the known differences and the reason for each; add a row when a change
+applies to one copy only.
+
 ---
 
 ## Platform & Runtime
