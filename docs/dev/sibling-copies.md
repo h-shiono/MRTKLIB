@@ -52,7 +52,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| Iono-free combination: `zdres_sat` in RTK passes `NF(opt)` (always 1) to `seliflc()`, while `udbias` passes `opt->nf`. Galileo then reads slot 2 and is not used with two frequencies | open ([#676](https://github.com/h-shiono/MRTKLIB/issues/676)) |
+| Iono-free combination: `zdres_sat` in RTK passed `NF(opt)` (always 1) to `seliflc()`, while `udbias` passes `opt->nf`, so Galileo was not used with two frequencies | fixed |
 | Elevation mask pattern and satellite position variance in the exclusion test: RTK only | upstream |
 | Frequency pair per system, L2C quarter-cycle correction: VRS-RTK only | design |
 

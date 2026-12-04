@@ -473,6 +473,15 @@ target_link_libraries(utest_rtk_varerr PRIVATE mrtklib)
 add_test(NAME utest_rtk_varerr COMMAND utest_rtk_varerr)
 set_tests_properties(utest_rtk_varerr PROPERTIES LABELS "utest")
 
+# RTK iono-free residuals use the frequency slot of each system (#676). Includes
+# mrtk_rtkpos.c to reach the private zdres_sat().
+add_executable(utest_rtk_iflc ${_UTEST_DIR}/utest_rtk_iflc.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_rtk_iflc PRIVATE -std=c11)
+target_link_libraries(utest_rtk_iflc PRIVATE mrtklib)
+add_test(NAME utest_rtk_iflc COMMAND utest_rtk_iflc)
+set_tests_properties(utest_rtk_iflc PROPERTIES LABELS "utest")
+
 # RTK integer-search candidates under glonass_ar = "off" / "on" (#561). Includes
 # mrtk_rtkpos.c to reach the private ddidx() / resamb_LAMBDA().
 add_executable(utest_rtk_glo_ar ${_UTEST_DIR}/utest_rtk_glo_ar.c)
