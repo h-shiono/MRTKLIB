@@ -1283,7 +1283,7 @@ static int ddres(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, double dt, con
     prcopt_t* opt = &rtk->opt;
     double bl, dr[3], posu[3], posr[3], didxi = 0.0, didxj = 0.0, *im;
     double *tropr, *tropu, *dtdxr, *dtdxu, *Ri, *Rj, freqi, freqj, *Hi = NULL;
-    int i, j, k, m, f, nv = 0, nb[NFREQ * 4 * 2 + 2] = {0}, b = 0, sysi, sysj, nf = NF(opt);
+    int i, j, k, m, f, nv = 0, nb[NFREQ * 6 * 2 + 2] = {0}, b = 0, sysi, sysj, nf = NF(opt);
 
     trace(NULL, 3, "ddres   : dt=%.1f nx=%d ns=%d\n", dt, rtk->nx, ns);
 

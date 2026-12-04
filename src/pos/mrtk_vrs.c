@@ -1035,6 +1035,9 @@ static int test_sys(int sys, int m, int qzsmodear, int code) {
 }
 
 static int check_same_fac(const obsd_t* obs, int ir[][MAXSAT]) {
+    if (ir[0][0] < 0 || ir[1][0] < 0) {
+        return 0; /* a channel without common satellites has no facility */
+    }
     return (obs[ir[0][0]].facility == obs[ir[1][0]].facility);
 }
 
@@ -1137,7 +1140,7 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
     int flg = 0, code, ch, sch, pch = 0, samefac = 0, refchgflg, ns_, sati, satj, refsatch, rch;
     int v0, v1, j0, j1, jj, vidx;
     double azeli = 0.0;
-    static int use_ch[NFREQ][MAXSAT], pre_use_ch[NFREQ][MAXSAT];
+    static int use_ch[NFREQ][MAXSAT + 1], pre_use_ch[NFREQ][MAXSAT + 1]; /* indexed by sat (1..MAXSAT) */
     double tow = time2gpst(obs[0].time, NULL);
 
     ns_ = opt->l6mrg ? ns[0] + ns[1] : ns[0];
@@ -1148,7 +1151,7 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
     ecef2pos(rtk->rb, posr);
     memcpy(pre_use_ch, use_ch, sizeof(use_ch));
     for (f = 0; f < NFREQ; f++) {
-        for (i = 0; i < MAXSAT; i++) {
+        for (i = 0; i <= MAXSAT; i++) {
             use_ch[f][i] = -1;
         }
     }
@@ -1268,14 +1271,13 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
             if (f < nf) {
                 use_ch[f][sati] = 2; /* use_ch=2 means ref sat */
             }
-            if (f < nf && refsat2[NFREQ * 2 * m + NFREQ * 2 + f] != sati &&
-                refsat2[NFREQ * 2 * m + NFREQ * 2 + f] != 0) {
+            if (f < nf && refsat2[NFREQ * 2 * m + f] != sati && refsat2[NFREQ * 2 * m + f] != 0) {
                 trace(NULL, 2, "refsat changed2 %s L%d sat=%2d -> %2d\n", time_str(rtk->sol.time, 0), f % nf + 1,
-                      refsat2[NFREQ * 2 * m + NFREQ * 2 + f], sati);
+                      refsat2[NFREQ * 2 * m + f], sati);
                 refchgflg = 1;
             }
             refsat[NFREQ * 2 * MAXREF * m + NFREQ * 2 * niter + f] = sati;
-            refsat2[NFREQ * 2 * m + NFREQ * 2 + f] = sati;
+            refsat2[NFREQ * 2 * m + f] = sati;
             if (niter > 0) {
                 trace(NULL, 2, "refsat changed %s L%d sat=%2d -> %2d\n", time_str(rtk->sol.time, 0), f % nf + 1,
                       refsat[NFREQ * MAXREF * 2 * m + NFREQ * 2 * (niter - 1) + f],
@@ -2021,12 +2023,11 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
     double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q, *vd;
-    int i, j, k, info = 0, *iv, nn[3 * 2];
+    int i, j, k, info = 0, *iv, nn[NFREQ * 2] = {0};
 
     Q = mat(m, m);
     F = mat(n, m);
     iv = imat(m, 1);
-    nn[0] = nn[1] = nn[2] = nn[3] = 0;
     matcpy(Q, R, m, m);
     matcpy(xp, x, n, 1);
     matmul("NN", n, m, n, 1.0, P, H, 0.0, F); /* Q=H'*P*H+R */
@@ -2120,7 +2121,7 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
     P_ = mat(k, k);
     Pp_ = mat(k, k);
     H_ = mat(k, m);
-    Qp_ = mat(k, k);
+    Qp_ = zeros(k, k); /* stays 0 when every measurement is rejected */
     for (i = 0; i < k; i++) {
         x_[i] = x[ix[i]];
         for (j = 0; j < k; j++) {

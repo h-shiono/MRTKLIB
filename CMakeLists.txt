@@ -2375,6 +2375,26 @@ set_tests_properties(claslib_vrs_rtk_2ch PROPERTIES
     LABELS            "regression;claslib;vrs"
 )
 
+# Two-channel VRS-RTK while channel 2 has no satellites (here: a VRS file of
+# another day). ddres() read obs[-1] to compare the facilities (#671); the
+# sanitizer job reports it, a normal build does not.
+add_test(NAME claslib_vrs_rtk_2ch_empty
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -ts 2025/06/06 20:00:00 -te 2025/06/06 20:00:59 -ti 1
+        -l6msg 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_2ch_empty.nmea
+        ${_CLSDATA}/0627157U.bnx
+        ${_CLSDATA}/2025157U_ch1.obs
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_2ch_empty PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+
 add_test(NAME claslib_vrs_rtk_2ch_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
         ${_CLSDATA}/ref_L6_2CH_VRS.nmea
