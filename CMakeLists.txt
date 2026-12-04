@@ -1694,6 +1694,34 @@ set_tests_properties(claslib_ppp_rtk_regularly_check PROPERTIES
     LABELS            "regression;claslib;ppp-rtk"
 )
 
+# qzs_ar = off leaves QZSS ambiguities float; the observations stay in the filter
+# (#678: they were dropped, 0 valid QZSS records instead of 1348).
+add_test(NAME claslib_ppp_rtk_qzs_ar_off
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
+        -k ${_CLSDATA}/qzs_ar_off.toml
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:09:59 -ti 1 -y 2
+        -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/2019239Q.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_ppp_rtk_qzs_ar_off PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_qzs_ar_off_out
+    TIMEOUT           300
+    LABELS            "regression;claslib;ppp-rtk"
+)
+add_test(NAME claslib_ppp_rtk_qzs_ar_off_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_qzs_freq.py
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea.stat --freqs 1,2
+)
+set_tests_properties(claslib_ppp_rtk_qzs_ar_off_check PROPERTIES
+    FIXTURES_REQUIRED claslib_ppp_rtk_qzs_ar_off_out
+    LABELS            "regression;claslib;ppp-rtk"
+)
+
 # ── rnx2rtkp CLAS PPP-RTK regression (L6, BINEX obs) ─────────────────────────
 # Data: 2019/08/27 16:00-17:00, 0627239Q.bnx + sept_2019239.nav + 2019239Q.l6
 # Reference: ref_L6_bnx.nmea (upstream claslib output)

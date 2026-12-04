@@ -1756,9 +1756,6 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* x, double** pbslip, const
         if (m == 1 && rtk->opt.glomodear == 0) {
             continue;
         }
-        if (m == 4 && rtk->opt.qzsmodear != 1) {
-            continue;
-        }
 
         /* count satellites of this system whose corrections are still fresh;
          * a single such satellite disables the freshness gate below so that a
