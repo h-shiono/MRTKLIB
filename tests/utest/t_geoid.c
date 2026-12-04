@@ -78,8 +78,48 @@ void utest2(void) {
     closegeoid();
     printf("%s utest2 : OK\n", __FILE__);
 }
+/* geoidh(): a file that ends before one of the four grid points gives 0 */
+static void put_grid(FILE* fp, int model, int row) {
+    const unsigned char egm96[] = {0x03, 0xE8};
+    const float egm08 = 10.0f;
+    int i;
+
+    if (model == GEOID_EGM96_M150) {
+        for (i = 0; i < 1440; i++) fwrite(egm96, 2, 1, fp);
+    } else if (model == GEOID_EGM2008_M25) {
+        for (i = 0; i < 8642; i++) fwrite(&egm08, 4, 1, fp);
+    } else { /* GSI: 254-byte lines, 43 lines per row, one header line */
+        fseek(fp, 254L + 43L * 254L * row, SEEK_SET);
+        fputs("  10.0000  10.0000", fp);
+    }
+}
+void utest3(void) {
+    const int models[] = {GEOID_EGM96_M150, GEOID_EGM2008_M25, GEOID_GSI2000_M15};
+    const double pos_n[] = {89.99 * D2R, 0.01 * D2R}, pos_jp[] = {20.01 * D2R, 120.01 * D2R};
+    const char* file = "t_geoid.tmp";
+    double h;
+    FILE* fp;
+    int i, row, nrow;
+
+    for (i = 0; i < 3; i++) {
+        for (nrow = 1; nrow <= 2; nrow++) {
+            fp = fopen(file, "wb");
+            assert(fp);
+            for (row = 0; row < nrow; row++) put_grid(fp, models[i], row);
+            fclose(fp);
+            assert(opengeoid(models[i], file));
+            h = geoidh(models[i] == GEOID_GSI2000_M15 ? pos_jp : pos_n);
+            closegeoid();
+            remove(file);
+            printf("model=%d rows=%d h=%.3f\n", models[i], nrow, h);
+            assert(fabs(h - (nrow == 2 ? 10.0 : 0.0)) < 1E-6);
+        }
+    }
+    printf("%s utest3 : OK\n", __FILE__);
+}
 int main(void) {
     utest1();
     utest2();
+    utest3();
     return 0;
 }
