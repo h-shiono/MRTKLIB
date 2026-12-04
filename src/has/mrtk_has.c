@@ -879,6 +879,16 @@ extern int has_input_page(has_t* has, int prn, const uint8_t* page56, gtime_t ti
 }
 
 /* ---------------------------------------------------------------------------*/
+extern int has_input_msg(has_t* has, int prn, const uint8_t* msg, int nbyte, gtime_t time) {
+    (void)prn; /* routing hint only, as in has_input_page() */
+
+    if (nbyte <= 0) {
+        return 0;
+    }
+    return decode_has_mt1(has, msg, nbyte * 8, time);
+}
+
+/* ---------------------------------------------------------------------------*/
 extern int has_input_file(has_t* has, FILE* fp, gtime_t tmax) {
     uint8_t rec[64];
     gtime_t time;

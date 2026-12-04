@@ -509,7 +509,7 @@ path = "rover.log"
 |:----|:-----|:------------|
 | `type` | string | Stream type: `serial` · `file` · `tcpsvr` · `tcpcli` · `ntrip` · `off` |
 | `path` | string | Stream path (serial device, file path, or URL) |
-| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |
+| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` · `qgc` |
 | `nmeareq` | boolean | Send NMEA position request to stream |
 | `nmealat` | float | NMEA request latitude (degrees) |
 | `nmealon` | float | NMEA request longitude (degrees) |

@@ -405,7 +405,9 @@ static gtime_t rover_time(const rtksvr_t* svr) {
 /* receiver formats that deliver QZSS L6 frames in a container: input_raw()
  * returns 10 / 16 for a CLAS / MADOCA-PPP iono frame left in rtcm->buff, to be
  * redirected to the service decoder, not for decoded SSR */
-static int l6_container(int format) { return format == STRFMT_UBX || format == STRFMT_SEPT || format == STRFMT_DGS; }
+static int l6_container(int format) {
+    return format == STRFMT_UBX || format == STRFMT_SEPT || format == STRFMT_DGS || format == STRFMT_QGC;
+}
 /* decode receiver raw/rtcm data ---------------------------------------------*/
 static int decoderaw(rtksvr_t* svr, int index) {
     obs_t* obs = {0};
@@ -520,7 +522,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
                   time_str(obs->data[0].time,0),obs->n);
         }
 #endif
-        /* update rtk server (skip update_ssr for UBX/SBF/DGS L6 frame-ready
+        /* update rtk server (skip update_ssr for UBX/SBF/DGS/QGC L6 frame-ready
          * codes: ret=10 means "CLAS L6 frame ready for redirect" and ret=16
          * means "MADOCA-PPP iono L6 frame ready", neither is a decoded SSR) */
         if (ret > 0 && !((ret == 10 || ret == 16) && l6_container(svr->format[index]))) {
@@ -663,6 +665,28 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     svr->has->ssr[k].update = 0;
                 }
                 trace(NULL, 2, "HAS MT1 decoded: prn=%d index=%d\n", svr->raw[index].has_prn, index);
+            }
+        }
+        /* a HAS message the receiver recovered itself (QGC-RAW-HASE6, ret 18)
+         * skips the page collection; same gating as a completed page set */
+        if (svr->has && ret == 18) {
+            gtime_t htime = svr->raw[index].has_time;
+            const uint8_t* msg;
+            int nbyte;
+
+            if ((msg = qgc_has_msg(svr->raw + index, &nbyte)) &&
+                has_input_msg(svr->has, svr->raw[index].has_prn, msg, nbyte, htime) == 10) {
+                int k;
+                for (k = 0; k < MAXSAT; k++) {
+                    if (!svr->has->ssr[k].update || svr->has->ssr[k].iod[0] != svr->has->ssr[k].iod[1] ||
+                        timediff(htime, svr->has->ssr[k].t0[0]) < -1E-3) {
+                        continue;
+                    }
+                    svr->nav.ssr_ch[0][k] = svr->has->ssr[k];
+                    svr->has->ssr[k].update = 0;
+                }
+                trace(NULL, 2, "HAS MT1 decoded (receiver-recovered): prn=%d index=%d\n", svr->raw[index].has_prn,
+                      index);
             }
         }
         /* route a staged BeiDou PPP-B2b message (any SBF stream slot) to the

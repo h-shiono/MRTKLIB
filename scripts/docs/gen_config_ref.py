@@ -929,7 +929,7 @@ def main() -> int:
     )
     lines.append("| `path` | string | Stream path (serial device, file path, or URL) |")
     lines.append(
-        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |"
+        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` · `qgc` |"
     )
     lines.append("| `nmeareq` | boolean | Send NMEA position request to stream |")
     lines.append("| `nmealat` | float | NMEA request latitude (degrees) |")

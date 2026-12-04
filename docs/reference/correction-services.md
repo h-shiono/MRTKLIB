@@ -54,15 +54,15 @@ the internet (NTRIP).
 | Service | `mrtk post` corrections | `mrtk run` receiver input |
 |---------|-------------------------|---------------------------|
 | **QZSS CLAS** | L6 file (`.l6`), one per channel | u-blox UBX `RXM-QZSSL6`; Septentrio SBF `QZSRawL6` (4069) / `QZSRawL6D` (4270); DATAGNSS DGS L6 frames (`dgs`, QZS-6C / MA-10P); raw L6 stream (`clas`); rover observations in any supported format (e.g. BINEX, RTCM3, SBF, UBX) |
-| **QZSS MADOCA-PPP** | L6E file (`.l6` / `.l6e`, several files allowed); L6D ionosphere (`.l6d`) | UBX `RXM-QZSSL6`; SBF `QZSRawL6` (4069) / `QZSRawL6E` (4271), L6D ionosphere from the same UBX / SBF stream; DGS L6 frames (`dgs`); raw L6E stream (`l6e`) |
-| **Galileo HAS** | `.has` pages from the SBF capture (`mrtk l6extract`) | SBF `GALRawCNAV` (4024) |
-| **BeiDou PPP-B2b** | `.b2b` messages from the SBF capture (`mrtk l6extract`) | SBF `BDSRawB2b` (4242) + `BDSCNav1` (4251) |
+| **QZSS MADOCA-PPP** | L6E file (`.l6` / `.l6e`, several files allowed); L6D ionosphere (`.l6d`) | UBX `RXM-QZSSL6`; SBF `QZSRawL6` (4069) / `QZSRawL6E` (4271), L6D ionosphere from the same UBX / SBF stream; DGS L6 frames (`dgs`); Quectel LG290P QGC `RAW-QZSSL6` with RTCM3 observations on the same port (`qgc`); raw L6E stream (`l6e`) |
+| **Galileo HAS** | `.has` pages from the SBF capture (`mrtk l6extract`) | SBF `GALRawCNAV` (4024); QGC `RAW-HASE6` (`qgc`, Quectel LG290P, receiver-decoded messages) |
+| **BeiDou PPP-B2b** | `.b2b` messages from the SBF or QGC capture (`mrtk l6extract`) | SBF `BDSRawB2b` (4242) + `BDSCNav1` (4251); QGC `RAW-PPPB2B` (`qgc`): decoded, but the LG290P sends no B-CNAV1 ephemeris (RTCM 1042 only), so the BeiDou corrections cannot be matched and the LG290P alone gives no PPP-B2b solution |
 | **SouthPAN PVS** | `.sbs` PRN 122 L5 messages, from SBF (`mrtk convert -s`) or a DAS log (`scripts/tests/das2sbs.py`) | SBF `GEORawL5` (4021), with GPS LNAV and Galileo F/NAV ephemeris |
 | **IGS products** | SP3, clock, Bias-SINEX | — |
 | **IGS-RTS** | recorded RTCM3 SSR stream | RTCM3 SSR over NTRIP |
 
-In real time, HAS, PPP-B2b and PVS each take a single SBF stream with the
-observations, ephemeris and corrections. QZSS L6 frames are routed by their L6
+In real time, HAS, PPP-B2b and PVS each take a single SBF (or, for HAS and
+PPP-B2b, QGC) stream with the observations, ephemeris and corrections. QZSS L6 frames are routed by their L6
 header, not by PRN or input container, so a stream that carries several L6
 services (CLAS, MADOCA-PPP, MADOCA-PPP ionosphere) feeds each one to its own
 decoder.

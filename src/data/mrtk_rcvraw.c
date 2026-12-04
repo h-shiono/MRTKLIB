@@ -1841,6 +1841,9 @@ extern int init_raw(raw_t* raw, int format) {
         case STRFMT_RT17:
             ret = init_rt17(raw);
             break;
+        case STRFMT_QGC:
+            ret = init_qgc(raw);
+            break;
     }
     if (!ret) {
         free_raw(raw);
@@ -1879,6 +1882,9 @@ extern void free_raw(raw_t* raw) {
     switch (raw->format) {
         case STRFMT_RT17:
             free_rt17(raw);
+            break;
+        case STRFMT_QGC:
+            free_qgc(raw);
             break;
     }
     raw->rcv_data = NULL;
@@ -1921,6 +1927,8 @@ extern int input_raw(raw_t* raw, rtcm_t* rtcm, int format, uint8_t data) {
             return input_sbf(raw, rtcm, data);
         case STRFMT_DGS:
             return input_dgs(raw, rtcm, data);
+        case STRFMT_QGC:
+            return input_qgc(raw, rtcm, data);
     }
     return 0;
 }
@@ -1958,6 +1966,8 @@ extern int input_rawf(raw_t* raw, rtcm_t* rtcm, int format, FILE* fp) {
             return input_rt17f(raw, fp);
         case STRFMT_SEPT:
             return input_sbff(raw, rtcm, fp);
+        case STRFMT_QGC:
+            return input_qgcf(raw, rtcm, fp);
     }
     return -2;
 }

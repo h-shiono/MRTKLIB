@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Quectel LG290P input, `format = "qgc"`** ([#571](https://github.com/h-shiono/MRTKLIB/issues/571)). The LG290P (03) has no raw observation message of its own: observations and ephemerides come as RTCM3, and the correction service frames as Quectel QGC binary messages, mixed with NMEA on one port. The `qgc` format reads that stream as one input: RTCM3 frames are decoded and handed on as for any receiver, NMEA is skipped, and the QGC frames are decoded:
+  - QZSS L6 frames (QGC-RAW-QZSSL6) that passed Reed-Solomon are routed by their L6 header like the UBX / SBF L6 messages (MADOCA-PPP, QZNMA, CLAS); frames the receiver flags as failed are dropped.
+  - PPP-B2b messages (QGC-RAW-PPPB2B) go to the PPP-B2b decoder. The receiver sends no B-CNAV1 ephemeris (RTCM 1042 only), so the BeiDou corrections cannot be matched and the LG290P alone gives no PPP-B2b solution.
+  - Galileo HAS (QGC-RAW-HASE6) arrives as the message the receiver has already Reed-Solomon decoded; the new `has_input_msg()` decodes it without the page collection.
+  - None of the raw messages carries a time: NAV-TIME (0x08 0x21) gives the frame times and the RTCM3 MSM week, so enable it on the receiver. The L6 frame-gap check needs NAV-TIME every second or faster; at a slower rate the L6 frames go untagged and the check is off.
+
+  `mrtk run` (`format = "qgc"`), `mrtk convert -r qgc` (RINEX OBS / NAV from the RTCM3 part) and `mrtk l6extract -r qgc` (`.l6d` / `.l6e` and `.b2b`; HAS is not written, the `.has` records hold encoded pages) read it. On an LG290P03 with firmware `LG290P03AANR02A02S` the L6 channels carried L6E only (no CLAS). On a 6-hour static capture MADOCA-PPP float reached 2.6 cm / 10 cm and Galileo HAS float 17 cm / 21 cm (horizontal / vertical, 95 %, after 1 hour). Two replay tests (`rtkrcv_lg290p_madoca`, `rtkrcv_lg290p_has`) run on the new dataset `lg290p-v1`. Receiver setup and usage: `docs/hardware/lg290p.md`; real-time MADOCA-PPP float configuration `conf/madocalib/rtkrcv_lg290p_madoca.toml`.
+
 ### Changed
 
 - **`exclude_qzs_ref` removed from `[positioning.corrections]`** ([#678](https://github.com/h-shiono/MRTKLIB/issues/678)). The key had no effect: it applied only when GPS and QZSS are combined in ambiguity resolution, a mode that cannot be selected. A configuration that still lists it gets an unknown-key warning and gives the same result; delete the line.
@@ -37,6 +47,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Sanitizer and coverage CI** ([#298](https://github.com/h-shiono/MRTKLIB/issues/298)). `.github/workflows/sanitizers.yaml` builds with the new `asan` preset (AddressSanitizer + UndefinedBehaviorSanitizer, every report fatal, leak checking on) and runs every non-real-time test; any sanitizer report fails the job. A `coverage` job (gcov + gcovr, develop pushes and manual runs) publishes an HTML report as an artifact. Both presets scale every test timeout (`MRTK_TEST_TIMEOUT_SCALE`). The default build stays the merge gate. `t_time` had unterminated test strings.
 
 ### Fixed
+
+- **`mrtk convert`: a decode error before the first message no longer sets the start time.** `input_strfile()` took the first non-zero stream time as the conversion start even when the message failed to decode, i.e. the initial time (`-tr` or the clock). A stream that opens with an error, such as a Reed-Solomon failed L6 frame of an LG290P log, was then converted from the wrong week (1 of 257 epochs written in the test case). The start time is now taken from the first decoded message.
+
+- **macOS: serial bit rates above 230400 bps are accepted.** macOS defines no `B460800` / `B921600`, so `openserial()` rejected `:460800` (the LG290P UART default) with "bitrate error"; rates above 230400 are now set with the `IOSSIOSPEED` ioctl after `tcsetattr()`. Other platforms are unchanged.
 
 - **SBF MeasEpoch: Type-2 Doppler kept when the Type-1 band is not selected** ([#600](https://github.com/h-shiono/MRTKLIB/issues/600)). A Type-2 Doppler is coded relative to the Type-1 Doppler and scaled by the ratio of their frequencies, and the decoder took the Type-1 frequency from the slot layout, which had none for a band left out of the signal selection. On a mosaic-G5 MeasEpoch decoded with GPS L1 left out of the selection, 11 of the 26 GPS L2 / L5 Doppler values were dropped (new `utest_sbf_type2_doppler`). The Type-1 frequency now comes from its band; the other frequency lookups still return 0 for a band outside the plan, which several decoders rely on to drop codes they place without the plan. Decoded with the configurations of the `mrtk run` replays of the test suite, the d9c handover capture had GPS Doppler on 3600 of 8304 slot-0 signals before and on all after, and the HAS / PPP-B2b capture BeiDou Doppler on 39673 of 61730 slot-0 signals before and on all after (codes kept in extended slots outside the plan still get none); the solutions of those replays are unchanged, as their configurations do not use Doppler beyond the single-point stage.
 
