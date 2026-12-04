@@ -1001,10 +1001,9 @@ static void* rtksvrthread(void* arg) {
             send_nmea(svr, &tickreset);
             ticknmea = tick;
         }
-        cputime = (int)(tickget() - tick);
-
         /* update cycle counters (read by other threads) */
         rtksvrlock(svr);
+        cputime = (int)(tickget() - tick);
         svr->prcout += outage;
         if (cputime > 0) {
             svr->cputime = cputime;
