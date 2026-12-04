@@ -4,12 +4,14 @@
  *            the BeiDou PRN-reassignment lists and their presence flag (#401),
  *            and the enum options that share a value list (geoid_model), and
  *            the RTK code innovation threshold: unset vs explicit 0 (#563), and
- *            the hold variance default (#564).
+ *            the hold variance default (#564), and one TOML document for two
+ *            option tables, as rtkrcv "save x.toml" writes it (#342).
  *
  * Uses explicit failure returns (not assert) so the checks run even in
  * NDEBUG builds where assert() is a no-op (see #277).
  *-----------------------------------------------------------------------------*/
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mrtklib/mrtk_options.h"
@@ -22,6 +24,26 @@
 #define FIXTURE_BDS "t_toml_fixture_bds.toml"
 #define FIXTURE_INNO "t_toml_fixture_inno.toml"
 #define FIXTURE_INNO_CONF "t_toml_fixture_inno.conf"
+#define SAVED_RCV "t_toml_saved_rcv.toml"
+
+/* Number of lines of a file equal to the given one (without newline). */
+static int line_count(const char* file, const char* line) {
+    char buff[1024];
+    int n = 0;
+    FILE* fp = fopen(file, "r");
+
+    if (!fp) {
+        return -1;
+    }
+    while (fgets(buff, sizeof(buff), fp)) {
+        buff[strcspn(buff, "\r\n")] = '\0';
+        if (!strcmp(buff, line)) {
+            n++;
+        }
+    }
+    fclose(fp);
+    return n;
+}
 
 /* Load a [rejection] TOML body and return the resulting options. */
 static prcopt_t load_rejection(const char* body) {
@@ -308,9 +330,51 @@ int main(void) {
     getsysopts(&prcopt, &solopt, &filopt);
     expect(prcopt.varholdamb == 0.0, "hold variance = 0 is kept");
 
+    /* rtkrcv "save x.toml" (#342): its own options and sysopts in one table,
+     * written in one call. [files] holds keys of both (cmd_file_1, satellite_atx)
+     * and must be written once; the file reloads to both. */
+    {
+        static char cmdfile1[1024], passwd[64];
+        static opt_t rcvopts[] = {
+            {"console-passwd", 2, (void*)passwd, ""}, {"file-cmdfile1", 2, (void*)cmdfile1, ""}, {"", 0, NULL, ""}};
+        opt_t* opts;
+        int n1 = 2, n2;
+
+        for (n2 = 0; *sysopts[n2].name; n2++) {
+        }
+        if (!(opts = (opt_t*)calloc(n1 + n2 + 1, sizeof(opt_t)))) {
+            printf("FAIL: alloc\n");
+            return 1;
+        }
+        memcpy(opts, rcvopts, n1 * sizeof(opt_t));
+        memcpy(opts + n1, sysopts, (n2 + 1) * sizeof(opt_t));
+
+        resetsysopts();
+        getsysopts(&prcopt, &solopt, &filopt);
+        prcopt.mode = PMODE_PPP_RTK;
+        strcpy(filopt.satantp, "igs20.atx");
+        setsysopts(&prcopt, &solopt, &filopt);
+        strcpy(cmdfile1, "start.cmd");
+        strcpy(passwd, "pw");
+        expect(saveopts(SAVED_RCV, "w", "t_toml", opts) == 1, "combined table saved to TOML");
+        expect(line_count(SAVED_RCV, "[files]") == 1, "[files] written once for keys of both tables");
+        expect(line_count(SAVED_RCV, "[console]") == 1 && line_count(SAVED_RCV, "[positioning]") == 1,
+               "[console] and [positioning] written");
+
+        resetsysopts();
+        cmdfile1[0] = passwd[0] = '\0';
+        expect(loadopts_toml(SAVED_RCV, opts) == 1, "combined TOML reloads");
+        getsysopts(&prcopt, &solopt, &filopt);
+        expect(prcopt.mode == PMODE_PPP_RTK, "positioning mode kept through save / load");
+        expect(!strcmp(filopt.satantp, "igs20.atx"), "satellite_atx kept through save / load");
+        expect(!strcmp(cmdfile1, "start.cmd") && !strcmp(passwd, "pw"), "rtkrcv options kept through save / load");
+        free(opts);
+    }
+
     remove(FIXTURE);
     remove(CAPTURE);
     remove(SAVED);
+    remove(SAVED_RCV);
     remove(FIXTURE_BDS);
     remove(FIXTURE_INNO);
     remove(FIXTURE_INNO_CONF);
