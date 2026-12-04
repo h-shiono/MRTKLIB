@@ -103,7 +103,7 @@ jobs:
         python-version: '3.x'
 
     - name: Install Python dependencies
-      run: pip install numpy gcovr
+      run: pip install numpy gcovr==8.9
 
     - name: Configure
       run: cmake --preset coverage -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
@@ -121,12 +121,15 @@ jobs:
       run: ctest --test-dir build-coverage --output-on-failure -j4 -LE realtime
 
     # Library and apps only; vendored code (tomlc99) and the tests themselves
-    # are not measured.
+    # are not measured. Hot loops (svmask2sat() over every CLAS message) pass
+    # gcovr's default 2^32 hits threshold for the gcov bug 68080, whose bogus
+    # counts are near 2^64; 2^48 keeps the real counts and still catches it.
     - name: Coverage report
       if: always()
       run: |
         mkdir -p coverage
         gcovr --root . \
+          --gcov-suspicious-hits-threshold 281474976710656 \
           --filter 'src/' --filter 'apps/' --exclude 'src/core/tomlc99/' \
           --html-details coverage/index.html \
           --txt coverage/coverage.txt --txt-summary \
