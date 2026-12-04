@@ -28,8 +28,9 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| Reference-satellite retry: PPP-RTK clears `flg` for every satellite, VRS-RTK only once per search. After a match, VRS-RTK skips every later satellite | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
-| PPP-RTK and RTK zero each row of `H` before filling it, VRS-RTK does not. A retry leaves coefficients of the previous reference satellite. Fix together with `flg`: fixing `flg` alone makes the result worse | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| Reference-satellite retry: VRS-RTK cleared `flg` only once per search and skipped every satellite after the previous reference. Upstream `rtkvrs.c` still does | fixed |
+| VRS-RTK did not zero the rows of `H` before filling them, so a retry kept coefficients of the previous reference satellite. Upstream `rtkvrs.c` still does not | fixed |
+| Failed residual test with `iterations` above 1: PPP-RTK drops the epoch only after the last iteration, VRS-RTK after any. The bundled configurations use 1 | latent |
 | `nb[]` was sized for 4 system groups in RTK; the loop runs 6 | fixed |
 | `refsat2[]` index ran past the array for the last system group in VRS-RTK | fixed |
 | `use_ch[]` in VRS-RTK was one element short for satellite number `MAXSAT` | fixed |
@@ -44,7 +45,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | PPP-RTK skips GLONASS when `glonass_ar = off`. CLAS has no GLONASS corrections | latent |
 | Retry with another reference satellite after a failed update: the CLAS engines only | upstream |
 | Moving-baseline length constraint: RTK only. Iono-free phase-bias term: RTK and VRS-RTK | upstream |
-| `ssat.vs` set for satellites the filter uses: PPP-RTK only. From the code, VRS-RTK leaves satellites that the SPP seed dropped out of the `$SAT` records (not tested) | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| `ssat.vs` set for satellites the filter uses: VRS-RTK left satellites that the SPP seed dropped out of the `$SAT` records | fixed |
 | GLONASS receiver bias terms: VRS-RTK only | upstream |
 | Innovation threshold, half-cycle variance, `vsat` from code differences: RTK only. The CLAS engines reject outliers in `residual_test()` | design |
 
@@ -60,7 +61,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| Time step: RTK passes the signed `tt` and uses `fabs(tt)` for process noise. The CLAS engines pass `fabs(tt)` from `udstate` to every update, so the noise is correct, but the `udpos` transition has the wrong sign in a backward run with `dynamics`. VRS-RTK can run backward; PPP-RTK cannot, because L6 decoding runs forward | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| Time step: RTK passes the signed `tt` and uses `fabs(tt)` for process noise. VRS-RTK passes the signed `tt` to `udpos` only (its transition had the wrong sign in backward runs) and `fabs(tt)` to the rest. PPP-RTK passes `fabs(tt)` everywhere; it cannot run backward, because L6 decoding runs forward | fixed |
 | Noise scaled by baseline length: RTK. Adaptive noise: the CLAS engines | design |
 | Reset on outage: RTK needs both frequencies out, the CLAS engines any used one | upstream |
 
@@ -68,7 +69,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 
 | Difference | Status |
 |---|---|
-| When `lambda()` fails, RTK and PPP-RTK return 0 ambiguities. VRS-RTK returns the number it tried, and the caller goes on with a fixed state that was never computed | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| When `lambda()` fails, VRS-RTK returned the number of ambiguities it tried instead of 0, and the caller went on with a fixed state that was never computed | fixed |
 | `alpha = "0.1%"` (value 0): VRS-RTK uses it, PPP-RTK treats 0 as "not set" and uses 5% | open ([#677](https://github.com/h-shiono/MRTKLIB/issues/677)) |
 | More than 60 ambiguities: VRS-RTK keeps the last table entry, PPP-RTK uses 1.5 | latent |
 | Minimum number of ambiguities: PPP-RTK and RTK check it here, VRS-RTK in the caller (`nb > 1`) | upstream |
@@ -81,7 +82,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Joseph-form update and no write-back after a failed inversion: both copies | fixed |
 | `Qp_` (allocated in `filter2`) was read uninitialised when every measurement was rejected: both copies | fixed |
 | More than 3 frequencies: `residual_test()` in both copies reads past `lam_carr[3]` | latent |
-| Filter failure on the last retry: PPP-RTK drops the epoch, VRS-RTK keeps the prediction as a float solution (in the caller) | open ([#675](https://github.com/h-shiono/MRTKLIB/issues/675)) |
+| Filter failure on the last retry (in the caller): VRS-RTK kept the prediction as a float solution, PPP-RTK drops the epoch | fixed |
 
 ## `detslp_ll` and `detslp_gf` (RTK, PPP, PPP-RTK, VRS-RTK)
 
@@ -90,6 +91,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Slip threshold 0: RTK turns the geometry-free test off. The other engines compare with 0 and flag a slip at every epoch | open ([#679](https://github.com/h-shiono/MRTKLIB/issues/679)) |
 | Geometry-free test skipped when another test already found a slip: RTK only | upstream |
 | `detslp_ll`: RTK keeps the previous flags of rover and base and handles half-cycle changes. The others treat bit 0 or bit 1 as a slip | upstream |
+| `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK uses the flag of the current one, so the slip is applied one epoch late | open ([#682](https://github.com/h-shiono/MRTKLIB/issues/682)) |
 | PPP compares every frequency with the first; the CLAS engines compare L1-L2 and L1-L5 | upstream |
 
 ## `varerr` (RTK, PPP, PPP-RTK, VRS-RTK, SPP)

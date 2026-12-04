@@ -353,7 +353,7 @@ static void udpos(rtk_t* rtk, const obsd_t* obs, double tt) {
         na = NP(&rtk->opt);
         ni = MAXSAT;
         nb = nx - na - ni;
-        ki = rtk->opt.beta > 0.0 ? exp(-tt / rtk->opt.beta) : 1.0;
+        ki = rtk->opt.beta > 0.0 ? exp(-fabs(tt) / rtk->opt.beta) : 1.0;
         Fx = mat(na, na);
         xp = mat(na, 1);
         xp_ = mat(na, 1);
@@ -807,8 +807,9 @@ static void udstate(rtk_t* rtk, const obsd_t* obs, int nu, const nav_t* nav) {
 
     trace(NULL, 3, "udstate : nu=%d\n", nu);
 
-    /* temporal update of position/velocity/acceleration */
-    udpos(rtk, obs, tt);
+    /* temporal update of position/velocity/acceleration (signed time step:
+     * negative in a backward run) */
+    udpos(rtk, obs, rtk->tt);
 
     /* temporal update of tropospheric parameters */
     if (rtk->opt.tropopt >= TROPOPT_EST) {
@@ -1198,7 +1199,8 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                 azeli = 0.0;
                 j0 = -1;
                 j1 = -1;
-                for (i = -1, j = 0, flg = 0; j < n; j++) {
+                for (i = -1, j = 0; j < n; j++) {
+                    flg = 0;
                     sati = obs[j].sat;
                     sysi = rtk->ssat[sati - 1].sys;
                     code = rtk->ssat[obs[j].sat - 1].code[f % nf];
@@ -1340,6 +1342,9 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
 
                 if (H) {
                     Hi = H + nv * rtk->nx;
+                    for (k = 0; k < rtk->nx; k++) {
+                        Hi[k] = 0.0;
+                    }
                 }
 
                 /* double-differenced residual */
@@ -1424,6 +1429,9 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                 /* set valid data flags */
                 if (f < nf) {
                     rtk->ssat[sati - 1].vsat[f] = rtk->ssat[satj - 1].vsat[f] = 1;
+                    /* the SPP seed can omit satellites that the filter uses; the
+                     * status output lists only those with vs set */
+                    rtk->ssat[sati - 1].vs = rtk->ssat[satj - 1].vs = 1;
                 }
 
                 trace(NULL, 4, "sat=%3d-%3d %s%d v=%13.3f R=%8.6f %8.6f\n", sati, satj, f < nf ? "L" : "P", f % nf + 1,
@@ -1759,6 +1767,7 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
         }
     } else {
         errmsg(rtk, "lambda error (info=%d)\n", info);
+        nb = 0;
     }
     free(D);
     free(y);
@@ -2309,6 +2318,9 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
             matcpy(Pp, rtk->P, rtk->nx, rtk->nx);
             if ((info = filter2(rtk, xp, Pp, Qp, H, v, R, rtk->nx, nv, vflg, 0)) != 0) {
                 trace(NULL, 2, "ppp-rtk filter error %s info=%d\n", time_str(rtk->sol.time, 0), info);
+                if (i == (rtk->opt.niter - 1) && k == (MAXREF - 1)) {
+                    stat = SOLQ_NONE;
+                }
                 continue;
             }
             /* postfit residuals of float solution */
