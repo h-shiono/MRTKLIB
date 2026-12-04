@@ -1,0 +1,3 @@
+# Override for the claslib_ppp_rtk_qzs_ar_off test (#678)
+[ambiguity_resolution]
+qzs_ar = false

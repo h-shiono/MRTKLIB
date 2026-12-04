@@ -27,7 +27,6 @@ receiver_antenna = false  # receiver antenna model(0:off,1:on) - no model for mo
 exclude_eclipse = true    # exclude measurements of eclipsing satellite(0:off,1:on)
 raim_fde = true           # raim fde(0:off,1:on)
 partial_ar = true         # partial ambiguity resolution(0:off,1:on)
-exclude_qzs_ref = true    # exclude QZS as a reference satellite (0:off,1:on)
 # gps_frequency     = "l1+l2"  # gps freq (2:l1+l2,3:l1+l5)
 # qzs_frequency     = "l1+l2"  # qzs freq (2:l1+l2,3:l1+l5)
 tidal_correction = "off" # (0:off,1:on)
@@ -38,7 +37,7 @@ troposphere = "off"         # (0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad)
 
 [ambiguity_resolution]
 mode = "fix-and-hold" # (3:fix-and-hold)
-qzs_ar = true         # (0:off,1:on,2:gps-qzs)
+qzs_ar = true         # (0:off,1:on)
 
 [ambiguity_resolution.thresholds]
 alpha = "10%"         # significance level (0:0.1%,1:0.5%,2:1%,3:5%,4:10%,5:20%)

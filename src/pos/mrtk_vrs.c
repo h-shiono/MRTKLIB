@@ -1245,9 +1245,6 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                         }
                         ch = (!v0) ? 1 : 0;
                     }
-                    if (opt->qzsmodear == 2 && opt->posopt[8] && sysi == SYS_QZS) {
-                        continue;
-                    }
 
                     vidx = v0 ? j0 : j1;
                     if (i < 0 || azel[1 + iu[ch][vidx] * 2] >= azeli) {

@@ -31,7 +31,6 @@ raim_fde = true            # raim fde
 iono_compensation = "meas" # iono time-variation compensation
 partial_ar = true          # partial ambiguity resolution
 shapiro_delay = true       # shapiro delay
-exclude_qzs_ref = true     # exclude QZS as reference satellite
 no_phase_bias_adj = false
 # gps_frequency     = "l1+l2"  # GPS/QZS freq
 tidal_correction = "solid+otl-clasgrid+pole" # solid+otl-clasgrid+pole

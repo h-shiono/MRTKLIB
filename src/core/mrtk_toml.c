@@ -68,7 +68,6 @@ static const toml_map_t toml_mapping[] = {
     {"positioning.corrections", "iono_compensation", "pos1-posopt6"},
     {"positioning.corrections", "partial_ar", "pos1-posopt7"},
     {"positioning.corrections", "shapiro_delay", "pos1-posopt8"},
-    {"positioning.corrections", "exclude_qzs_ref", "pos1-posopt9"},
     {"positioning.corrections", "no_phase_bias_adj", "pos1-posopt10"},
     {"positioning.corrections", "gps_frequency", "pos1-posopt11"},
     {"positioning.corrections", "snr_fixed", "pos1-posopt12"},

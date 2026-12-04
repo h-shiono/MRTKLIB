@@ -40,7 +40,6 @@ raim_fde = true
 iono_compensation = "meas"
 partial_ar = true
 shapiro_delay = true
-exclude_qzs_ref = true
 no_phase_bias_adj = false
 tidal_correction = "solid+otl-clasgrid+pole"
 

@@ -31,6 +31,16 @@ def valid_per_freq(path: Path, system: str) -> Counter:
     return count
 
 
+def fixed_records(path: Path, system: str) -> int:
+    """Return the number of valid $SAT records with a fixed or held ambiguity."""
+    count = 0
+    for line in path.read_text(encoding="ascii", errors="replace").splitlines():
+        f = line.split(",")
+        if len(f) > 11 and f[0] == "$SAT" and f[3].startswith(system) and f[9] == "1":
+            count += f[11] in ("2", "3")
+    return count
+
+
 def main() -> int:
     """Compare the frequency usage with the expected set and report."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -44,6 +54,7 @@ def main() -> int:
         default=0.95,
         help="required record ratio of each frequency to L1",
     )
+    parser.add_argument("--no-fix", action="store_true", help="require float ambiguities (#678)")
     args = parser.parse_args()
 
     expected = {int(f) for f in args.freqs.split(",")}
@@ -61,6 +72,10 @@ def main() -> int:
         else:
             ok = ok and count[freq] == 0
             parts.append(f"frequency {freq} {count[freq]} (must be 0)")
+    if args.no_fix:
+        fixed = fixed_records(args.stat, args.system)
+        ok = ok and fixed == 0
+        parts.append(f"fixed or held {fixed} (must be 0)")
     print(f"{'PASS' if ok else 'FAIL'}: {args.system} valid records {', '.join(parts)}")
     return 0 if ok else 1
 

@@ -37,8 +37,8 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Facility comparison with `l6_merge`: VRS-RTK read `obs[-1]` when one channel had no common satellites. PPP-RTK does not index the observations there | fixed |
 | GPS L2C group (`test_sys` group 5): VRS-RTK never sets `ssat.code`, so the group stays empty. Upstream is the same | latent |
 | `dtdxu` / `dtdxr` in VRS-RTK are shared by both L6 channels, so the second channel overwrites the first. Needs `l6_merge` with estimated troposphere; the bundled VRS configurations have `troposphere = "off"` | latent |
-| PPP-RTK skips QZSS when `qzs_ar = off`, so its observations leave the float solution too. VRS-RTK and upstream keep them | open ([#678](https://github.com/h-shiono/MRTKLIB/issues/678)) |
-| `exclude_qzs_ref`: VRS-RTK and upstream test it, PPP-RTK does not. It needs QZSS AR mode 2, which the boolean `qzs_ar` cannot select | latent |
+| With `qzs_ar = off`, PPP-RTK skipped QZSS entirely, so its observations left the float solution too. VRS-RTK and upstream keep them | fixed |
+| Option to exclude QZSS as reference satellite: upstream only. It needs QZSS AR mode 2 (GPS and QZSS combined), which MRTKLIB does not offer | design |
 | L2 phase noise factor 2.55/1.55: PPP-RTK looks up the band of the slot, VRS-RTK assumes slot 1 is L2. Equal under the CLAS slot layout | upstream |
 | Clock age test (5 s) for the reference satellite: PPP-RTK with `l6_merge` only. Upstream also tests it with one channel; leaving it out there is deliberate. VRS-RTK has no such test upstream either | design |
 | Balanced channel selection (`l6_merge = 2`), phase-bias slip correction: PPP-RTK only | upstream |
