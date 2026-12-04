@@ -29,6 +29,7 @@
 
 /* Forward declarations for functions in rtklib (resolved at link time) */
 #include <fcntl.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>

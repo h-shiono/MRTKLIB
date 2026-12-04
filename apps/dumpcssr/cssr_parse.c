@@ -15,6 +15,8 @@
  * raw bit decode and printf formatting match upstream exactly. Glue functions
  * used only for the positioning bank (set_cssr_bank_*, etc.) are replaced by
  * no-op stubs because they have no effect on the dumped CSV fields.
+ * For portability where long has 32 bits, timeget() passes a time_t to
+ * gmtime() and uint64_t masks are printed without %lx; output matches LP64 %lx.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  *----------------------------------------------------------------------------*/
@@ -541,8 +543,13 @@ static double timediff(gtime_t t1, gtime_t t2) { return difftime(t1.time, t2.tim
 static gtime_t timeget(void) {
     double ep[6] = {0};
     struct timeval tv;
-    struct tm* tt;
-    if (!gettimeofday(&tv, NULL) && (tt = gmtime(&tv.tv_sec))) {
+    struct tm* tt = NULL;
+    time_t sec;
+    if (!gettimeofday(&tv, NULL)) {
+        sec = tv.tv_sec; /* tv_sec may not have type time_t */
+        tt = gmtime(&sec);
+    }
+    if (tt) {
         ep[0] = tt->tm_year + 1900;
         ep[1] = tt->tm_mon + 1;
         ep[2] = tt->tm_mday;
@@ -852,7 +859,7 @@ static void output_cssr_mask(rtcm_t* rtcm, cssr_t* cssr, int ngnss, int* id_, FI
         id = id_[k];
         fprintf(fp, "%d, ", id);
         fprintf(fp, "0x%02x", (uint32_t)(cssr->svmask[id] >> 32));
-        fprintf(fp, "%08lx, ", (uint64_t)cssr->svmask[id] & 0x00000000ffffffff);
+        fprintf(fp, "%08x, ", (uint32_t)(cssr->svmask[id] & 0xffffffff));
         fprintf(fp, "0x%04x, ", cssr->sigmask[id]);
         fprintf(fp, "%d", cssr->cmi[id]);
         nsat_g = svmask2nsatlist(cssr->svmask[id], id, sat);
@@ -1884,7 +1891,7 @@ static void output_cssr_stec(rtcm_t* rtcm, cssr_t* cssr, int* qual_stec, int ine
     fprintf(fp, "%d, ", inet);
 
     fprintf(fp, "0x%02x", (uint32_t)(cssr->net_svmask[inet] >> 32));
-    fprintf(fp, "%08lx", cssr->net_svmask[inet] & 0xffffffff);
+    fprintf(fp, "%08x", (uint32_t)(cssr->net_svmask[inet] & 0xffffffff));
 
     for (j = 0, s = 0; j < nsat; j++) {
         if ((cssr->net_svmask[inet] >> (nsat - 1 - j)) & 1) {
@@ -2048,7 +2055,7 @@ static void output_cssr_grid(rtcm_t* rtcm, cssr_t* cssr, int trop_type, int sz_i
     ssrg = &rtcm->ssrg[inet];
 
     fprintf(fp, "0x%02x", (uint32_t)(cssr->net_svmask[inet] >> 32));
-    fprintf(fp, "%08lx, ", cssr->net_svmask[inet] & 0xffffffff);
+    fprintf(fp, "%08x, ", (uint32_t)(cssr->net_svmask[inet] & 0xffffffff));
     fprintf(fp, "0x%02x, ", trop_qual);
     fprintf(fp, "%d", ssrg->ngp);
 
@@ -2509,6 +2516,17 @@ static int check_bit_width_combo(rtcm_t* rtcm, cssr_t* cssr, int i0) {
     return TRUE;
 }
 
+/* print a 64-bit mask without %lx (C90 lacks 64-bit length modifiers, and
+ * long may be 32 bits); claslib 0.9.0 prints these masks with %llx under C99 */
+static void print_mask64(FILE* fp, uint64_t mask) {
+    uint32_t hi = (uint32_t)(mask >> 32), lo = (uint32_t)(mask & 0xffffffff);
+    if (hi) {
+        fprintf(fp, "%x%08x", hi, lo);
+    } else {
+        fprintf(fp, "%x", lo);
+    }
+}
+
 static void output_cssr_atmos(rtcm_t* rtcm, cssr_t* cssr, int trop_ctype, int stec_ctype, int inet, int trop_qual,
                               int trop_type, int sz_idx_t, int* sz_idx_s, double trop_ofst, double* ct, double ci_[][6],
                               int* stec_qual, int* stec_type_, double* total, double* wet, double stec[][CSSR_MAX_SV],
@@ -2552,7 +2570,8 @@ static void output_cssr_atmos(rtcm_t* rtcm, cssr_t* cssr, int trop_ctype, int st
         fprintf(fp1, ",,");
     }
     if (stec_ctype != 0) {
-        fprintf(fp1, ", 0x%lx", cssr->net_svmask[inet]);
+        fprintf(fp1, ", 0x");
+        print_mask64(fp1, cssr->net_svmask[inet]);
     }
 
     for (j = s = 0; j < nsat; ++j) {
@@ -2594,7 +2613,8 @@ static void output_cssr_atmos(rtcm_t* rtcm, cssr_t* cssr, int trop_ctype, int st
         fprintf(fp1, ",,,,,,,,,,,,");
     }
 
-    fprintf(fp2, ", 0x%lx", cssr->net_svmask[inet]);
+    fprintf(fp2, ", 0x");
+    print_mask64(fp2, cssr->net_svmask[inet]);
     fprintf(fp2, ", %d", ssrg->ngp);
 
     for (j = 0; j < ssrg->ngp; ++j) {

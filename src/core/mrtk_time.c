@@ -290,9 +290,14 @@ extern gtime_t timeget(void) {
     gtime_t time;
     double ep[6] = {0};
     struct timeval tv;
-    struct tm* tt;
+    struct tm* tt = NULL;
+    time_t sec;
 
-    if (!gettimeofday(&tv, NULL) && (tt = gmtime(&tv.tv_sec))) {
+    if (!gettimeofday(&tv, NULL)) {
+        sec = tv.tv_sec; /* tv_sec may not have type time_t */
+        tt = gmtime(&sec);
+    }
+    if (tt) {
         ep[0] = tt->tm_year + 1900;
         ep[1] = tt->tm_mon + 1;
         ep[2] = tt->tm_mday;
