@@ -1702,6 +1702,8 @@ static void cmd_load(char** args, int narg, vt_t* vt) {
 /* save command --------------------------------------------------------------*/
 static void cmd_save(char** args, int narg, vt_t* vt) {
     char file[MAXSTR] = "", comment[256], s[64];
+    opt_t* opts;
+    int n1, n2, ret;
 
     trace(NULL, 3, "cmd_save:\n");
 
@@ -1716,7 +1718,22 @@ static void cmd_save(char** args, int narg, vt_t* vt) {
     time2str(utc2gpst(timeget()), s, 0);
     sprintf(comment, "%s options (%s, %s ver.%s)", PRGNAME, s, MRTKLIB_SOFTNAME, MRTKLIB_VERSION_STRING);
     setsysopts(&prcopt, solopt, &filopt);
-    if (!saveopts(file, "w", comment, rcvopts) || !saveopts(file, "a", NULL, sysopts)) {
+
+    /* rcvopts and sysopts in one table, one write: a TOML file cannot be
+     * appended to (#342) */
+    for (n1 = 0; *rcvopts[n1].name; n1++) {
+    }
+    for (n2 = 0; *sysopts[n2].name; n2++) {
+    }
+    if (!(opts = (opt_t*)calloc(n1 + n2 + 1, sizeof(opt_t)))) {
+        vt_printf(vt, "options save error: %s\n", file);
+        return;
+    }
+    memcpy(opts, rcvopts, n1 * sizeof(opt_t));
+    memcpy(opts + n1, sysopts, (n2 + 1) * sizeof(opt_t)); /* with the terminator */
+    ret = saveopts(file, "w", comment, opts);
+    free(opts);
+    if (!ret) {
         vt_printf(vt, "options save error: %s\n", file);
         return;
     }
