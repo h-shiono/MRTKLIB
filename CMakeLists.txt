@@ -2079,6 +2079,44 @@ set_tests_properties(claslib_vrs_rtk_abs_check PROPERTIES
     LABELS            "absolute;claslib;vrs"
 )
 
+# Retry with another reference satellite after a failed residual test (#675).
+# No VRS data set triggers it, so the rover file gets a phase outlier on the GPS
+# reference satellite once per minute.
+set(_VRS_RETRY ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_refsat_retry.py)
+add_test(NAME claslib_vrs_rtk_refsat_retry_obs
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RETRY} inject
+        ${_CLSDATA}/0627239Q.obs ${CMAKE_BINARY_DIR}/vrs_refsat_retry.obs
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry_obs PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    vrs_refsat_retry_obs
+    LABELS            "regression;claslib;vrs"
+)
+add_test(NAME claslib_vrs_rtk_refsat_retry
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -ts 2019/08/27 16:18:30 -te 2019/08/27 16:39:30 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_refsat_retry.nmea
+        ${CMAKE_BINARY_DIR}/vrs_refsat_retry.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry PROPERTIES
+    FIXTURES_REQUIRED "claslib_data;vrs_refsat_retry_obs"
+    FIXTURES_SETUP    vrs_refsat_retry_out
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+add_test(NAME claslib_vrs_rtk_refsat_retry_check
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RETRY} check
+        ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_refsat_retry.nmea --min-epochs 1200
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry_check PROPERTIES
+    FIXTURES_REQUIRED vrs_refsat_retry_out
+    LABELS            "regression;claslib;vrs"
+)
+
 # QZS frequency pair in VRS-RTK (#346, claslib 0.9.0 selfreqpair). The VRS
 # engine read gps_frequency for every system, so qzs_frequency = "l1+l5" was
 # ignored: 1349 valid QZS records on frequency 2 and none on 3 in this window
