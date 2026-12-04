@@ -286,6 +286,11 @@ int main(void) {
     prcopt = load_rejection("innovation = 1.0\ncode_innovation = 10.0\n");
     expect(prcopt.maxinno_code == 10.0, "code_innovation = 10 is applied");
 
+    /* AR significance level: 5% when absent, and 0.1% (index 0) is a value, not
+     * "unset" (#677). */
+    expect(load_rejection("").alphaar == 3, "alpha defaults to 5%");
+    expect(load_rejection("[ambiguity_resolution.thresholds]\nalpha = \"0.1%\"\n").alphaar == 0, "alpha = \"0.1%\"");
+
     /* legacy .conf: demo5 names pos2-rejphase / pos2-rejcode, explicit 0 kept */
     fp = fopen(FIXTURE_INNO_CONF, "w");
     if (fp) {

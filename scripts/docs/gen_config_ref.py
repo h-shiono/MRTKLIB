@@ -249,7 +249,10 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos2-arthres5": ("RTK", "Adaptive lower clamp for the AR ratio threshold."),
     "pos2-arthres6": ("RTK", "Adaptive upper clamp for the AR ratio threshold."),
-    "pos2-aralpha": ("PPP-RTK, VRS", "AR significance level (ILS success rate)."),
+    "pos2-aralpha": (
+        "PPP-RTK, VRS",
+        "Significance level of the AR ratio test. A lower level needs a higher ratio to fix. Default: `5%`.",
+    ),
     "pos2-arelmask": (
         "RTK, PPP-RTK, VRS",
         "Minimum satellite elevation for AR participation (degrees).",

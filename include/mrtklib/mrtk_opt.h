@@ -253,7 +253,7 @@ typedef struct prcopt_t {         /* processing options type */
 
     /* PPP-RTK specific (CLAS) options — appended for ABI stability */
     int gridsel;             /* grid select threshold (m), 0=auto */
-    int alphaar;             /* AR significance index (0:0.1%..5:20%) */
+    int alphaar;             /* AR significance index (0:0.1%..5:20%, default 3:5%) */
     int qzsmodear;           /* QZSS AR mode (0:off,1:on) */
     int minamb;              /* min ambiguities for PAR */
     int armaxdelsat;         /* max excluded sats for PAR */

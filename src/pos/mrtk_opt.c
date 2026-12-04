@@ -85,7 +85,8 @@ const prcopt_t prcopt_default = {
     0,
     0,
     0,
-    0, /* pppsatcb,pppsatpb,unbias,maxbiasdt */
+    0,            /* pppsatcb,pppsatpb,unbias,maxbiasdt */
+    .alphaar = 3, /* 5% (#677) */
     .correction = CORR_AUTO,
     .enhanced_spp_seed = SEEDENH_BASE, /* default on: C/N0 + TDCP a-priori seed (PPP-RTK/VRS) */
     .rejethres = 0.0,                  /* standalone SPP off; CLAS seed applies upstream auto-default */

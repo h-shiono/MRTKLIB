@@ -70,7 +70,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Difference | Status |
 |---|---|
 | When `lambda()` fails, VRS-RTK returned the number of ambiguities it tried instead of 0, and the caller went on with a fixed state that was never computed | fixed |
-| `alpha = "0.1%"` (value 0): VRS-RTK uses it, PPP-RTK treats 0 as "not set" and uses 5% | open ([#677](https://github.com/h-shiono/MRTKLIB/issues/677)) |
+| `alpha = "0.1%"` (value 0): VRS-RTK used it, PPP-RTK treated 0 as "not set" and used 5%. Both now default to 5% | fixed |
 | More than 60 ambiguities: VRS-RTK keeps the last table entry, PPP-RTK uses 1.5 | latent |
 | Minimum number of ambiguities: PPP-RTK and RTK check it here, VRS-RTK in the caller (`nb > 1`) | upstream |
 | Ratio threshold: F-test table in the CLAS engines, fixed or ambiguity-count dependent in RTK | design |
