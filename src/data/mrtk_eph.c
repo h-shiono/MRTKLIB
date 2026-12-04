@@ -471,10 +471,26 @@ static double var_urassr(int ura) {
     std = (pow(3.0, (ura >> 3) & 7) * (1.0 + (ura & 7) / 4.0) - 1.0) * 1E-3;
     return SQR(std);
 }
+/* navigation message an SSR IODE refers to (#547) ------------------------------
+ * CLAS (IS-QZSS-L6-008 Table 4.1.2-13), MADOCA-PPP with anme = 0 (IS-QZSS-MDC
+ * Tables 4.2.1-3, 4.2.2-12) and the other SSR services refer GPS/QZSS to LNAV
+ * and BDS to D1/D2. RINEX 4 CNAV/CNV2 (pseudo-IODE) and BDS CNV1-3 (same toe
+ * as D1) must not match such an IODE. BDS with sel == 1 (PPP-B2b) matches the
+ * B-CNAV records in seleph() itself. No fallback to another message type.
+ *-----------------------------------------------------------------------------*/
+static int ssr_navtype(int sys, int sel, int type) {
+    if (sys == SYS_GPS || sys == SYS_QZS) {
+        return type == 0;
+    }
+    if (sys == SYS_CMP && sel != 1) {
+        return type < 2;
+    }
+    return 1;
+}
 /* select ephemeris ----------------------------------------------------------*/
 eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
     double t, tmax, tmin;
-    int i, j = -1, sys, sel;
+    int i, j = -1, sys, sel = 0;
 
     trace(NULL, 4, "seleph  : time=%s sat=%2d iode=%d\n", time_str(time, 3), sat, iode);
 
@@ -508,6 +524,9 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
 
     for (i = 0; i < nav->n; i++) {
         if (nav->eph[i].sat != sat) {
+            continue;
+        }
+        if (iode >= 0 && !ssr_navtype(sys, sel, nav->eph[i].type)) {
             continue;
         }
         if (sys == SYS_CMP) {
@@ -566,7 +585,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
         for (k = 0; k < slot_count; k++) {
             int slot = (sat - 1) + MAXSAT * k;
             const eph_t* e = &nav->eph_prev[slot];
-            if (e->sat != sat) {
+            if (e->sat != sat || !ssr_navtype(sys, sel, e->type)) {
                 continue;
             }
             if (sys == SYS_CMP) {
