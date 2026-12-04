@@ -4041,6 +4041,69 @@ set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
     FIXTURES_REQUIRED "rtkrcv_has_out;has296_ppp_out"
     LABELS  "regression;realtime;has")
 
+# ── mrtk run with the Quectel LG290P input (#571) ─────────────────────────────
+# Dataset lg290p-v1 (release asset of h-shiono/mrtklib-data, #386): 10 min of one
+# LG290P port (NMEA + RTCM3 + QGC), same CR-G5 antenna and reference as above;
+# provenance in tests/data/lg290p/README.md. Covers format = "qgc" in mrtk run:
+# observations, ephemerides and corrections of one port reach the PPP engine,
+# for QGC-RAW-QZSSL6 (MADOCA-PPP) and QGC-RAW-HASE6 (has_input_msg()). Gates on
+# behaviour, not accuracy, which the MADOCA and HAS tests guard. The confs are
+# the bundled ones with only the rover stream replaced. Measured: MADOCA 584 of
+# 600 epochs, HAS 590; with the correction frames blanked out, none.
+set(_LG290PDATA ${CMAKE_BINARY_DIR}/tests/data/lg290p)
+mrtk_dataset_setup_test(lg290p_setup lg290p-v1 ${_LG290PDATA})
+set_tests_properties(lg290p_setup PROPERTIES
+    FIXTURES_SETUP lg290p_data
+    LABELS         "regression;realtime"
+)
+# _lg290p_rt(<case> <conf> <rover stream text to replace> <format text> <port> <min mean sats>)
+function(_lg290p_rt case conf stream format port min_ns)
+    set(_in ${CMAKE_SOURCE_DIR}/${conf})
+    set(_out ${CMAKE_BINARY_DIR}/lg290p/${case}.toml)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_in})
+    file(READ ${_in} _toml)
+    foreach(_text IN ITEMS "${stream}" "${format}")
+        string(FIND "${_toml}" "${_text}" _pos)
+        if(_pos EQUAL -1)
+            message(FATAL_ERROR "${conf}: rover stream text not found: ${_text}")
+        endif()
+    endforeach()
+    string(REPLACE "${format}" "format = \"qgc\"" _toml "${_toml}")
+    string(REPLACE "${stream}"
+        "type = \"file\"\npath = \"${_LG290PDATA}/LG29338g_10m.qgc::T::x10\"" _toml "${_toml}")
+    file(WRITE ${_out} "${_toml}")
+
+    add_test(NAME rtkrcv_lg290p_${case}
+        COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+            $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 600 10 ${_out} ${port} 120
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_lg290p_${case}.pos
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(rtkrcv_lg290p_${case} PROPERTIES
+        FIXTURES_REQUIRED lg290p_data
+        FIXTURES_SETUP    rtkrcv_lg290p_${case}_out
+        TIMEOUT           200
+        LABELS            "regression;realtime"
+    )
+    add_test(NAME rtkrcv_lg290p_${case}_check
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_lg290p_${case}.pos
+            --ref-xyz ${_HAS296_REF_XYZ}
+            --expected-epochs 600 --min-ratio 0.90
+            --interval 1 --last-min 4 --max-h95 2.0 --max-v95 3.0
+            --min-mean-ns ${min_ns}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(rtkrcv_lg290p_${case}_check PROPERTIES
+        FIXTURES_REQUIRED rtkrcv_lg290p_${case}_out
+        LABELS            "regression;realtime"
+    )
+endfunction()
+_lg290p_rt(madoca conf/madocalib/rtkrcv_lg290p_madoca.toml
+    "type = \"serial\"\npath = \"cu.usbmodem1101:460800:8:n:1:off\"" "format = \"qgc\"" 52026 20)
+_lg290p_rt(has conf/has/run_gal_has.toml
+    "type = \"file\"               # (file:replay, serial, tcpcli)\npath = \"/path/to/rover.sbf\"" "format = \"sbf\"" 52027 9)
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # BeiDou PPP-B2b regression (#417)
 # ═══════════════════════════════════════════════════════════════════════════════

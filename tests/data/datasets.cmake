@@ -49,3 +49,7 @@ mrtk_dataset(rtksvr_empty-v1 SHA256 3ccc8f3ca8b4711356f41ce9ba6ba43ea5823fbb0224
 # 2026-11-25 (30 min + the 5 min test cut), and a 5 min MADOCA-PPP L6E capture,
 # both recorded by DATAGNSS; see tests/data/ma10p_dgs/README.md (#570).
 mrtk_dataset(ma10p_dgs-v1 SHA256 72c325c2359c745359a207e2b88acf70a226c59dcafedc83813cce0d29232442)
+
+# Quectel LG290P (QGC + RTCM3 + NMEA on one port): 10 min of a kubolab capture,
+# 2026-12-04, MADOCA-PPP L6E + Galileo HAS; see tests/data/lg290p/README.md (#571).
+mrtk_dataset(lg290p-v1 SHA256 2796c61910237d9d61b65d7ca8eadc1724af771a6bebd3c829055c8f6251c0fb)
