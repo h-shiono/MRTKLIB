@@ -73,7 +73,6 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("pos1-posopt6", "positioning.corrections", "iono_compensation", "enum"),  # off/ssr/meas
     ("pos1-posopt7", "positioning.corrections", "partial_ar", "bool"),
     ("pos1-posopt8", "positioning.corrections", "shapiro_delay", "bool"),
-    ("pos1-posopt9", "positioning.corrections", "exclude_qzs_ref", "bool"),
     ("pos1-posopt10", "positioning.corrections", "no_phase_bias_adj", "bool"),
     ("pos1-posopt11", "positioning.corrections", "gps_frequency", "enum"),
     ("pos1-posopt12", "positioning.corrections", "snr_fixed", "int"),
@@ -360,7 +359,6 @@ _KEY_ENUM: dict[str, str] = {
     "pos1-posopt6": "COMOPT",
     "pos1-posopt7": "SWTOPT",
     "pos1-posopt8": "SWTOPT",
-    "pos1-posopt9": "SWTOPT",
     "pos1-posopt10": "SWTOPT",
     "pos1-posopt11": "FRQOPT2",
     "pos1-posopt13": "FRQOPT2",

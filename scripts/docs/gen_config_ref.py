@@ -189,10 +189,6 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Enable partial ambiguity resolution (fix a satellite subset).",
     ),
     "pos1-posopt8": ("PPP-RTK, VRS", "Apply relativistic Shapiro time delay correction."),
-    "pos1-posopt9": (
-        "PPP-RTK, VRS",
-        "Exclude QZS satellites from reference satellite selection in DD processing.",
-    ),
     "pos1-posopt10": (
         "PPP-RTK, VRS",
         "Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections.",
@@ -227,7 +223,10 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "pos2-gpsarmode": ("RTK", "GPS AR mode for GLONASS fix-and-hold second pass."),
     "pos2-gloarmode": ("RTK", "GLONASS ambiguity resolution mode."),
     "pos2-bdsarmode": ("RTK, PPP-RTK", "BDS ambiguity resolution enable/disable."),
-    "pos2-qzsarmode": ("PPP-RTK, VRS", "QZS ambiguity resolution mode."),
+    "pos2-qzsarmode": (
+        "PPP-RTK, VRS",
+        "Fix QZS ambiguities. When off, they stay float and the QZS observations are still used.",
+    ),
     "pos2-bds3igso": (
         "PPP",
         "BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first "

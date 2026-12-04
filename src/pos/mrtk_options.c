@@ -117,7 +117,6 @@ opt_t sysopts[] = {
     {"pos1-navsys", 0, (void*)&prcopt_.navsys, NAVOPT},
     {"pos1-posopt7", 3, (void*)&prcopt_.posopt[6], SWTOPT},    /* partial AR */
     {"pos1-posopt8", 3, (void*)&prcopt_.posopt[7], SWTOPT},    /* shapiro time delay */
-    {"pos1-posopt9", 3, (void*)&prcopt_.posopt[8], SWTOPT},    /* exclude QZS as refsat */
     {"pos1-posopt10", 3, (void*)&prcopt_.posopt[9], SWTOPT},   /* don't adjust phase bias */
     {"pos1-posopt11", 3, (void*)&prcopt_.posopt[10], FRQOPT2}, /* gps freq (l1+l2/l1+l5) */
     {"pos1-posopt12", 0, (void*)&prcopt_.posopt[11], "dB-Hz"}, /* snr_fixed (dB-Hz, 0=elev model) */

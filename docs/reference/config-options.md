@@ -104,7 +104,6 @@ TOML section: `[positioning.corrections]`
 | `iono_compensation` | enum | PPP-RTK, VRS, SSR2OSR | Ionospheric compensation method for SSR-based processing. `off` · `ssr` · `meas` |
 | `partial_ar` | boolean | PPP-RTK, VRS | Enable partial ambiguity resolution (fix a satellite subset). |
 | `shapiro_delay` | boolean | PPP-RTK, VRS | Apply relativistic Shapiro time delay correction. |
-| `exclude_qzs_ref` | boolean | PPP-RTK, VRS | Exclude QZS satellites from reference satellite selection in DD processing. |
 | `no_phase_bias_adj` | boolean | PPP-RTK, VRS | Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections. |
 | `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `snr_fixed` | integer | SSR2OSR | Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model. |
@@ -218,7 +217,7 @@ TOML section: `[ambiguity_resolution]`
 | `gps_ar` | boolean | RTK | GPS AR mode for GLONASS fix-and-hold second pass. |
 | `glonass_ar` | enum | RTK | GLONASS ambiguity resolution mode. `off` · `on` |
 | `bds_ar` | boolean | RTK, PPP-RTK | BDS ambiguity resolution enable/disable. |
-| `qzs_ar` | boolean | PPP-RTK, VRS | QZS ambiguity resolution mode. |
+| `qzs_ar` | boolean | PPP-RTK, VRS | Fix QZS ambiguities. When off, they stay float and the QZS observations are still used. |
 | `bds3_igso_sats` | string[] | PPP | BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first in partial AR (ranges such as `"C06-C08"` are accepted). Default (empty or absent): `C06-C08`, the IGSO PRNs since the 2026-04 PRN reassignment. Use `["C38-C40"]` for data before 2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
 | `systems` | integer | PPP | Constellation bitmask for AR. Limits which systems participate in integer ambiguity resolution. |
 
