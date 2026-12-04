@@ -9,9 +9,9 @@
 # The receiver must be set up first (QGC raw + NAV-TIME output, MSM7, periodic
 # ephemerides); see docs/hardware/lg290p.md.
 #
-# Float only: the LG290P (FW LG290P03AANR02A02S) delivers L6E but no L6D, so
-# there is no wide-area ionosphere (PPP-AR/IONO), and MADOCA PPP-AR on this
-# receiver is not validated yet.
+# Float only: the LG290P delivers L6E but no L6D, so there is no wide-area
+# ionosphere (PPP-AR/IONO), and MADOCA PPP-AR on this receiver can fix to wrong
+# values while the solution is converging.
 #
 #   mrtk run -o conf/madocalib/rtkrcv_lg290p_madoca.toml -s
 #
@@ -49,7 +49,7 @@ ionosphere = "dual-freq" # iono-free LC (no L6D wide-area ionosphere on the LG29
 troposphere = "est-ztd"
 
 [ambiguity_resolution]
-mode = "off" # (0:off,1:continuous,3:fix-and-hold); PPP-AR not validated on the LG290P
+mode = "off" # (0:off,1:continuous,3:fix-and-hold); PPP-AR can fix wrongly on the LG290P
 systems = 57 # (1:gps+8:gal+16:qzs+32:bds)
 
 [ambiguity_resolution.thresholds]
