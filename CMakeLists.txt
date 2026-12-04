@@ -1749,6 +1749,35 @@ set_tests_properties(claslib_ppp_rtk_regularly_check PROPERTIES
     LABELS            "regression;claslib;ppp-rtk"
 )
 
+# alpha = "0.1%" ran as 5% (#677). The trace shows the threshold of each failed
+# ratio test: 14 ambiguities need 5.93 at 0.1%, 2.48 at 5%.
+add_test(NAME claslib_ppp_rtk_alpha
+    COMMAND $<TARGET_FILE:mrtk> post
+        -x 3
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
+        -k ${_CLSDATA}/alpha_0p1.toml
+        -ts 2019/08/27 16:38:00 -te 2019/08/27 16:41:59 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_alpha.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/2019239Q.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_ppp_rtk_alpha PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_alpha_out
+    TIMEOUT           180
+    LABELS            "regression;claslib;ppp-rtk"
+)
+add_test(NAME claslib_ppp_rtk_alpha_check
+    COMMAND grep -c "nb=14 thres=5.93"
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_alpha.nmea.trace
+)
+set_tests_properties(claslib_ppp_rtk_alpha_check PROPERTIES
+    FIXTURES_REQUIRED claslib_ppp_rtk_alpha_out
+    LABELS            "regression;claslib;ppp-rtk"
+)
+
 # qzs_ar = off leaves QZSS ambiguities float; the observations stay in the filter
 # (#678: they were dropped, 0 valid QZSS records instead of 1348).
 add_test(NAME claslib_ppp_rtk_qzs_ar_off

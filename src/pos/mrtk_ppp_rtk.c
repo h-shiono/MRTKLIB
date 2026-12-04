@@ -74,7 +74,6 @@
 
 /* compile-time defaults for missing prcopt fields */
 #define VARHOLDAMB 0.001         /* hold-ambiguity constraint variance */
-#define ALPHAAR_DEFAULT 3        /* F-test significance index (5%) */
 #define MINAMB_DEFAULT 2         /* minimum ambiguities for AR */
 #define MAXOBSLOSS_DEFAULT 300.0 /* max obs gap to reset states (s) */
 
@@ -2383,7 +2382,7 @@ static double calpdop(const rtk_t* rtk, const double* H, const double* azel, con
  */
 static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
     int i, j, nb, nc, info, nx = rtk->nx, na = rtk->na;
-    int minamb, alpha = -1;
+    int minamb, alpha = rtk->opt.alphaar;
     int indI[MAXOBS * NFREQ], indJ[MAXOBS * NFREQ];
     double *D, *y, *b, *db, *Qb, *Qab, *QQ, s[2], thres = 0.0, ratio = 0.0;
     double* D_P;
@@ -2452,8 +2451,7 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
             rtk->sol.ratio = 999.9f;
         }
 
-        /* F-test threshold (significance level from config or default) */
-        alpha = rtk->opt.alphaar > 0 ? rtk->opt.alphaar : ALPHAAR_DEFAULT;
+        /* F-test threshold */
         thres = (alpha < 6 && nb - 1 < 60) ? qf[alpha][nb - 1] : 1.5;
         ratio = (s[0] == 0.0) ? 0.0 : s[1] / s[0];
 

@@ -231,7 +231,7 @@ TOML section: `[ambiguity_resolution.thresholds]`
 | `ratio1` | float | RTK, PPP, PPP-RTK | Secondary AR threshold. In MADOCA-PPP: max 3D position std-dev to start narrow-lane AR. |
 | `ratio5` | float | RTK | Adaptive lower clamp for the AR ratio threshold. |
 | `ratio6` | float | RTK | Adaptive upper clamp for the AR ratio threshold. |
-| `alpha` | enum | PPP-RTK, VRS | AR significance level (ILS success rate). `0.1%` · `0.5%` · `1%` · `5%` · `10%` · `20%` |
+| `alpha` | enum | PPP-RTK, VRS | Significance level of the AR ratio test. A lower level needs a higher ratio to fix. Default: `5%`. `0.1%` · `0.5%` · `1%` · `5%` · `10%` · `20%` |
 | `elevation_mask` | float | RTK, PPP-RTK, VRS | Minimum satellite elevation for AR participation (degrees). |
 | `hold_elevation` | float | RTK, PPP-RTK, VRS | Minimum satellite elevation for fix-and-hold constraint application (degrees). |
 | `max_pdop_ar` | float | PPP-RTK, VRS | Maximum PDOP for attempting ambiguity resolution. 0 = no limit. |
