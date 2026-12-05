@@ -331,6 +331,8 @@ foreach(test IN LISTS _UTEST_SOURCES)
              WORKING_DIRECTORY ${_UTEST_DIR})
     set_tests_properties(utest_${test} PROPERTIES LABELS "utest")
 endforeach()
+# t_sigplan includes an internal header with inline functions (src/data/).
+target_compile_options(t_sigplan PRIVATE -std=c11)
 
 # postpos() with the SNR mask on and RINEX without C/N0 (#477): solutions
 # kept, warning once per call and per receiver. Writes .pos/.err files, so it

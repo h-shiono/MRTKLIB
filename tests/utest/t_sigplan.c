@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../src/data/mrtk_obs_entry.h"
 #include "mrtklib/rtklib.h"
 
 #define RNXFILE "t_sigplan.obs"
@@ -87,7 +88,7 @@ static int check_invariant(const mrtk_sigplan_t* plan) {
 int main(void) {
     mrtk_sigplan_t def, clas;
     obsd_t obs = {0};
-    int gps = satno(SYS_GPS, 1), gal = satno(SYS_GAL, 1), qzs = satno(SYS_QZS, 193), f, n;
+    int gps = satno(SYS_GPS, 1), gal = satno(SYS_GAL, 1), qzs = satno(SYS_QZS, 193), e, f, n;
 
     assert(set_bds2prn("C09") == 1);
     write_rinex();
@@ -142,6 +143,20 @@ int main(void) {
     }
     assert(mrtk_sigplan_resolve(&def, &obs, -1) == -1);
     assert(mrtk_sigplan_resolve(&def, &obs, NFREQ) == -1);
+
+    /* entry accessors: the fields of the entry, empty when the slot is unresolved */
+    obs.P[1] = 2.1E7;
+    obs.L[1] = 1.1E8;
+    obs.D[1] = -1234.5f;
+    obs.SNR[1] = 45000;
+    obs.LLI[1] = 3;
+    obs.code[1] = CODE_L5Q;
+    e = mrtk_sigplan_resolve(&def, &obs, 1);
+    assert(obsP(&obs, e) == 2.1E7 && obsL(&obs, e) == 1.1E8 && obsD(&obs, e) == -1234.5f);
+    assert(obsSNR(&obs, e) == 45000 && obsLLI(&obs, e) == 3 && obscode(&obs, e) == CODE_L5Q);
+    e = mrtk_sigplan_resolve(&def, &obs, NFREQ);
+    assert(obsP(&obs, e) == 0.0 && obsL(&obs, e) == 0.0 && obsD(&obs, e) == 0.0f);
+    assert(obsSNR(&obs, e) == 0 && obsLLI(&obs, e) == 0 && obscode(&obs, e) == CODE_NONE);
 
     /* band of an entry from its observed code */
     obs.code[0] = CODE_L1C;
