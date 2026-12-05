@@ -2174,18 +2174,10 @@ int mrtk_run(int argc, char** argv) {
         }
     }
 
-    /* heap-allocate rtksvr_t (~51 MB) to avoid BSS bloat */
-    svr = (rtksvr_t*)calloc(1, sizeof(rtksvr_t));
-    if (!svr) {
-        fprintf(stderr, "error: rtksvr_t allocation failed\n");
-        return -1;
-    }
-
     /* Initialize MRTKLIB runtime context */
     ctx = mrtk_ctx_create();
     if (!ctx) {
         fprintf(stderr, "error: MRTKLIB context allocation failed\n");
-        free(svr);
         return -1;
     }
     g_mrtk_ctx = ctx;
@@ -2194,8 +2186,6 @@ int mrtk_run(int argc, char** argv) {
         fprintf(stderr, "error: MRTKLIB legacy context allocation failed\n");
         mrtk_ctx_destroy(ctx);
         g_mrtk_ctx = NULL;
-        free(svr);
-        svr = NULL;
         return -1;
     }
 
@@ -2203,8 +2193,15 @@ int mrtk_run(int argc, char** argv) {
         traceopen(ctx, TRACEFILE);
         tracelevel(ctx, trace);
     }
-    /* initialize rtk server and monitor port */
-    rtksvrinit(svr);
+    /* rtk server (~51 MB) on the heap, and monitor port */
+    if (!(svr = rtksvrnew())) {
+        fprintf(stderr, "error: rtksvr_t allocation failed\n");
+        traceclose(ctx);
+        mrtk_context_free(g_mrtk_legacy_ctx);
+        g_mrtk_ctx = NULL;
+        mrtk_ctx_destroy(ctx);
+        return -1;
+    }
     strinit(&moni);
 
     /* load options file */

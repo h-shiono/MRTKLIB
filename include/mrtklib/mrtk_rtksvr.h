@@ -103,11 +103,26 @@ typedef struct {                      /* RTK server type */
  *===========================================================================*/
 
 /**
- * @brief Initialize RTK server.
+ * @brief Initialize RTK server in memory of any content.
+ *
+ * Clears the whole struct first, so about 51 MB becomes resident. Use
+ * rtksvrnew() for a server on the heap.
+ *
  * @param[in,out] svr  RTK server struct
  * @return status (0:error,1:ok)
  */
 int rtksvrinit(rtksvr_t* svr);
+
+/**
+ * @brief Allocate and initialize RTK server.
+ *
+ * Same state as rtksvrinit(), without writing the zeroed block: the parts of
+ * the struct a run does not use stay out of resident memory.
+ *
+ * @return RTK server (NULL: allocation error); release with rtksvrfree() and
+ *         free()
+ */
+rtksvr_t* rtksvrnew(void);
 
 /**
  * @brief Free RTK server resources.
