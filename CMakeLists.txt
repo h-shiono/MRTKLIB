@@ -3716,8 +3716,12 @@ add_test(NAME igs_pppar_ge_cqbias
         2> ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
+# The replay is the setup of igs_pppar_ge_cqbias_out. DEPENDS would only
+# order tests already selected, so `ctest -R igs_pppar_ge_cqbias_warning`
+# alone would read a missing or old log (#659).
 set_tests_properties(igs_pppar_ge_cqbias PROPERTIES
     FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_cqbias_out
     TIMEOUT           180
     LABELS            "regression;igs;ppp;pppar"
 )
@@ -3733,8 +3737,7 @@ add_test(NAME igs_pppar_ge_cqbias_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
-    DEPENDS           igs_pppar_ge_cqbias
-    FIXTURES_REQUIRED igs_data
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
     LABELS            "absolute;igs;ppp;pppar"
 )
 
@@ -3747,7 +3750,7 @@ add_test(NAME igs_pppar_ge_cqbias_warning
         test $(grep -c 'phase bias L1X for E02,' ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err) -le 1"
 )
 set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
-    DEPENDS           igs_pppar_ge_cqbias
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
     LABELS            "regression;igs;ppp;pppar"
 )
 
