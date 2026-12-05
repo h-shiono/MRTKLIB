@@ -30,11 +30,16 @@
  *   - Uses nav->ssr_ch[0][sat-1] (channel 0 by default).
  *   - nav->lam[sat-1] replaced by local lam[] computed from sat2freq().
  *   - Several upstream functions stubbed (ISB, L2C, etc.).
+ *   - Observations are read through the signal plan, which holds the claslib
+ *     slot layout. Slot numbers kept on purpose, as upstream:
+ *     clas_osr_selfreqpair() returns slots, and in clas_osr_zdres() the L2C
+ *     quarter-cycle shift uses slot 1 and Galileo slot 1 is skipped.
  */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_antenna.h"
 #include "mrtklib/mrtk_astro.h"
 #include "mrtklib/mrtk_atmos.h"
@@ -252,18 +257,32 @@ static void windupcorr(gtime_t time, const double* rs, const double* rr, double*
 
 extern double sat2freq(int sat, uint8_t code, const nav_t* nav);
 
+/* The SSR2OSR modes (ssr2obs, cssr2rtcm3, mrtk ssr2osr) build observations
+ * from the satellite's CSSR signal list: index j is the j-th signal of
+ * corr->smode[], not a receiver frequency slot (upstream CSSR2OSR_VRS). */
+static int osr_siglist(const prcopt_t* opt) { return opt->mode == PMODE_SSR2OSR || opt->mode == PMODE_SSR2OSR_FIXED; }
+
+/* Observation entry of index j. The positioning engines address slots of the
+ * signal plan (the claslib layout); in the SSR2OSR modes j is a CSSR signal and
+ * code[j] is its entry. The extended entries (j >= NFREQ) are not slots of the
+ * plan. */
+static int osr_entry(const prcopt_t* opt, const nav_t* nav, const obsd_t* obs, int j) {
+    return (osr_siglist(opt) || j >= NFREQ) ? j : mrtk_sigplan_resolve(&nav->sigplan, obs, j);
+}
+
 /**
  * @brief Fill wavelength array for a satellite from observation codes.
  * @param[in]  sat   Satellite number
+ * @param[in]  opt   Processing options
  * @param[in]  obs   Observation data for this satellite
- * @param[in]  nav   Navigation data (for GLONASS FCN)
+ * @param[in]  nav   Navigation data (signal plan, GLONASS FCN)
  * @param[out] lam   Wavelength array [NFREQ+NEXOBS]
  */
-static void sat_wavelengths(int sat, const obsd_t* obs, const nav_t* nav, double* lam) {
+static void sat_wavelengths(int sat, const prcopt_t* opt, const obsd_t* obs, const nav_t* nav, double* lam) {
     int f;
     double freq;
     for (f = 0; f < NFREQ + NEXOBS; f++) {
-        freq = sat2freq(sat, obs->code[f], nav);
+        freq = sat2freq(sat, obscode(obs, osr_entry(opt, nav, obs, f)), nav);
         lam[f] = (freq > 0.0) ? CLIGHT / freq : 0.0;
     }
 }
@@ -286,11 +305,6 @@ static int count_nsig(const int smode[MAXCODE]) {
     }
     return n;
 }
-
-/* The SSR2OSR modes (ssr2obs, cssr2rtcm3, mrtk ssr2osr) build observations
- * from the satellite's CSSR signal list: index j is the j-th signal of
- * corr->smode[], not a receiver frequency slot (upstream CSSR2OSR_VRS). */
-static int osr_siglist(const prcopt_t* opt) { return opt->mode == PMODE_SSR2OSR || opt->mode == PMODE_SSR2OSR_FIXED; }
 
 /* number of signals handled for a satellite: its CSSR signals in the
  * SSR2OSR modes, opt->nf in the positioning engines. The per-satellite
@@ -449,7 +463,8 @@ double clas_osr_prectrop(gtime_t time, const double* pos, const double* azel, do
  * engines (claslib cssr2osr.c and, since 0.9.0, rtkvrs.c).
  *
  * The bits are observation slots, not bands: they mean L2 and L5 only in the
- * claslib slot layout (GPS/QZS L1/L2/L5, Galileo E1/-/E5a).
+ * claslib slot layout (GPS/QZS L1/L2/L5, Galileo E1/-/E5a). The slots are read
+ * through opt->sigplan.
  *
  * @param[in] sat  Satellite number
  * @param[in] opt  Processing options
@@ -457,16 +472,18 @@ double clas_osr_prectrop(gtime_t time, const double* pos, const double* azel, do
  * @return Frequency pair bitmask (0=slot 0 only, 1=slot 1, 2=slot 2, 3=slots 1+2)
  */
 int clas_osr_selfreqpair(int sat, const prcopt_t* opt, const obsd_t* obs) {
-    int optf, sys;
+    int optf, sys, e1, e2;
 
     sys = satsys(sat, NULL);
+    e1 = mrtk_sigplan_resolve(&opt->sigplan, obs, 1);
+    e2 = mrtk_sigplan_resolve(&opt->sigplan, obs, 2);
 
     /* GPS: posopt[10], QZS: posopt[12], default: 0 (→ L1+L2) */
     optf = (sys == SYS_GPS) ? opt->posopt[10] : (sys == SYS_QZS) ? opt->posopt[12] : 0;
 
     /* For GAL: prefer L5 if available */
     if (sys & SYS_GAL) {
-        if (obs->L[2] != 0.0 || obs->P[2] != 0.0) {
+        if (obsL(obs, e2) != 0.0 || obsP(obs, e2) != 0.0) {
             return 2;
         }
         return 0;
@@ -481,11 +498,11 @@ int clas_osr_selfreqpair(int sat, const prcopt_t* opt, const obsd_t* obs) {
     if (optf == POSL1L5) {
         return 2;
     }
-    if (optf == POSL1L5_L2 && obs->L[2] != 0.0 && obs->P[2] != 0.0) {
+    if (optf == POSL1L5_L2 && obsL(obs, e2) != 0.0 && obsP(obs, e2) != 0.0) {
         return 2;
     }
     if (optf == POSL1L2) {
-        if (obs->L[1] != 0.0 || obs->P[1] != 0.0) {
+        if (obsL(obs, e1) != 0.0 || obsP(obs, e1) != 0.0) {
             return 1;
         }
         return 0;
@@ -536,13 +553,13 @@ void clas_osr_compensatedisp(clas_corr_t* corr, const int* index, const obsd_t* 
     gtime_t time = obs->time;
     int i, k, qi, qj, isat = sat - 1, oft = isat * NFREQ, oft_b;
     double lam[NFREQ + NEXOBS];
-    double disp0, dispm, dt, dgf, fi;
+    double disp0, dispm, dt, dgf, fi, Li, Lj;
     int nf = osr_nsig(opt, corr, sat), sig = osr_siglist(opt), flag, fqi, fqj;
 
     /* compute wavelengths: lam[] follows obs->code[], i.e. the frequency slot
      * in the positioning engines and the CSSR signal index in the SSR2OSR
      * modes */
-    sat_wavelengths(sat, obs, nav, lam);
+    sat_wavelengths(sat, opt, obs, nav, lam);
 
     /* non-VRS path: offset is isat*NFREQ */
     oft_b = isat * NFREQ;
@@ -608,7 +625,7 @@ void clas_osr_compensatedisp(clas_corr_t* corr, const int* index, const obsd_t* 
             }
         } else {
             for (i = 0; i < nf; i++) {
-                osr_ctx->comp_b0[ch][oft_b + i] = obs->L[i] * lam[i];
+                osr_ctx->comp_b0[ch][oft_b + i] = obsL(obs, osr_entry(opt, nav, obs, i)) * lam[i];
                 osr_ctx->comp_slip[ch][oft + i] = 0;
             }
             osr_ctx->comp_tm[ch][isat] = osr_ctx->comp_t0[ch][isat];
@@ -657,12 +674,13 @@ void clas_osr_compensatedisp(clas_corr_t* corr, const int* index, const obsd_t* 
             qi = 0;
             qj = i;
             fi = (lam[qi] > 0.0 && lam[qj] > 0.0) ? lam[qj] / lam[qi] : 0.0;
-            if (osr_ctx->comp_slip[ch][oft + qi] || osr_ctx->comp_slip[ch][oft + qj] || obs->L[qi] * lam[qi] == 0.0 ||
-                obs->L[qj] * lam[qj] == 0.0 || pbreset[qi] || pbreset[qj]) {
+            Li = obsL(obs, osr_entry(opt, nav, obs, qi));
+            Lj = obsL(obs, osr_entry(opt, nav, obs, qj));
+            if (osr_ctx->comp_slip[ch][oft + qi] || osr_ctx->comp_slip[ch][oft + qj] || Li * lam[qi] == 0.0 ||
+                Lj * lam[qj] == 0.0 || pbreset[qi] || pbreset[qj]) {
                 continue;
             }
-            dgf = obs->L[qi] * lam[qi] - obs->L[qj] * lam[qj] -
-                  (osr_ctx->comp_b0[ch][oft_b + qi] - osr_ctx->comp_b0[ch][oft_b + qj]);
+            dgf = Li * lam[qi] - Lj * lam[qj] - (osr_ctx->comp_b0[ch][oft_b + qi] - osr_ctx->comp_b0[ch][oft_b + qj]);
             compL[qi] = (compL[qi] == 0.0) ? (1.0 / (1.0 - SQR(fi)) * dgf) : compL[qi];
             compL[qj] = SQR(fi) / (1.0 - SQR(fi)) * dgf;
         }
@@ -739,7 +757,7 @@ int clas_osr_corrmeas(const obsd_t* obs, nav_t* nav, const double* pos, const do
     /* the OSR trace and CSV print opt->nf columns: keep them defined for a
      * satellite with fewer signals */
     nd = nf > opt->nf ? nf : opt->nf;
-    sat_wavelengths(sat, obs, nav, lam);
+    sat_wavelengths(sat, opt, obs, nav, lam);
 
     for (i = 0; i < nd; i++) {
         pbias[i] = cbias[i] = CLAS_CSSRINVALID;
@@ -758,8 +776,8 @@ int clas_osr_corrmeas(const obsd_t* obs, nav_t* nav, const double* pos, const do
 
     /* decode phase and code bias (non-VRS / CSSR path) */
     for (i = 0; i < nf; i++) {
-        if ((smode = clas_osr_bias_smode(corr, sat, obs->code[i], nav->ssr_ch[ch][sat - 1].pbias, &nav->sigplan)) !=
-            0) {
+        if ((smode = clas_osr_bias_smode(corr, sat, obscode(obs, osr_entry(opt, nav, obs, i)),
+                                         nav->ssr_ch[ch][sat - 1].pbias, &nav->sigplan)) != 0) {
             pbias[i] = nav->ssr_ch[ch][sat - 1].pbias[smode - 1];
             cbias[i] = nav->ssr_ch[ch][sat - 1].cbias[smode - 1];
         }
@@ -1180,7 +1198,7 @@ static void clas_osr_adjust_r_dts(double* retr, double* retdts, gtime_t teph, in
  *
  * @param[in,out] obs     Observation of one satellite (L/P of unhealthy signals zeroed)
  * @param[in]     svh     Satellite health flag (>= 0)
- * @param[out]    masked  Bit j set when slot j was zeroed
+ * @param[out]    masked  Bit j set when entry j was zeroed
  * @return 1: exclude the satellite, 0: keep it
  */
 static int clas_osr_healthexclude(obsd_t* obs, int svh, uint32_t* masked) {
@@ -1258,7 +1276,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
                    sol_t* sol, clas_osrd_t* osr, int ch) {
     double r, rr[3], disp[3], pos[3], meas[NFREQ * 2], zwd, ztd;
     double lam[NFREQ + NEXOBS], fi;
-    int i, j, f, qj, sat, sys, brk, nf = opt->nf, nftmp, ns;
+    int i, j, f, qj, sat, sys, brk, nf = opt->nf, nftmp, ns, ent[NFREQ + NEXOBS];
     uint32_t hmask;
     int tbrk = 0;
     double modl[NFREQ * 2];
@@ -1396,7 +1414,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
         }
 
         /* compute wavelengths for this satellite */
-        sat_wavelengths(sat, obs_copy + i, nav, lam);
+        sat_wavelengths(sat, opt, obs_copy + i, nav, lam);
 
         for (j = 0; j < NFREQ * 2; j++) {
             meas[j] = modl[j] = 0.0;
@@ -1432,6 +1450,10 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
         if (!clas_osr_corrmeas(obs_copy + i, nav, pos, azel + i * 2, opt, grid, corr, ssat[sat - 1], &brk, osr + i,
                                ssat[sat - 1].pbreset, ch, osr_ctx)) {
             continue;
+        }
+
+        for (j = 0; j < NFREQ + NEXOBS; j++) {
+            ent[j] = osr_entry(opt, nav, obs_copy + i, j);
         }
 
         /* frequency pair selection */
@@ -1486,7 +1508,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
             /* compute model values, adjusting r/dts on IODE change */
             if (iodeflag) {
                 if (tmp_r < 0.0) {
-                    gtime_t dtsat = timeadd(obs_copy[i].time, -obs_copy[i].P[0] / CLIGHT);
+                    gtime_t dtsat = timeadd(obs_copy[i].time, -obsP(obs_copy + i, ent[0]) / CLIGHT);
                     tmp_r = r;
                     tmp_dts = dts[i * 2];
                     clas_osr_adjust_r_dts(&tmp_r, &tmp_dts, obs_copy[i].time, sat, nav, rr, dtsat, ch, osr_ctx);
@@ -1504,7 +1526,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
             osr[i].c[j] = modl[j];
             /* VRS / ssr2obs emit osr p/c, which do not depend on obs L/P: an
              * unhealthy QZS signal must not be emitted (upstream does) */
-            if (hmask & (1u << j)) {
+            if (ent[j] >= 0 && (hmask & (1u << ent[j]))) {
                 osr[i].p[j] = osr[i].c[j] = 0.0;
             }
 
@@ -1564,7 +1586,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
             }
         }
         /* L2C 1/4 cycle phase shift correction */
-        if (opt->phasshft == ISBOPT_TABLE && isL2C(obs_copy[i].code[1])) {
+        if (opt->phasshft == ISBOPT_TABLE && isL2C(obscode(obs_copy + i, ent[1]))) {
             double ydif = 0.0;
             int jj;
             for (jj = 0; jj < nav->sfts.n; jj++) {
@@ -1578,7 +1600,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
 
         /* measurement phase and code (ENA_PPP_RTK path) */
         for (f = 0; f < nf; f++) {
-            if (lam[f] == 0.0 || obs_copy[i].L[f] == 0.0 || obs_copy[i].P[f] == 0.0) {
+            if (lam[f] == 0.0 || obsL(obs_copy + i, ent[f]) == 0.0 || obsP(obs_copy + i, ent[f]) == 0.0) {
                 /* the ISB / L2C phase-shift terms above made meas[] nonzero;
                  * left there, the residual loop takes meas - modl (a full
                  * range) as a residual. Upstream has the same gap. */
@@ -1586,14 +1608,14 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
                 continue;
             }
             /* SNR is in SNR_UNIT (0.001 dBHz), not claslib's 0.25 dBHz (#479) */
-            if (testsnr(0, f, azel[i * 2 + 1], obs_copy[i].SNR[f] * SNR_UNIT, &opt->snrmask)) {
+            if (testsnr(0, f, azel[i * 2 + 1], obsSNR(obs_copy + i, ent[f]) * SNR_UNIT, &opt->snrmask)) {
                 trace(NULL, 2, "snr error: sat=%2d f=%d el=%.2f SNR=%.2f\n", sat, f, azel[i * 2 + 1] * R2D,
-                      obs_copy[i].SNR[f] * SNR_UNIT);
+                      obsSNR(obs_copy + i, ent[f]) * SNR_UNIT);
                 meas[f] = meas[f + nf] = 0.0;
                 continue;
             }
-            meas[f] += obs_copy[i].L[f] * lam[f];
-            meas[f + nf] += obs_copy[i].P[f];
+            meas[f] += obsL(obs_copy + i, ent[f]) * lam[f];
+            meas[f + nf] += obsP(obs_copy + i, ent[f]);
         }
 
         if (y) {
@@ -1603,7 +1625,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
                         continue;
                     }
                     if (j == 0) {
-                        ssat[sat - 1].code[f] = obs_copy[i].code[f];
+                        ssat[sat - 1].code[f] = obscode(obs_copy + i, ent[f]);
                     }
                     if (f > 0 && !(f & qj)) {
                         continue;
@@ -1632,7 +1654,7 @@ int clas_osr_zdres(const obsd_t* obs, int n, const double* rs, const double* dts
         osr_ctx->pt0tmp[sat - 1] = nav->ssr_ch[ch][sat - 1].t0[5];
 
         /* GAL: clear L2 slots only if slot 1 is actually L2 band */
-        if (sys == SYS_GAL && code2freq_num(obs_copy[i].code[1]) == 2) {
+        if (sys == SYS_GAL && code2freq_num(obscode(obs_copy + i, ent[1])) == 2) {
             osr[i].antr[1] = 0.0;
             osr[i].wupL[1] = 0.0;
             osr[i].CPC[1] = 0.0;
@@ -1874,7 +1896,7 @@ int clas_ssr2osr(rtk_t* rtk, obsd_t* obs, int n, nav_t* nav, clas_osrd_t* osr, i
                 obs[ko].code[j] = codes[j];
             }
             /* compute wavelengths from assigned codes */
-            sat_wavelengths(sati, &obs[ko], nav, lam_v);
+            sat_wavelengths(sati, opt, &obs[ko], nav, lam_v);
 
             for (j = 0; j < ns; j++) {
                 f = j;
