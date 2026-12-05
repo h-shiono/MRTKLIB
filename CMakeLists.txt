@@ -2219,6 +2219,28 @@ set_tests_properties(claslib_vrs_rtk_abs_check PROPERTIES
     LABELS            "absolute;claslib;vrs"
 )
 
+# VRS-RTK with five frequencies (#697). residual_test() reads lam_carr[] for
+# every slot below nf; the table had three entries, so -f 4 / -f 5 read past it
+# at the first epoch ("index 3 out of bounds for type 'const double[3]'" under
+# -fsanitize=undefined, which the sanitizer CI uses). The run itself is the
+# check there; in other builds it only has to finish (275 Fix / 5 Float of 280).
+add_test(NAME claslib_vrs_rtk_nf5
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -f 5
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:04:59 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_nf5.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_nf5 PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+
 # Slip threshold 0 turns the geometry-free test off (#679): 0 of 3580 epochs were
 # fixed in both engines, 3575 with the test off.
 foreach(_slipcase IN ITEMS ppp_rtk vrs_rtk)

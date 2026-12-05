@@ -50,6 +50,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **VRS-RTK and CLAS PPP-RTK with four or five frequencies no longer read past the wavelength table** ([#697](https://github.com/h-shiono/MRTKLIB/issues/697)). `residual_test()` reads one carrier wavelength per slot below `nf`, but the table had three entries (L1, L2, L5), so VRS-RTK with `mrtk post -f 4` / `-f 5` read past it at the first epoch, and gave the outlier test a meaningless wavelength. The table now has the six entries of upstream claslib (L1, L2, L5, L6, L7, L8), and VRS-RTK reads it only for a satellite with residuals in both slots, as PPP-RTK does. Runs with three frequencies or fewer are unchanged; the new `claslib_vrs_rtk_nf5` test runs VRS-RTK with `-f 5` under the sanitizer CI.
+
 - **`mrtk convert`: a decode error before the first message no longer sets the start time.** `input_strfile()` took the first non-zero stream time as the conversion start even when the message failed to decode, i.e. the initial time (`-tr` or the clock). A stream that opens with an error, such as a Reed-Solomon failed L6 frame of an LG290P log, was then converted from the wrong week (1 of 257 epochs written in the test case). The start time is now taken from the first decoded message.
 
 - **macOS: serial bit rates above 230400 bps are accepted.** macOS defines no `B460800` / `B921600`, so `openserial()` rejected `:460800` (the LG290P UART default) with "bitrate error"; rates above 230400 are now set with the `IOSSIOSPEED` ioctl after `tcsetattr()`. Other platforms are unchanged.
