@@ -35,7 +35,7 @@ extern uint8_t obs2code(const char* obs);
 extern char* code2obs(uint8_t code);
 extern char* time_str(gtime_t t, int n);
 
-static biass_t biass = {0};
+static biass_t biass_ = {0};
 static char syscode[] = "GREJCIS";
 static char typeid[][5] = {"DSB ", "ISB ", "OSB "};
 
@@ -62,7 +62,7 @@ int getsysno(int sat) {
  * args   : none
  * return : biass_t *        O   pointer to bias structure
  *-----------------------------------------------------------------------------*/
-biass_t* getbiass(void) { return &biass; }
+biass_t* getbiass(void) { return &biass_; }
 
 /* free bia ------------------------------------------------------------------*/
 static void freebia(bia_t** ary, int* n, int* nmax) {
@@ -78,23 +78,23 @@ static void freebiass(void) {
     int i, j;
 
     for (i = 0; i < MAXSAT; i++) {
-        if (biass.sat.cb[i] != NULL) {
-            freebia(&biass.sat.cb[i], &biass.sat.ncb[i], &biass.sat.ncbmax[i]);
+        if (biass_.sat.cb[i] != NULL) {
+            freebia(&biass_.sat.cb[i], &biass_.sat.ncb[i], &biass_.sat.ncbmax[i]);
         }
-        if (biass.sat.pb[i] != NULL) {
-            freebia(&biass.sat.pb[i], &biass.sat.npb[i], &biass.sat.npbmax[i]);
+        if (biass_.sat.pb[i] != NULL) {
+            freebia(&biass_.sat.pb[i], &biass_.sat.npb[i], &biass_.sat.npbmax[i]);
         }
     }
 
     for (i = 0; i < MAXSTA; i++) {
         for (j = 0; j < MAXBSNXSYS; j++) {
-            if (biass.sta[i].syscb[j] != NULL) {
-                freebia(&biass.sta[i].syscb[j], &biass.sta[i].nsyscb[j], &biass.sta[i].nsyscbmax[j]);
+            if (biass_.sta[i].syscb[j] != NULL) {
+                freebia(&biass_.sta[i].syscb[j], &biass_.sta[i].nsyscb[j], &biass_.sta[i].nsyscbmax[j]);
             }
         }
         for (j = 0; j < MAXSAT; j++) {
-            if (biass.sta[i].satcb[j] != NULL) {
-                freebia(&biass.sta[i].satcb[j], &biass.sta[i].nsatcb[j], &biass.sta[i].nsatcbmax[j]);
+            if (biass_.sta[i].satcb[j] != NULL) {
+                freebia(&biass_.sta[i].satcb[j], &biass_.sta[i].nsatcb[j], &biass_.sta[i].nsatcbmax[j]);
             }
         }
     }
@@ -240,13 +240,13 @@ int readbsnx(const char* file) {
                         continue;
                     }
                     if (sig1[0] == 'C') { /* code bias */
-                        addbia(&bia, &biass.sat.cb[sat - 1], &biass.sat.ncb[sat - 1], &biass.sat.ncbmax[sat - 1]);
+                        addbia(&bia, &biass_.sat.cb[sat - 1], &biass_.sat.ncb[sat - 1], &biass_.sat.ncbmax[sat - 1]);
                     } else { /* phase bias */
-                        addbia(&bia, &biass.sat.pb[sat - 1], &biass.sat.npb[sat - 1], &biass.sat.npbmax[sat - 1]);
+                        addbia(&bia, &biass_.sat.pb[sat - 1], &biass_.sat.npb[sat - 1], &biass_.sat.npbmax[sat - 1]);
                     }
                 } else { /* station */
-                    for (i = 0; (i < MAXSTA) && (i < biass.nsta); i++) {
-                        if (strcmp(sta, biass.sta[i].name) == 0) {
+                    for (i = 0; (i < MAXSTA) && (i < biass_.nsta); i++) {
+                        if (strcmp(sta, biass_.sta[i].name) == 0) {
                             break;
                         }
                     }
@@ -254,9 +254,9 @@ int readbsnx(const char* file) {
                         trace(NULL, 2, "readbsnx %s has exceeded the station limit of %d.\n", sta, MAXSTA);
                         continue;
                     }
-                    if (i >= biass.nsta) {
-                        strcpy(biass.sta[i].name, sta);
-                        biass.nsta++;
+                    if (i >= biass_.nsta) {
+                        strcpy(biass_.sta[i].name, sta);
+                        biass_.nsta++;
                     }
                     if (sat == 0) { /* system code bias */
                         for (j = 0; j < MAXBSNXSYS; j++) {
@@ -267,10 +267,10 @@ int readbsnx(const char* file) {
                         if (j >= MAXBSNXSYS) {
                             continue;
                         }
-                        addbia(&bia, &biass.sta[i].syscb[j], &biass.sta[i].nsyscb[j], &biass.sta[i].nsyscbmax[j]);
+                        addbia(&bia, &biass_.sta[i].syscb[j], &biass_.sta[i].nsyscb[j], &biass_.sta[i].nsyscbmax[j]);
                     } else { /* satellite code bias*/
-                        addbia(&bia, &biass.sta[i].satcb[sat - 1], &biass.sta[i].nsatcb[sat - 1],
-                               &biass.sta[i].nsatcbmax[sat - 1]);
+                        addbia(&bia, &biass_.sta[i].satcb[sat - 1], &biass_.sta[i].nsatcb[sat - 1],
+                               &biass_.sta[i].nsatcbmax[sat - 1]);
                     }
                 }
                 trace(NULL, 4, "readbsnx %8d,%4s,%-9s, %3s, %3s, %3d, %3s, %3d, %s, %8d,%10.4f,%10.4f,%10.4f,%10.4f\n",

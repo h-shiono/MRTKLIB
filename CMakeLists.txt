@@ -239,6 +239,14 @@ add_executable(mrtk
 )
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+
+# Warning classes at zero in the library and the application (#671 S3). The
+# "Warning gate" step of build.yaml turns them into errors.
+foreach(_target mrtklib mrtk)
+    target_compile_options(${_target} PRIVATE
+        -Wshadow
+        $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
+endforeach()
 target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
 
 # ── Install ───────────────────────────────────────────────────────────────────

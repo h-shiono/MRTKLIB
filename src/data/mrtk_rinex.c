@@ -105,9 +105,9 @@ static void setstr(char* dst, const char* src, int n) {
     while (*q && q < src + n) {
         *p++ = *q++;
     }
-    *p-- = '\0';
-    while (p >= dst && *p == ' ') {
-        *p-- = '\0';
+    *p = '\0';
+    while (p > dst && p[-1] == ' ') {
+        *--p = '\0';
     }
 }
 /* adjust time considering week handover -------------------------------------*/
@@ -1792,7 +1792,7 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
      *   (*) Not supported.
      *------------------------------------------------------------------------*/
 
-    gtime_t toc;
+    gtime_t toc = {0};
     double data[64];
     int j, prn, mask;
     int i = 0, sat = 0, sp = 3, v4type = 0;

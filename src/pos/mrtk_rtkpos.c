@@ -1012,7 +1012,7 @@ static void udbias(rtk_t* rtk, double tt, const obsd_t* obs, const int* sat, con
 /* temporal update of states --------------------------------------------------*/
 static void udstate(rtk_t* rtk, const obsd_t* obs, const int* sat, const int* iu, const int* ir, int ns,
                     const nav_t* nav) {
-    double tt = rtk->tt, bl, dr[3];
+    double tt = rtk->tt, bl = 0.0, dr[3];
 
     trace(NULL, 3, "udstate : ns=%d\n", ns);
 

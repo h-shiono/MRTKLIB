@@ -908,7 +908,7 @@ static void closefile(FILE** ofp, const rnxopt_t* opt, nav_t* nav) {
 /* output RINEX event --------------------------------------------------------*/
 static void outrnxevent(FILE* fp, const rnxopt_t* opt, gtime_t time, int event, const stas_t* stas, int staid) {
     const stas_t *p = NULL, *q;
-    double ep[6], pos[3], enu[3], del[3];
+    double ep[6], pos[3], enu[3], del[3] = {0};
 
     trace(NULL, 3, "outrnxevent: event=%d\n", event);
 

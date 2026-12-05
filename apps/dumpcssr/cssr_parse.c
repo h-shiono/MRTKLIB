@@ -2669,7 +2669,7 @@ static void output_cssr_atmos(rtcm_t* rtcm, cssr_t* cssr, int trop_ctype, int st
 }
 
 static int decode_cssr_atmos(rtcm_t* rtcm, cssr_t* cssr, int i0, int header, FILE* fp1, FILE* fp2) {
-    int i, j, k, s, sync, tow, iod, ngnss, sat[CSSR_MAX_SV], nsat, sz_idx, sz_idx_t = 0, sz_idx_s[CSSR_MAX_SV], sz;
+    int i, j, k, s, sync, tow, iod, ngnss, sat[CSSR_MAX_SV], nsat, sz_idx = 0, sz_idx_t = 0, sz_idx_s[CSSR_MAX_SV], sz;
     int trop_avail, stec_avail, trop_type = -1, stec_type = -1, inet, a = 0, b = 0, quality, trop_qual = -1,
                                 stec_qual[CSSR_MAX_SV], stec_type_[CSSR_MAX_SV];
     double total[CSSR_MAX_GP], wet[CSSR_MAX_GP], stec[CSSR_MAX_GP][CSSR_MAX_SV];
@@ -3352,7 +3352,7 @@ static int GetCSSRTime(unsigned char* buff, int* value) {
     return tow;
 }
 
-static void output_cssr_header(int chidx, int* nframe, unsigned char buff[][BLEN_MSG], int* tow, FILE* fp) {
+static void output_cssr_header(int ch, int* nframe, unsigned char buff[][BLEN_MSG], int* tow, FILE* fp) {
     char str1[256] = {'\0'}, cVenderid[256] = {'\0'}, cMsggenid[256] = {'\0'}, cTransptn[256] = {'\0'},
          cSubframe[256] = {'\0'};
     int msgid, alert, binary, base, venderid, msggenid, transptn, subframe;
@@ -3361,20 +3361,20 @@ static void output_cssr_header(int chidx, int* nframe, unsigned char buff[][BLEN
 
     if (fp == NULL) return;
 
-    if (nframe[chidx] == 0) {
-        tow[chidx] = GetCSSRTime(buff[chidx], &type);
+    if (nframe[ch] == 0) {
+        tow[ch] = GetCSSRTime(buff[ch], &type);
     }
 
-    if (tow[chidx] != -1) {
-        fprintf(fp, "%d, 0x%02x-0x%02x-0x%02x-0x%02x, ", tow[chidx] + nframe[chidx], buff[chidx][0], buff[chidx][1],
-                buff[chidx][2], buff[chidx][3]);
+    if (tow[ch] != -1) {
+        fprintf(fp, "%d, 0x%02x-0x%02x-0x%02x-0x%02x, ", tow[ch] + nframe[ch], buff[ch][0], buff[ch][1],
+                buff[ch][2], buff[ch][3]);
     } else {
-        fprintf(fp, "#N/A, 0x%02x-0x%02x-0x%02x-0x%02x, ", buff[chidx][0], buff[chidx][1], buff[chidx][2],
-                buff[chidx][3]);
+        fprintf(fp, "#N/A, 0x%02x-0x%02x-0x%02x-0x%02x, ", buff[ch][0], buff[ch][1], buff[ch][2],
+                buff[ch][3]);
     }
     binary = 0;
     base = 1;
-    msgid = buff[chidx][5];
+    msgid = buff[ch][5];
     while (msgid > 0) {
         binary = binary + (msgid % 2) * base;
         msgid = msgid / 2;
@@ -3390,8 +3390,8 @@ static void output_cssr_header(int chidx, int* nframe, unsigned char buff[][BLEN
     msggenid = strtol(cMsggenid, &endp, 2);
     transptn = strtol(cTransptn, &endp, 2);
     subframe = strtol(cSubframe, &endp, 2);
-    fprintf(fp, "%d, %d, %d, %d, %d, %d, %d\n", buff[chidx][4], buff[chidx][5], venderid, msggenid, transptn, subframe,
-            alert = (buff[chidx][6] >> 7) & 0x1);
+    fprintf(fp, "%d, %d, %d, %d, %d, %d, %d\n", buff[ch][4], buff[ch][5], venderid, msggenid, transptn, subframe,
+            alert = (buff[ch][6] >> 7) & 0x1);
 
     return;
 }

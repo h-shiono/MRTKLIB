@@ -923,7 +923,7 @@ int mrtk_bias(int argc, char** argv) {
         } else if (!strcmp(argv[i], "-out") && i + 1 < argc) {
             outfile = argv[++i];
         } else if (!strcmp(argv[i], "-sta") && i + 1 < argc) {
-            strncpy(staname, argv[++i], sizeof(staname));
+            strncpy(staname, argv[++i], sizeof(staname) - 1);
         } else if (!strcmp(argv[i], "-bds2prn") && i + 1 < argc) {
             bds2list = argv[++i];
         } else if (!strcmp(argv[i], "-allbias")) {

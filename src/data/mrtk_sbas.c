@@ -722,6 +722,7 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
                 free(sbs->msgs);
                 sbs->msgs = NULL;
                 sbs->n = sbs->nmax = 0;
+                fclose(fp);
                 return;
             }
             sbs->msgs = sbs_msgs;
