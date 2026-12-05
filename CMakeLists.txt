@@ -534,6 +534,15 @@ target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
 
+# PPP-AR partial AR exclusion after a lambda() failure (#611). Includes
+# mrtk_ppp_ar.c to reach the private search_amb_lambda() and exc_sat_par().
+add_executable(utest_ppp_ar_exc_sat ${_UTEST_DIR}/utest_ppp_ar_exc_sat.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_ppp_ar_exc_sat PRIVATE -std=c11)
+target_link_libraries(utest_ppp_ar_exc_sat PRIVATE mrtklib)
+add_test(NAME utest_ppp_ar_exc_sat COMMAND utest_ppp_ar_exc_sat)
+set_tests_properties(utest_ppp_ar_exc_sat PROPERTIES LABELS "utest")
+
 # NavIC L5-only SPP group delay with the nominal S/L5 ratio (#384). Includes
 # mrtk_spp.c to reach the private prange().
 add_executable(utest_navic_l5_tgd ${_UTEST_DIR}/utest_navic_l5_tgd.c)

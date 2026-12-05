@@ -649,7 +649,7 @@ static int search_amb_lambda(rtk_t* rtk, const obsd_t* obs, int n, const double*
                              const int* sat2s, const int* frq, const double* x, const double* P, const double* D,
                              const double* Q, const double* a, double* N, int na, int* exc_sat_flag) {
     const double thres_fact[] = {5.0, 5.0, 3.0, 2.0, 1.5};
-    double s[2], thres = 0.0;
+    double s[2] = {0}, thres = 0.0; /* lambda() returns 0 without setting s on NaN input */
     int i, trace_AR = 0, nm = 0;
     char s1[32], s2[32], tstr[30];
     unsigned int tick = tickget();
@@ -661,9 +661,17 @@ static int search_amb_lambda(rtk_t* rtk, const obsd_t* obs, int n, const double*
 
     time2str(rtk->sol.time, tstr, 0);
 
+    for (i = 0; i < MAXSAT; i++) {
+        exc_sat_flag[i] = 0;
+    }
+
     /* integer least-square (a->N) */
     if (lambda(na, 2, a, Q, N, s) || s[0] <= 0.0) {
         trace(NULL, 2, "search_amb_lambda(%4d): error lambda\n", __LINE__);
+        /* no usable candidates: any pair of this subset may be excluded next */
+        for (i = 0; i < na; i++) {
+            exc_sat_flag[sat1s[i] - 1] = 1;
+        }
         return 0;
     }
 
@@ -673,9 +681,6 @@ static int search_amb_lambda(rtk_t* rtk, const obsd_t* obs, int n, const double*
         thres *= thres_fact[na - MIN_AMB_RES];
         trace(NULL, 2, "search_amb_lambda(%4d): inflated threshold na-MIN_AMB_RES=%d thres_fact=%.2f thres=%.2f\n",
               __LINE__, na - MIN_AMB_RES, thres_fact[na - MIN_AMB_RES], thres);
-    }
-    for (i = 0; i < MAXSAT; i++) {
-        exc_sat_flag[i] = 0;
     }
     for (i = 0; i < na; i++) {
         if (fabs(N[i] - N[i + na]) < 0.001) {
@@ -804,7 +809,7 @@ static int update_states(double* x, double* P, const double* D, int nx, const do
 /* exclude satellite for partial AR ------------------------------------------*/
 static int exc_sat_par(rtk_t* rtk, int* sat1, int* sat2, const double* el1, const double* el2, int ns,
                        const int* exc_sat_flag) {
-    int i, minidx = 0, sys;
+    int i, minidx = -1, sys;
     double minel = 9999.9;
     double el, offset = PI / 2.0;
     char s1[32], s2[32];
@@ -836,6 +841,9 @@ static int exc_sat_par(rtk_t* rtk, int* sat1, int* sat2, const double* el1, cons
         }
         trace(NULL, 4, "exc_sat_par(%4d): i=%2d sat1=%3d sat2=%3d el=%4.1f %4.1f minidx=%2d minel=%.3f\n", __LINE__, i,
               sat1[i], sat2[i], el1[i] * R2D, el2[i] * R2D, minidx, minel * R2D);
+    }
+    if (minidx < 0) {
+        return ns;
     }
     satno2id(sat1[minidx], s1);
     satno2id(sat2[minidx], s2);
