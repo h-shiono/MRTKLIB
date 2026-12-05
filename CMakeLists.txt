@@ -820,6 +820,61 @@ add_test(NAME benchmark_gici_reference
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_gici_reference.py)
 set_tests_properties(benchmark_gici_reference PROPERTIES TIMEOUT 30 LABELS "utest")
 
+# ── Decoder fuzz harnesses (#671 S2, #297) ───────────────────────────────────
+# One harness per wire decoder (tests/fuzz/). By default each links the replay
+# driver and runs its committed corpus (seeds and the inputs that crashed a
+# decoder) as a test. With MRTK_FUZZ_ENGINE (the "fuzz" preset, clang only)
+# each links libFuzzer instead and no test is registered; docs/dev/fuzzing.md.
+option(MRTK_FUZZ_ENGINE "Link the fuzz harnesses with libFuzzer instead of the replay driver" OFF)
+set(_FUZZ_DIR ${CMAKE_SOURCE_DIR}/tests/fuzz)
+function(mrtk_add_fuzzer name source)
+    add_executable(fuzz_${name} ${_FUZZ_DIR}/${source})
+    target_compile_options(fuzz_${name} PRIVATE -std=c11)
+    target_compile_definitions(fuzz_${name} PRIVATE ${ARGN})
+    target_link_libraries(fuzz_${name} PRIVATE mrtklib)
+    if(MRTK_FUZZ_ENGINE)
+        target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+    else()
+        target_sources(fuzz_${name} PRIVATE ${_FUZZ_DIR}/fuzz_driver.c)
+        add_test(NAME fuzz_replay_${name} COMMAND fuzz_${name} ${_FUZZ_DIR}/corpus/${name})
+        set_tests_properties(fuzz_replay_${name} PROPERTIES TIMEOUT 120 LABELS "utest;fuzz")
+    endif()
+endfunction()
+mrtk_add_fuzzer(rtcm2  fuzz_rtcm.c FUZZ_RTCM=2)
+mrtk_add_fuzzer(rtcm3  fuzz_rtcm.c FUZZ_RTCM=3)
+mrtk_add_fuzzer(oem4   fuzz_raw.c FUZZ_FORMAT=STRFMT_OEM4)
+mrtk_add_fuzzer(oem3   fuzz_raw.c FUZZ_FORMAT=STRFMT_OEM3)
+mrtk_add_fuzzer(ubx    fuzz_raw.c FUZZ_FORMAT=STRFMT_UBX)
+mrtk_add_fuzzer(ss2    fuzz_raw.c FUZZ_FORMAT=STRFMT_SS2)
+mrtk_add_fuzzer(cres   fuzz_raw.c FUZZ_FORMAT=STRFMT_CRES)
+mrtk_add_fuzzer(stq    fuzz_raw.c FUZZ_FORMAT=STRFMT_STQ)
+mrtk_add_fuzzer(javad  fuzz_raw.c FUZZ_FORMAT=STRFMT_JAVAD)
+mrtk_add_fuzzer(nvs    fuzz_raw.c FUZZ_FORMAT=STRFMT_NVS)
+mrtk_add_fuzzer(binex  fuzz_raw.c FUZZ_FORMAT=STRFMT_BINEX)
+mrtk_add_fuzzer(rt17   fuzz_raw.c FUZZ_FORMAT=STRFMT_RT17)
+mrtk_add_fuzzer(sbf    fuzz_raw.c FUZZ_FORMAT=STRFMT_SEPT)
+mrtk_add_fuzzer(dgs    fuzz_raw.c FUZZ_FORMAT=STRFMT_DGS)
+mrtk_add_fuzzer(qgc    fuzz_raw.c FUZZ_FORMAT=STRFMT_QGC)
+mrtk_add_fuzzer(clas   fuzz_clas.c)
+mrtk_add_fuzzer(l6e    fuzz_madoca.c FUZZ_L6D=0)
+mrtk_add_fuzzer(l6d    fuzz_madoca.c FUZZ_L6D=1)
+mrtk_add_fuzzer(has    fuzz_has.c)
+mrtk_add_fuzzer(b2b    fuzz_b2b.c)
+mrtk_add_fuzzer(sbas   fuzz_sbas.c)
+mrtk_add_fuzzer(rinex  fuzz_rinex.c)
+mrtk_add_fuzzer(toml   fuzz_toml.c)
+
+# Malformed input to the wire decoders (#297): truncated, damaged, over-long
+# and garbage frames built from the fuzz corpus seeds. Writes scratch files,
+# so it runs in its own directory under the build tree.
+add_executable(utest_decode_negative ${_UTEST_DIR}/utest_decode_negative.c)
+target_compile_options(utest_decode_negative PRIVATE -std=c11)
+target_link_libraries(utest_decode_negative PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_decode_negative_work)
+add_test(NAME utest_decode_negative COMMAND utest_decode_negative ${_FUZZ_DIR}/corpus
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_decode_negative_work)
+set_tests_properties(utest_decode_negative PROPERTIES TIMEOUT 120 LABELS "utest;fuzz")
+
 # ── Regression test data ─────────────────────────────────────────────────────
 set(_TESTDATA  ${CMAKE_SOURCE_DIR}/tests/data/malib)
 set(_REFDATA   ${CMAKE_SOURCE_DIR}/tests/data/malib)
