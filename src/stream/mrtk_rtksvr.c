@@ -1286,6 +1286,13 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
     tracet(NULL, 3, "rtksvrstart: cycle=%d buffsize=%d navsel=%d nmeacycle=%d nmeareq=%d\n", cycle, buffsize, navsel,
            nmeacycle, nmeareq);
 
+    /* Per-frequency arrays are NFREQ long. Reject the value before any processing. */
+    if (prcopt->nf < 1 || prcopt->nf > NFREQ) {
+        tracet(NULL, 1, "rtksvrstart: nf=%d outside 1..%d\n", prcopt->nf, NFREQ);
+        sprintf(errmsg, "number of frequencies %d is outside 1..%d", prcopt->nf, NFREQ);
+        return 0;
+    }
+
     if (svr->state) {
         sprintf(errmsg, "server already started");
         return 0;

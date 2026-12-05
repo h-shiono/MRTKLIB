@@ -2235,6 +2235,13 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
 
     trace(ctx, 3, "postpos : ti=%.0f tu=%.0f n=%d outfile=%s\n", ti, tu, n, outfile);
 
+    /* Per-frequency arrays are NFREQ long. Reject the value before any processing. */
+    if (popt->nf < 1 || popt->nf > NFREQ) {
+        showmsg("error : number of frequencies %d is outside 1..%d", popt->nf, NFREQ);
+        trace(ctx, 1, "postpos: nf=%d outside 1..%d\n", popt->nf, NFREQ);
+        return -1;
+    }
+
     /* a SouthPAN PVS correction is valid for 100 s from its reception: the
      * backward pass would apply corrections received after the observation */
     if (popt->correction == CORR_SOUTHPAN_PVS && popt->soltype != 0) {
