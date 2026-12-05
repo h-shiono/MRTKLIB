@@ -135,7 +135,8 @@ void rtksvrfree(rtksvr_t* svr);
  * @param[in]     moni          monitor stream (NULL: no monitor)
  * @param[in]     rst           reset time
  * @param[out]    errmsg        error message
- * @return status (0:error,1:ok)
+ * @return status (0:error,1:ok). prcopt->nf outside 1..NFREQ is an error
+ *         and returns before any processing.
  */
 int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char** paths, int* formats, int navsel, char** cmds,
                 char** cmds_periodic, char** rcvopts, int nmeacycle, int nmeareq, const double* nmeapos,

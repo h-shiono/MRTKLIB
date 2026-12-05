@@ -475,6 +475,14 @@ target_link_libraries(utest_rtk_lli PRIVATE mrtklib)
 add_test(NAME utest_rtk_lli COMMAND utest_rtk_lli)
 set_tests_properties(utest_rtk_lli PROPERTIES LABELS "utest")
 
+# Frequency count outside 1..NFREQ: rejected by postpos(), rtksvrstart() and
+# `mrtk post -f` / `--freq` (the arrays those values used to overrun).
+add_executable(utest_nf_reject ${_UTEST_DIR}/utest_nf_reject.c)
+target_compile_options(utest_nf_reject PRIVATE -std=c11)
+target_link_libraries(utest_nf_reject PRIVATE mrtklib)
+add_test(NAME utest_nf_reject COMMAND utest_nf_reject $<TARGET_FILE:mrtk>)
+set_tests_properties(utest_nf_reject PROPERTIES LABELS "utest")
+
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)
