@@ -600,8 +600,7 @@ static int decode_type1007(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
     rtcm->sta.antsno[0] = '\0';
     return 5;
@@ -642,11 +641,9 @@ static int decode_type1008(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
-    strncpy(rtcm->sta.antsno, sno, m);
-    rtcm->sta.antsno[m] = '\0';
+    strcpy(rtcm->sta.antsno, sno);
     return 5;
 }
 /* decode type 1009-1012 message header --------------------------------------*/
@@ -1206,17 +1203,12 @@ static int decode_type1033(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
-    strncpy(rtcm->sta.antsno, sno, m);
-    rtcm->sta.antsno[m] = '\0';
-    strncpy(rtcm->sta.rectype, rec, n1);
-    rtcm->sta.rectype[n1] = '\0';
-    strncpy(rtcm->sta.recver, ver, n2);
-    rtcm->sta.recver[n2] = '\0';
-    strncpy(rtcm->sta.recsno, rsn, n3);
-    rtcm->sta.recsno[n3] = '\0';
+    strcpy(rtcm->sta.antsno, sno);
+    strcpy(rtcm->sta.rectype, rec);
+    strcpy(rtcm->sta.recver, ver);
+    strcpy(rtcm->sta.recsno, rsn);
 
     trace(NULL, 3, "rtcm3 1033: ant=%s:%s rec=%s:%s:%s\n", des, sno, rec, ver, rsn);
     return 5;
@@ -2732,7 +2724,9 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
             trace(NULL, 2, "rtcm3 %d satellite error: prn=%d\n", type, prn);
         }
         fcn = 0;
-        if (sys == SYS_GLO) {
+        /* only for a valid slot: an MSM satellite ID above the GLONASS slots
+         * would index past glo_fcn[] and geph[] */
+        if (sys == SYS_GLO && sat) {
             fcn = -8; /* no glonass fcn info */
             if (ex && ex[i] <= 13) {
                 fcn = ex[i] - 7;

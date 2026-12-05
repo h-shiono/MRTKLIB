@@ -13,12 +13,12 @@
     {
       "name": "asan",
       "displayName": "ASan + UBSan",
-      "description": "AddressSanitizer + UndefinedBehaviorSanitizer, every report fatal (#298)",
+      "description": "AddressSanitizer + UndefinedBehaviorSanitizer, every report fatal (#298); no float-cast-overflow, which only clang checks: a damaged time field of the replayed fuzz corpus does not fit an int (#671)",
       "inherits": "default",
       "binaryDir": "${sourceDir}/build-asan",
       "cacheVariables": {
-        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
         "MRTK_TEST_TIMEOUT_SCALE": "4"
@@ -37,6 +37,19 @@
         "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
         "MRTK_TEST_TIMEOUT_SCALE": "2"
       }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "libFuzzer + ASan + UBSan",
+      "description": "Decoder fuzz harnesses linked with libFuzzer; needs a clang that ships it (CC=clang, on macOS Homebrew llvm) (#671)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-g -O1 -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "MRTK_FUZZ_ENGINE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -51,6 +64,10 @@
     {
       "name": "coverage",
       "configurePreset": "coverage"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
     }
   ]
 }

@@ -1268,8 +1268,11 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
                 continue;
             }
         } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS) {
+            /* RINEX 2 takes the satellite from the epoch line, and sats[] holds
+             * the first MAXOBS of them: the data lines of the rest get no
+             * satellite and are dropped. RINEX 3 has it on the data line. */
             data[n].time = time;
-            data[n].sat = (uint8_t)sats[i - 1];
+            data[n].sat = i <= MAXOBS ? (uint8_t)sats[i - 1] : 0;
 
             /* decode RINEX observation data */
             if (decode_obsdata(fp, buff, ver, mask, index, data + n, facility)) {
@@ -2611,7 +2614,8 @@ int open_rnxctr(rnxctr_t* rnx, FILE* fp) {
  * fetch next RINEX message and input a messsage from file
  * args   : rnxctr_t *rnx    IO  RINEX control struct
  *          FILE  *fp        I   file pointer
- * return : status (-2: end of file, 0: no message, 1: input observation data,
+ * return : status (-2: end of file or a file type without a record reader
+ *                   (clock), 0: no message, 1: input observation data,
  *                   2: input navigation data)
  * notes  : if status=1, input obs data are set to rnx as follows:
  *            rnx->time      : obs data epoch time
@@ -2663,7 +2667,10 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
             sys = SYS_QZS;
             break; /* extension */
         default:
-            return 0;
+            /* a type open_rnxctr() accepts but that has no record reader
+             * here (clock): nothing is consumed, so end rather than return
+             * "no message" for ever */
+            return -2;
     }
     if ((stat = readrnxnavb(fp, rnx->opt, rnx->ver, sys, &type, &eph, &geph, &seph, &rnx->nav)) <= 0) {
         return stat < 0 ? -2 : 0;
