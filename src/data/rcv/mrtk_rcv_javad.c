@@ -1242,6 +1242,10 @@ static int decode_nD(raw_t* raw, int sys) {
     }
     siz = U1(p);
     p += 1;
+    if (siz == 0) {
+        trace(NULL, 2, "javad nD length error: sys=%d len=%d\n", sys, raw->len);
+        return -1;
+    }
     n = (raw->len - 7) / siz;
 
     if (n <= 0) {
@@ -2097,6 +2101,9 @@ static int decode_TC(raw_t* raw) {
         }
 
         sat = raw->obuf.data[i].sat;
+        if (!satsys(sat, NULL)) { /* slot without a satellite (0 or 255) */
+            continue;
+        }
         tt_p = (uint16_t)raw->lockt[sat - 1][0];
 
         trace(NULL, 4, "%s: sat=%2d tt=%6d->%6d\n", time_str(raw->time, 3), sat, tt_p, tt);

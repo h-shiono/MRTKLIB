@@ -561,7 +561,8 @@ extern int adjgpsweek(int week) {
     if (w < 1560) {
         w = 1560; /* use 2009/12/1 if time is earlier than 2009/12/1 */
     }
-    return week + (w - week + 1) / 1024 * 1024;
+    /* 64-bit: the week of a damaged message can be any 32-bit value */
+    return (int)(week + ((int64_t)w - week + 1) / 1024 * 1024);
 }
 /* get tick time ---------------------------------------------------------------
  * get current tick in ms

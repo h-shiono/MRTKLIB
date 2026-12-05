@@ -1277,9 +1277,14 @@ static int DecodeGSOF(raw_t* Raw) {
     p = rt17->MessageBuffer;
     InputLength = rt17->MessageLength;
 
-    while (InputLength) {
+    while (InputLength >= 2) {
         RecordType = p[0];
         RecordLength = p[1];
+        if (RecordLength + 2 > InputLength) {
+            tracet(NULL, 2, "RT17: GSOF record longer than the message. Rest of the message discarded.\n");
+            break;
+        }
+        RecordType_s = NULL;
 
         if (RecordType < (sizeof(GSOFTable) / sizeof(char*))) {
             RecordType_s = (char*)GSOFTable[RecordType];
@@ -2214,6 +2219,10 @@ static void UnwrapGenout(rt17_t* rt17) {
     uint32_t OutputLength, OutputLengthTotal = 0;
 
     while (InputLengthTotal > 0) {
+        /* a page shorter than its page frame, or cut off: drop the rest */
+        if (InputLengthTotal < 7 || p_in[3] < 3 || (uint32_t)p_in[3] + 6 > InputLengthTotal) {
+            break;
+        }
         InputLength = p_in[3] + 6;
         OutputLength = p_in[3] - 3;
         memmove(p_out, p_in + 7, OutputLength);
@@ -2243,9 +2252,13 @@ static void UnwrapRawdata(rt17_t* rt17, uint32_t* rif) {
     uint32_t InputLength, InputLengthTotal = rt17->MessageLength;
     uint32_t OutputLength, OutputLengthTotal = 0;
 
-    *rif = p_in[7];
+    *rif = InputLengthTotal >= 8 ? p_in[7] : 0;
 
     while (InputLengthTotal > 0) {
+        /* a page shorter than its page frame, or cut off: drop the rest */
+        if (InputLengthTotal < 8 || p_in[3] < 4 || (uint32_t)p_in[3] + 6 > InputLengthTotal) {
+            break;
+        }
         if ((uint32_t)p_in[7] != *rif) {
             tracet(NULL, 2, "RT17: Inconsistent Record Interpretation Flags within a single RAWDATA message.\n");
         }

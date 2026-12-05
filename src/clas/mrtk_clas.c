@@ -1849,7 +1849,7 @@ static int check_bit_width_atmos(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
     int trop_avail, stec_avail, trop_type, stec_type, ngp, sz_idx, sz, j, nsat;
     uint64_t net_svmask;
     static const int dstec_sz_t[4] = {4, 4, 5, 7};
-    static const int trop_sz_t[3] = {9, 23, 30};
+    static const int trop_sz_t[4] = {9, 23, 30, 30}; /* type 3 (reserved) is decoded as type 2 */
     static const int stec_sz_t[4] = {14, 38, 48, 64};
     nsat = svmask2sat(cssr->svmask, NULL);
     if (i0 + 36 > l6->havebit) {
@@ -2770,7 +2770,7 @@ static int decode_cssr_combo(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
     }
 
     check_cssr_changed_facility(ctx, ch, cssr->l6facility);
-    if (flg_net) {
+    if (flg_net && netid > 0) { /* network 0 does not exist: no bit to set */
         ctx->bank[ch]->separation |= (1 << (netid - 1));
     }
     if (flg_orbit) {

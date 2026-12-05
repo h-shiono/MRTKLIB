@@ -508,7 +508,7 @@ static int decode_rangecmpb(raw_t* raw) {
     }
 
     nobs = U4(p);
-    if (raw->len < OEM4HLEN + 4 + nobs * 24) {
+    if (raw->len < OEM4HLEN + 4 || nobs < 0 || nobs > (raw->len - OEM4HLEN - 4) / 24) {
         trace(NULL, 2, "oem4 rangecmpb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
@@ -609,7 +609,7 @@ static int decode_rangeb(raw_t* raw) {
     }
 
     nobs = U4(p);
-    if (raw->len < OEM4HLEN + 4 + nobs * 44) {
+    if (raw->len < OEM4HLEN + 4 || nobs < 0 || nobs > (raw->len - OEM4HLEN - 4) / 44) {
         trace(NULL, 2, "oem4 rangeb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
@@ -927,7 +927,7 @@ static int decode_gloephemerisb(raw_t* raw) {
     geph.sva = U4(p + 132); /* F_T */
     geph.age = U4(p + 136);
     flags = U4(p + 140); /* P3(1)+P2(1)+P1(2) */
-    geph.flags = (((type >= 1) ? 1 : 0) << 7) + (flags << 2) + P;
+    geph.flags = (((type >= 1) ? 1 : 0) << 7) + (int)((uint32_t)flags << 2) + P;
     geph.toe = gpst2time(week, tow);
     tof += floor(tow / 86400.0) * 86400;
     if (tof < tow - 43200.0) {
@@ -1702,7 +1702,7 @@ static int decode_rgeb(raw_t* raw) {
     nobs = U4(p + 12);
     raw->time = gpst2time(week, tow);
 
-    if (raw->len != OEM3HLEN + 20 + nobs * 44) {
+    if (nobs < 0 || nobs > MAXRAWLEN / 44 || raw->len != OEM3HLEN + 20 + nobs * 44) {
         trace(NULL, 2, "oem3 regb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
