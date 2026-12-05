@@ -32,6 +32,8 @@
  *     a channel per satellite and, when the channels carry different
  *     facilities, resets the phase bias of a satellite that switches channel.
  *     With l6mrg off the engine runs on channel 0 only.
+ *   - The l6mrg fresh-satellite count in ddres() reads the code of slot 1 for
+ *     every frequency group, as upstream (#314).
  */
 #include "mrtklib/mrtk_ppp_rtk.h"
 
@@ -40,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_atmos.h"
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_const.h"
@@ -753,13 +756,15 @@ static void udion(rtk_t* rtk, double tt, double bl, const obsd_t* obs, int ns) {
  * @param[in,out] rtk RTK control struct
  * @param[in]     obs Observation data
  * @param[in]     n   Number of observations
+ * @param[in]     nav Navigation data (signal plan)
  */
-static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
-    int i, j;
+static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    int i, j, e;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            if (obs[i].L[j] == 0.0 || !(obs[i].LLI[j] & 3)) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, j);
+            if (obsL(obs + i, e) == 0.0 || !(obsLLI(obs + i, e) & 3)) {
                 continue;
             }
             trace(NULL, 2, "detslp_ll: slip detected sat=%2d f=%d\n", obs[i].sat, j + 1);
@@ -778,10 +783,12 @@ static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
 static double gfmeas_L1L2(const obsd_t* obs, const nav_t* nav) {
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam1 = sat_lambda(obs->sat, 1, nav);
-    if (lam0 == 0.0 || lam1 == 0.0 || obs->L[0] == 0.0 || obs->L[1] == 0.0) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 0));
+    double L1 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 1));
+    if (lam0 == 0.0 || lam1 == 0.0 || L0 == 0.0 || L1 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam1 * obs->L[1];
+    return lam0 * L0 - lam1 * L1;
 }
 
 /**
@@ -790,10 +797,12 @@ static double gfmeas_L1L2(const obsd_t* obs, const nav_t* nav) {
 static double gfmeas_L1L5(const obsd_t* obs, const nav_t* nav) {
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam2 = sat_lambda(obs->sat, 2, nav);
-    if (lam0 == 0.0 || lam2 == 0.0 || obs->L[0] == 0.0 || obs->L[2] == 0.0) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 0));
+    double L2 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 2));
+    if (lam0 == 0.0 || lam2 == 0.0 || L0 == 0.0 || L2 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam2 * obs->L[2];
+    return lam0 * L0 - lam2 * L2;
 }
 
 /*============================================================================
@@ -866,7 +875,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const nav_t* nav) {
     double offset, lami, cp, pr, com_bias;
     double* bias;
-    int i, j, f, slip, nf = NF_RTK(&rtk->opt), reset, isat;
+    int i, j, f, e, slip, nf = NF_RTK(&rtk->opt), reset, isat;
 
     trace(NULL, 3, "udbias  : tt=%.1f n=%d\n", tt, n);
 
@@ -878,7 +887,7 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
     }
 
     /* detect cycle slip by LLI */
-    detslp_ll(rtk, obs, n);
+    detslp_ll(rtk, obs, n, nav);
 
     /* detect cycle slip by geometry-free phase jump */
     detslp_gf(rtk, obs, n, nav);
@@ -922,8 +931,9 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
 
         /* estimate approximate phase-bias by phase - code */
         for (i = j = 0, offset = 0.0; i < n; i++) {
-            cp = obs[i].L[f];
-            pr = obs[i].P[f];
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
+            cp = obsL(obs + i, e);
+            pr = obsP(obs + i, e);
             lami = sat_lambda(obs[i].sat, f, nav);
             if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
                 continue;
@@ -1555,14 +1565,15 @@ static int valid_zd_sig(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, double*
  * @param[in]     satj Satellite to reset
  */
 static void set_init_pb(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, int f, int satj) {
-    int i, j, isat;
+    int i, j, e, isat;
     double offset, lami, cp, pr, com_bias;
     double* bias = zeros(n, 1);
 
     /* estimate approximate phase-bias by phase - code */
     for (i = j = 0, offset = 0.0; i < n; i++) {
-        cp = obs[i].L[f];
-        pr = obs[i].P[f];
+        e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
+        cp = obsL(obs + i, e);
+        pr = obsP(obs + i, e);
         lami = sat_lambda(obs[i].sat, f, nav);
         if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
             continue;
@@ -1634,14 +1645,15 @@ static int update_discnt(uint8_t* prev, uint8_t cur) {
  */
 static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, const obsd_t* obs, int n, int nch) {
     const ssr_t* ssr;
-    int i, f, ch, sat, smode, reset, nf = NF_RTK(&rtk->opt);
+    int i, f, e, ch, sat, smode, reset, nf = NF_RTK(&rtk->opt);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         sat = obs[i].sat;
         for (f = 0; f < nf && f < NFREQ; f++) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
             for (ch = reset = 0; ch < nch; ch++) {
                 ssr = &nav->ssr_ch[ch][sat - 1];
-                if (!ssr->t0[5].time || !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obs[i].code[f],
+                if (!ssr->t0[5].time || !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obscode(obs + i, e),
                                                                       ssr->pbias, &nav->sigplan))) {
                     continue;
                 }
@@ -1654,7 +1666,7 @@ static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, 
             if (!reset) {
                 continue;
             }
-            if (obs[i].L[f] != 0.0 && obs[i].P[f] != 0.0 && sat_lambda(sat, f, nav) != 0.0) {
+            if (obsL(obs + i, e) != 0.0 && obsP(obs + i, e) != 0.0 && sat_lambda(sat, f, nav) != 0.0) {
                 set_init_pb(rtk, nav, obs, n, f, sat);
             } else {
                 /* the indicator is consumed now: clear the state so that
@@ -2641,12 +2653,12 @@ static void check_clas_facility(nav_t* nav, const clas_ctx_t* clas, const clas_g
 #define CLAS_GAP_BRIDGE 5.0 /* max time since the last measurement update (s) */
 
 /* Undo this epoch's outage count for the observed carriers. */
-static void restore_outc(rtk_t* rtk, const obsd_t* obs, int n, const uint32_t (*outc0)[NFREQ]) {
+static void restore_outc(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, const uint32_t (*outc0)[NFREQ]) {
     int i, f, nf = NF_RTK(&rtk->opt);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (f = 0; f < nf && f < NFREQ; f++) {
-            if (obs[i].L[f] != 0.0) {
+            if (obsL(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, f)) != 0.0) {
                 rtk->ssat[obs[i].sat - 1].outc[f] = outc0[obs[i].sat - 1][f];
             }
         }
@@ -2808,7 +2820,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
             trace(NULL, 2, "ppp_rtk_pos: no valid grid\n");
             if (bridge) {
-                restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+                restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
             }
             free(azel);
             free(e);
@@ -2870,7 +2882,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         if (!use_backup && nok == 0) {
             if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
                 if (bridge) {
-                    restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+                    restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
                 }
                 free(azel);
                 free(e);
@@ -3063,7 +3075,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     }
 
     if (corr_gap) {
-        restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+        restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
     }
     if (stat != SOLQ_NONE) {
         /* update state and covariance matrix */
@@ -3280,17 +3292,18 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     /* save carrier phase observations */
     for (i = 0; i < n; i++) {
         for (j = 0; j < nf; j++) {
-            if (obs[i].L[j] == 0.0) {
+            double L = obsL(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, j));
+            if (L == 0.0) {
                 continue;
             }
             rtk->ssat[obs[i].sat - 1].pt[obs[i].rcv - 1][j] = obs[i].time;
-            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = obs[i].L[j];
+            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = L;
         }
     }
     /* save SNR */
     for (i = 0; i < n; i++) {
         for (j = 0; j < nf; j++) {
-            rtk->ssat[obs[i].sat - 1].snr[j] = obs[i].SNR[j];
+            rtk->ssat[obs[i].sat - 1].snr[j] = obsSNR(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, j));
         }
     }
     /* update fix/slip status */
