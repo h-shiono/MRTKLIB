@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_lambda.h"
@@ -120,19 +121,24 @@ static inline int NT(const prcopt_t* opt) {
 #define IT(opt) (NP(opt) + NC(opt))
 #define IB(s, f, opt) (NR(opt) + MAXSAT * (f) + (s) - 1)
 
-/* get wave length -----------------------------------------------------------*/
-static void get_wavelength(int sat, double* lam, const mrtk_sigplan_t* plan) {
+/* get wave length -------------------------------------------------------------
+ * From the observed signal (#496). A signal not observed at this epoch can still
+ * have a live ambiguity state: its band is the one the plan gives the slot. */
+static void get_wavelength(int sat, const obsd_t* obs, int n, const nav_t* nav, double* lam) {
     double freq;
-    int i, sys;
+    uint8_t code;
+    int i, j;
 
-    sys = satsys_bd2(sat, NULL);
+    for (j = 0; j < n && obs[j].sat != sat; j++) {
+    }
     for (i = 0; i < NFREQ; i++) {
-        freq = freq_num2freq(sys, freq_idx2freq_num(sys, i, plan), 0, plan);
-        if (freq > 0.0) {
-            lam[i] = CLIGHT / freq;
+        code = j < n ? obscode(obs + j, mrtk_sigplan_resolve(&nav->sigplan, obs + j, i)) : CODE_NONE;
+        if (code != CODE_NONE) {
+            freq = sat2freq(sat, code, nav);
         } else {
-            lam[i] = 0.0;
+            freq = freq_num2freq(satsys_bd2(sat, NULL), mrtk_sigplan_freq_num(&nav->sigplan, sat, i), 0, &nav->sigplan);
         }
+        lam[i] = freq > 0.0 ? CLIGHT / freq : 0.0;
     }
 }
 /* BDS-3 IGSO satellite listed by set_bds3igso() (default C06-C08) ----------*/
@@ -172,8 +178,8 @@ static int exc_sat_sd(rtk_t* rtk, const obsd_t* obs, int exc, double el, int nf,
     return 1;
 }
 /* generate satellite SD (single-difference) ---------------------------------*/
-static int gen_sat_sd(rtk_t* rtk, const obsd_t* obs, int n, const int* exc, const double* azel, int nf, int* sat1,
-                      int* sat2, double* el1, double* el2) {
+static int gen_sat_sd(rtk_t* rtk, const obsd_t* obs, int n, const int* exc, const double* azel, int nf,
+                      const mrtk_sigplan_t* plan, int* sat1, int* sat2, double* el1, double* el2) {
     const int sys[] = {SYS_GPS, SYS_GAL, SYS_CMP, SYS_QZS, SYS_BD2, 0};
     double elmask, el[MAXOBS], maxel;
     int i, j, k, m, f, ns = 0, sat[MAXOBS];
@@ -198,9 +204,10 @@ static int gen_sat_sd(rtk_t* rtk, const obsd_t* obs, int n, const int* exc, cons
                 continue;
             }
             for (f = 0, stat = 0; f < 2; f++) {
-                stat |= (obs[j].L[f] == 0.0);
-                trace(NULL, 4, "gen_sat_sd(%4d): sys=%d sat=%3d f=%d obs[j].L[f]=%14.3f stat=%d\n", __LINE__, sys[i],
-                      obs[j].sat, f, obs[j].L[f], stat);
+                double phase = obsL(obs + j, mrtk_sigplan_resolve(plan, obs + j, f));
+                stat |= (phase == 0.0);
+                trace(NULL, 4, "gen_sat_sd(%4d): sys=%d sat=%3d f=%d L=%14.3f stat=%d\n", __LINE__, sys[i], obs[j].sat,
+                      f, phase, stat);
             }
             if (stat) {
                 continue;
@@ -284,7 +291,7 @@ static void write_trace_amb(rtk_t* rtk, const double* a, const double* Q, int na
 }
 static void write_trace_sd_amb(rtk_t* rtk, const double* x, const double* P, const int* sat1, const int* sat2, int ns,
                                int nf, int* sat1s, int* sat2s, int* frqs, double* a, int post, int step,
-                               const mrtk_sigplan_t* plan) {
+                               const obsd_t* obs, int nobs, const nav_t* nav) {
     int i, f, j, k, j1, j2, k1, k2, na = 0;
     double *D, *Q, *W;
     double lam[NFREQ];
@@ -304,7 +311,7 @@ static void write_trace_sd_amb(rtk_t* rtk, const double* x, const double* P, con
         if (sat1[i] <= 0 || sat2[i] <= 0) {
             continue;
         }
-        get_wavelength(sat1[i], lam, plan);
+        get_wavelength(sat1[i], obs, nobs, nav, lam);
 
         for (f = 0; f < nf; f++) {
             sat1s[na] = sat1[i];
@@ -410,8 +417,8 @@ static void write_trace_sd_amb(rtk_t* rtk, const double* x, const double* P, con
 }
 /* search extra wide-lane integer ambiguity ----------------------------------*/
 static int search_amb_ewl(rtk_t* rtk, const double* x, const double* P, const int* sat1, const int* sat2, int ns,
-                          int nf, int* sat1s, int* sat2s, int* frqs, double* a, double* N, double* D,
-                          const mrtk_sigplan_t* plan) {
+                          int nf, int* sat1s, int* sat2s, int* frqs, double* a, double* N, double* D, const obsd_t* obs,
+                          int nobs, const nav_t* nav) {
     int i, j1, j2, k1, k2, na = 0;
     int f, f1 = 1, f2 = 2;
     double lam[NFREQ];
@@ -433,7 +440,7 @@ static int search_amb_ewl(rtk_t* rtk, const double* x, const double* P, const in
         if (sat1[i] <= 0 || sat2[i] <= 0) {
             continue;
         }
-        get_wavelength(sat1[i], lam, plan);
+        get_wavelength(sat1[i], obs, nobs, nav, lam);
         satno2id(sat1[i], s1);
         satno2id(sat2[i], s2);
 
@@ -497,7 +504,8 @@ static int search_amb_ewl(rtk_t* rtk, const double* x, const double* P, const in
 }
 /* search wide-lane integer ambiguity ----------------------------------------*/
 static int search_amb_wl(rtk_t* rtk, const double* x, const double* P, int* sat1, int* sat2, int ns, int nf, int* sat1s,
-                         int* sat2s, int* frqs, double* a, double* N, double* D, const mrtk_sigplan_t* plan) {
+                         int* sat2s, int* frqs, double* a, double* N, double* D, const obsd_t* obs, int nobs,
+                         const nav_t* nav) {
     int i, j1, j2, k1, k2, na = 0;
     double lam[NFREQ];
     double b, n, var, frac;
@@ -518,7 +526,7 @@ static int search_amb_wl(rtk_t* rtk, const double* x, const double* P, int* sat1
         if (sat1[i] <= 0 || sat2[i] <= 0) {
             continue;
         }
-        get_wavelength(sat1[i], lam, plan);
+        get_wavelength(sat1[i], obs, nobs, nav, lam);
         satno2id(sat1[i], s1);
         satno2id(sat2[i], s2);
 
@@ -579,7 +587,7 @@ static int search_amb_wl(rtk_t* rtk, const double* x, const double* P, int* sat1
 /* generate SD-matrix of narrow-lane ambiguity --------------------------------*/
 static int gen_sd_matrix_n1(rtk_t* rtk, const double* x, const double* P, const int* sat1, const int* sat2, int ns,
                             int nf, int* sat1s, int* sat2s, int* frqs, double* a, double* Q, double* D,
-                            const mrtk_sigplan_t* plan) {
+                            const obsd_t* obs, int nobs, const nav_t* nav) {
     int i, j, k, na = 0, ind[MAXOBS][2], i0, i1, j0, j1;
     double q, lam[NFREQ];
     char s1[32], s2[32];
@@ -596,7 +604,7 @@ static int gen_sd_matrix_n1(rtk_t* rtk, const double* x, const double* P, const 
         if (sat1[i] <= 0 || sat2[i] <= 0) {
             continue;
         }
-        get_wavelength(sat1[i], lam, plan);
+        get_wavelength(sat1[i], obs, nobs, nav, lam);
         satno2id(sat1[i], s1);
         satno2id(sat2[i], s2);
 
@@ -879,7 +887,7 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
     trace(NULL, 3, "ppp_amb_ILS(%4d): nf=%d\n", __LINE__, nf);
 
     /* generate satellite SD */
-    ns = gen_sat_sd(rtk, obs, n, exc, azel, nf, sat1, sat2, el1, el2);
+    ns = gen_sat_sd(rtk, obs, n, exc, azel, nf, &nav->sigplan, sat1, sat2, el1, el2);
     if (ns <= 0) {
         trace(NULL, 2, "ppp_amb_ILS(%4d): no generated satellite SD ns= %d\n", __LINE__, ns);
         return 0;
@@ -891,10 +899,10 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
     D = zeros(rtk->nx, n * nf);
     Q = mat(ns * nf, ns * nf);
 
-    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_EWL, &nav->sigplan);
+    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_EWL, obs, n, nav);
 
     /* extra wide-lane */
-    na = search_amb_ewl(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, N, D, &nav->sigplan);
+    na = search_amb_ewl(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, N, D, obs, n, nav);
     info = update_states(x, P, D, rtk->nx, N, a, na, sat1s, frqs, STEP_EWL, &nav->sigplan);
     if (info) {
         trace(NULL, 1, "ppp_amb_ILS(%4d): %s update error\n", __LINE__, tstr);
@@ -906,10 +914,10 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
     }
     trace(NULL, 3, "ppp_amb_ILS(%4d): %s extra wide-lane ambiguity fixed. nfix=%2d nsat=%2d\n", __LINE__, tstr, na, ns);
 
-    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_WL, &nav->sigplan);
+    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_WL, obs, n, nav);
 
     /* wide-lane */
-    na = search_amb_wl(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, N, D, &nav->sigplan);
+    na = search_amb_wl(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, N, D, obs, n, nav);
     if (na == 0) {
         trace(NULL, 2, "ppp_amb_ILS(%4d): %s wide-lane ambiguity search error\n", __LINE__, tstr);
         rtk->sol.age = 0;
@@ -933,7 +941,7 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
 
     matcpy(Pp, P, rtk->nx, rtk->nx);
     matcpy(xp, x, rtk->nx, 1);
-    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_NL, &nav->sigplan);
+    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 0, STEP_NL, obs, n, nav);
 
     /* narrow-lane */
     for (i = 0; i < 3; i++) {
@@ -943,7 +951,7 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
         trace(NULL, 3, "ppp_amb_ILS(%4d): %s narrow-lane search. nsat=%d std=%.2f\n", __LINE__, tstr, ns, norm(std, 3));
 
         for (i = 0; i < rtk->opt.armaxiter; i++) {
-            na = gen_sd_matrix_n1(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, Q, D, &nav->sigplan);
+            na = gen_sd_matrix_n1(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, Q, D, obs, n, nav);
             if (na < MIN_AMB_RES) {
                 trace(NULL, 2, "ppp_amb_ILS(%4d): %s no integer ambiguity candidate. na=%d/%d\n", __LINE__, tstr, na,
                       MIN_AMB_RES);
@@ -1009,7 +1017,7 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
         return sol_fix_wl; /* wide-lane fixed */
     }
 
-    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 1, 9, &nav->sigplan);
+    write_trace_sd_amb(rtk, x, P, sat1, sat2, ns, nf, sat1s, sat2s, frqs, a, 1, 9, obs, n, nav);
     trace(NULL, 3, "ppp_amb_ILS(%4d): %s ambiguity fixed. nfix=%2d nsat=%2d std=%.3f iter=%d proc_time=%d [ms]\n",
           __LINE__, tstr, na, ns, norm(std, 3), (int)rtk->sol.age, (int)(tickget() - tick));
 

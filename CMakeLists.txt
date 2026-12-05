@@ -545,6 +545,15 @@ target_link_libraries(utest_ppp_ar_exc_sat PRIVATE mrtklib)
 add_test(NAME utest_ppp_ar_exc_sat COMMAND utest_ppp_ar_exc_sat)
 set_tests_properties(utest_ppp_ar_exc_sat PROPERTIES LABELS "utest")
 
+# PPP-AR wavelengths from the observed signals (#496). Includes mrtk_ppp_ar.c to
+# reach the private get_wavelength().
+add_executable(utest_ppp_ar_wavelength ${_UTEST_DIR}/utest_ppp_ar_wavelength.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_ppp_ar_wavelength PRIVATE -std=c11)
+target_link_libraries(utest_ppp_ar_wavelength PRIVATE mrtklib)
+add_test(NAME utest_ppp_ar_wavelength COMMAND utest_ppp_ar_wavelength)
+set_tests_properties(utest_ppp_ar_wavelength PROPERTIES LABELS "utest")
+
 # NavIC L5-only SPP group delay with the nominal S/L5 ratio (#384). Includes
 # mrtk_spp.c to reach the private prange().
 add_executable(utest_navic_l5_tgd ${_UTEST_DIR}/utest_navic_l5_tgd.c)
