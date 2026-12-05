@@ -3985,6 +3985,64 @@ set_tests_properties(igs_pppar_ge_tsonly_check PROPERTIES
     LABELS            "absolute;igs;ppp;pppar"
 )
 
+# Same case with a Bias-SINEX that gives Galileo only the C / Q codes (C1C,
+# C5Q, L1C, L5Q), while 3034 (Trimble) logs C1X / C5X. The OSB was looked up
+# by the observed code only, so Galileo had no phase bias and the run fixed on
+# GPS alone (Q=1 40.8 % after 30 epochs). The OSB of another code of the same
+# signal is now taken (component <-> combined, as the HAS path, #473): 100 %.
+# Real products give one tracking mode per signal, e.g. GFZ MGEX: Galileo X only.
+add_test(NAME igs_pppar_ge_cqbias
+    COMMAND bash -c "awk '!($1==\"OSB\" && $3 ~ /^E/ && $4 ~ /X$/)' \
+        ${_IGSDATA}/COD0MGXFIN_2026021_01D_OSB.BIA > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA && \
+        printf '[files]\\nbias_sinex = \"%s\"\\n' ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA \
+        > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos \
+        ${_IGSDATA}/30340210.26o \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK \
+        2> ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_cqbias PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_cqbias_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 80
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
+    DEPENDS           igs_pppar_ge_cqbias
+    FIXTURES_REQUIRED igs_data
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# the fallback is reported, once per satellite and code (the defect was silent)
+add_test(NAME igs_pppar_ge_cqbias_warning
+    COMMAND bash -c "grep -q 'warning : Bias-SINEX has no phase bias L1X for E[0-9]*, the bias of L1C is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        grep -q 'warning : Bias-SINEX has no code bias C5X for E[0-9]*, the bias of C5Q is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        test $(grep -c 'phase bias L1X for E02,' ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err) -le 1"
+)
+set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
+    DEPENDS           igs_pppar_ge_cqbias
+    LABELS            "regression;igs;ppp;pppar"
+)
+
 # ── receiver code bias coverage (#263) ───────────────────────────────────────
 # The COD MGEX bias-sinex product used above has no station-level (receiver)
 # OSB records, so nav->osb.rsatcb/rsyscb are never populated by the tests
