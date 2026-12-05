@@ -78,7 +78,12 @@
 #define LAM_CARR_L2 (CLIGHT / FREQ2)
 #define LAM_CARR_L5 (CLIGHT / FREQ5)
 
-static const double lam_carr[3] = {LAM_CARR_L1, LAM_CARR_L2, LAM_CARR_L5};
+/* One wavelength per slot of the claslib layout, as upstream claslib
+ * (rtkcmn.c lam_carr[]): residual_test() reads it for every slot below nf,
+ * up to NFREQ (#697). */
+static const double lam_carr[] = {LAM_CARR_L1,    LAM_CARR_L2,    LAM_CARR_L5,
+                                  CLIGHT / FREQ6, CLIGHT / FREQ7, CLIGHT / FREQ8};
+_Static_assert(sizeof(lam_carr) / sizeof(lam_carr[0]) >= NFREQ, "lam_carr[] needs one entry per slot");
 
 /* number of parameters (pos,ionos,tropos,hw-bias,phase-bias,real,estimated) */
 #define NF(opt) ((opt)->ionoopt == IONOOPT_IFLC ? 1 : (opt)->nf)
@@ -1970,10 +1975,10 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
         for (k = 1; k < nf; k++) {
             qi = 0;
             qj = k;
-            gamma = SQR(lam_carr[qj]) / SQR(lam_carr[qi]);
             if (resp[i * nf + qi] == 0.0 || resp[i * nf + qj] == 0.0) {
                 continue;
             }
+            gamma = SQR(lam_carr[qj]) / SQR(lam_carr[qi]);
             vvf_ = FREQ1 / FREQ2 * (resc[i * nf + qi] - resc[i * nf + qj]) / (1.0 - gamma);
             vv0_ = (gamma * resc[i * nf + qi] - resc[i * nf + qj]) / (gamma - 1.0);
             sig2 = resp[i * nf + qi] > resp[i * nf + qj] ? resp[i * nf + qi] : resp[i * nf + qj];

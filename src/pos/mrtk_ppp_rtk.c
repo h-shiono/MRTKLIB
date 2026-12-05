@@ -85,7 +85,12 @@
 #define LAM_CARR_L2 (CLIGHT / FREQ2)
 #define LAM_CARR_L5 (CLIGHT / FREQ5)
 
-static const double lam_carr[3] = {LAM_CARR_L1, LAM_CARR_L2, LAM_CARR_L5};
+/* One wavelength per slot of the claslib layout, as upstream claslib
+ * (rtkcmn.c lam_carr[]): residual_test() reads it for every slot below nf,
+ * up to NFREQ (#697). */
+static const double lam_carr[] = {LAM_CARR_L1,    LAM_CARR_L2,    LAM_CARR_L5,
+                                  CLIGHT / FREQ6, CLIGHT / FREQ7, CLIGHT / FREQ8};
+_Static_assert(sizeof(lam_carr) / sizeof(lam_carr[0]) >= NFREQ, "lam_carr[] needs one entry per slot");
 
 /*============================================================================
  * State Index Macros (from upstream ppprtk.c)
