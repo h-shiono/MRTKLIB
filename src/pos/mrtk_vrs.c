@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_antenna.h"
 #include "mrtklib/mrtk_atmos.h"
 #include "mrtklib/mrtk_clas.h"
@@ -633,22 +634,26 @@ static void udrcvbias(rtk_t* rtk, double tt) {
     }
 }
 /* L1/L2 geometry-free phase measurement -------------------------------------*/
-static double gfmeasL1L2(const obsd_t* obs, const nav_t* nav) {
+static double gfmeasL1L2(const prcopt_t* opt, const obsd_t* obs, const nav_t* nav) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 0));
+    double L1 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 1));
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam1 = sat_lambda(obs->sat, 1, nav);
-    if (lam0 == 0.0 || lam1 == 0.0 || obs->L[0] == 0.0 || obs->L[1] == 0.0) {
+    if (lam0 == 0.0 || lam1 == 0.0 || L0 == 0.0 || L1 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam1 * obs->L[1];
+    return lam0 * L0 - lam1 * L1;
 }
 /* L1/L5 geometry-free phase measurement -------------------------------------*/
-static double gfmeasL1L5(const obsd_t* obs, const nav_t* nav) {
+static double gfmeasL1L5(const prcopt_t* opt, const obsd_t* obs, const nav_t* nav) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 0));
+    double L2 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 2));
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam2 = sat_lambda(obs->sat, 2, nav);
-    if (lam0 == 0.0 || lam2 == 0.0 || obs->L[0] == 0.0 || obs->L[2] == 0.0) {
+    if (lam0 == 0.0 || lam2 == 0.0 || L0 == 0.0 || L2 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam2 * obs->L[2];
+    return lam0 * L0 - lam2 * L2;
 }
 
 /* detect cycle slip by LLI ----------------------------------------------------
@@ -659,19 +664,20 @@ static double gfmeasL1L5(const obsd_t* obs, const nav_t* nav) {
 static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
     uint8_t* slip;
     uint32_t lli;
-    int i, j;
+    int i, j, e;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            if (obs[i].L[j] == 0.0) {
+            e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, j);
+            if (obsL(obs + i, e) == 0.0) {
                 continue;
             }
             slip = &rtk->ssat[obs[i].sat - 1].slip[j];
-            lli = obs[i].LLI[j] & (LLI_SLIP | LLI_HALFC);
+            lli = obsLLI(obs + i, e) & (LLI_SLIP | LLI_HALFC);
             if (rtk->tt < 0.0) { /* backward */
                 lli = (getbitu(slip, 0, 2) & LLI_SLIP) | (lli & LLI_HALFC);
             }
-            setbitu(slip, 0, 2, obs[i].LLI[j] & (LLI_SLIP | LLI_HALFC));
+            setbitu(slip, 0, 2, obsLLI(obs + i, e) & (LLI_SLIP | LLI_HALFC));
             if (!lli) {
                 continue;
             }
@@ -696,7 +702,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
     /* slip detection for L1-L2 gf  */
     for (i = 0; i < n && i < MAXOBS; i++) {
-        if ((g1 = gfmeasL1L2(obs + i, nav)) == 0.0) {
+        if ((g1 = gfmeasL1L2(&rtk->opt, obs + i, nav)) == 0.0) {
             continue;
         }
         g0 = rtk->ssat[obs[i].sat - 1].gf[0];
@@ -715,7 +721,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         return;
     }
     for (i = 0; i < n && i < MAXOBS; i++) {
-        if ((g1 = gfmeasL1L5(obs + i, nav)) == 0.0) {
+        if ((g1 = gfmeasL1L5(&rtk->opt, obs + i, nav)) == 0.0) {
             continue;
         }
         g0 = rtk->ssat[obs[i].sat - 1].gf[1];
@@ -730,7 +736,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const nav_t* nav) {
     double offset, lami, cp, pr;
     double* bias;
-    int i, j, f, slip, nf = NF(&rtk->opt), reset, isat;
+    int i, j, f, e, slip, nf = NF(&rtk->opt), reset, isat;
 
     trace(NULL, 3, "udbias  : tt=%.1f n=%d\n", tt, n);
 
@@ -786,8 +792,9 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
 
         /* estimate approximate phase-bias by phase - code */
         for (i = j = 0, offset = 0.0; i < n; i++) {
-            cp = obs[i].L[f];
-            pr = obs[i].P[f];
+            e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, f);
+            cp = obsL(obs + i, e);
+            pr = obsP(obs + i, e);
             lami = sat_lambda(obs[i].sat, f, nav);
             if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
                 continue;
@@ -852,17 +859,18 @@ static void udstate(rtk_t* rtk, const obsd_t* obs, int nu, const nav_t* nav) {
 static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, const double* azel, const double* dant,
                       const prcopt_t* opt, double* y) {
     double lam_arr[NFREQ];
-    int i, nf = NF(opt), qj;
+    int i, e, nf = NF(opt), qj;
     for (i = 0; i < NFREQ; i++) {
         lam_arr[i] = sat_lambda(obs->sat, i, nav);
     }
 
+    e = mrtk_sigplan_resolve(&opt->sigplan, obs, 1);
     qj = clas_osr_selfreqpair(obs->sat, opt, obs);
 
     /* Galileo: the selection above only looks at slot 2 (E5a in the claslib
      * layout, which mrtk post applies). mrtk run keeps the layout of the
      * signal list, with E5a in slot 1 */
-    if (qj == 0 && satsys(obs->sat, NULL) == SYS_GAL && (obs->L[1] != 0.0 || obs->P[1] != 0.0)) {
+    if (qj == 0 && satsys(obs->sat, NULL) == SYS_GAL && (obsL(obs, e) != 0.0 || obsP(obs, e) != 0.0)) {
         qj = 1;
     }
 
@@ -871,19 +879,21 @@ static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, c
             continue;
         }
 
+        e = mrtk_sigplan_resolve(&opt->sigplan, obs, i);
+
         /* check snr mask (SNR in SNR_UNIT, not claslib's 0.25 dBHz, #479) */
-        if (testsnr(base, i, azel[1], obs->SNR[i] * SNR_UNIT, &opt->snrmask)) {
+        if (testsnr(base, i, azel[1], obsSNR(obs, e) * SNR_UNIT, &opt->snrmask)) {
             continue;
         }
         if (i > 0 && !(i & qj)) {
             continue;
         }
         /* residuals = observable - pseudorange */
-        if (obs->L[i] != 0.0) {
-            y[i] = obs->L[i] * lam_arr[i] - r - dant[i];
+        if (obsL(obs, e) != 0.0) {
+            y[i] = obsL(obs, e) * lam_arr[i] - r - dant[i];
         }
-        if (obs->P[i] != 0.0) {
-            y[i + nf] = obs->P[i] - r - dant[i];
+        if (obsP(obs, e) != 0.0) {
+            y[i + nf] = obsP(obs, e) - r - dant[i];
         }
     }
 }
@@ -946,7 +956,7 @@ static int zdres(rtk_t* rtk, int base, const obsd_t* obs, int n, const double* r
         zdres_sat(base, r, obs + i, nav, azel + i * 2, dant, opt, y + i * nf * 2);
 
         /* 1/4 cycle phase shift correction in case of L2C */
-        if (opt->phasshft == ISBOPT_TABLE && isL2C(obs[i].code[1])) {
+        if (opt->phasshft == ISBOPT_TABLE && isL2C(obscode(obs + i, mrtk_sigplan_resolve(&opt->sigplan, obs + i, 1)))) {
             for (j = 0; j < nav->sfts.n; j++) {
                 if (strcmp(nav->sfts.rectyp[j], opt->rectype[0]) == 0) {
                     ydif = nav->sfts.bias[j];
@@ -1106,15 +1116,16 @@ static int valid_zd_sig(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, double*
 
 /* set_init_pb() is created by copying the second half of the udbias_ppp() */
 static void set_init_pb(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, int f, int satj) {
-    int i, j, isat;
+    int i, j, e, isat;
     double offset, lami, cp, pr;
     double* bias;
     bias = zeros(n, 1);
 
     /* estimate approximate phase-bias by phase - code */
     for (i = j = 0, offset = 0.0; i < n; i++) {
-        cp = obs[i].L[f];
-        pr = obs[i].P[f];
+        e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, f);
+        cp = obsL(obs + i, e);
+        pr = obsP(obs + i, e);
         lami = sat_lambda(obs[i].sat, f, nav);
         if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
             continue;
@@ -2533,17 +2544,19 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
             continue;
         }
         for (j = 0; j < nf; j++) {
-            if (obs[i].L[j] == 0.0) {
+            double L = obsL(obs + i, mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, j));
+            if (L == 0.0) {
                 continue;
             }
             rtk->ssat[obs[i].sat - 1].pt[obs[i].rcv - 1][j] = obs[i].time;
-            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = obs[i].L[j];
+            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = L;
         }
     }
     for (i = 0; i < ns[ch]; i++) {
         for (j = 0; j < nf; j++) {
             /* output snr of rover receiver */
-            rtk->ssat[sat[ch][i] - 1].snr[j] = obs[iu[ch][i]].SNR[j];
+            rtk->ssat[sat[ch][i] - 1].snr[j] =
+                obsSNR(obs + iu[ch][i], mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + iu[ch][i], j));
         }
     }
     for (i = 0; i < MAXSAT; i++) {
