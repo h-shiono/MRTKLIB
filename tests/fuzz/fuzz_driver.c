@@ -44,7 +44,7 @@ static int run_file(const char* path) {
     return 1;
 }
 int main(int argc, char** argv) {
-    int n = 0;
+    int n = 0, nerr = 0;
 
     for (int i = 1; i < argc; i++) {
         struct stat st;
@@ -53,25 +53,27 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (!S_ISDIR(st.st_mode)) {
-            n += run_file(argv[i]);
+            run_file(argv[i]) ? n++ : nerr++;
             continue;
         }
         DIR* dir = opendir(argv[i]);
         struct dirent* ent;
-        while (dir && (ent = readdir(dir))) {
+        if (!dir) {
+            fprintf(stderr, "cannot open directory %s\n", argv[i]);
+            return 1;
+        }
+        while ((ent = readdir(dir))) {
             char path[2048];
             if (ent->d_name[0] == '.') {
                 continue;
             }
             snprintf(path, sizeof(path), "%s/%s", argv[i], ent->d_name);
             if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
-                n += run_file(path);
+                run_file(path) ? n++ : nerr++;
             }
         }
-        if (dir) {
-            closedir(dir);
-        }
+        closedir(dir);
     }
-    printf("%d inputs\n", n);
-    return n > 0 ? 0 : 1;
+    printf("%d inputs, %d not replayed\n", n, nerr);
+    return n > 0 && nerr == 0 ? 0 : 1;
 }
