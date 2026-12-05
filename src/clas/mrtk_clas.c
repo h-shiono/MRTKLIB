@@ -51,6 +51,25 @@ static const double ssrudint[16] = {1, 2, 5, 10, 15, 30, 60, 120, 240, 300, 600,
  * Context Management
  *===========================================================================*/
 
+/* control fields of a bank whose ring buffers are all zero */
+static void bank_init_ctrl(clas_bank_ctrl_t* bank) {
+    bank->Facility = -1;
+    bank->separation = 0;
+    bank->NextOrbit = 0;
+    bank->NextClock = 0;
+    bank->NextBias = 0;
+    bank->NextTrop = 0;
+    bank->use = 1;
+
+    /* initialize fastfix=1 for all networks (matches upstream init_fastfix_flag):
+     * fastfix=1 → tropless=0 → accept trop entries regardless of future timestamp.
+     * This allows clas_bank_get_close() to find trop data that may be timestamped
+     * slightly ahead of the current observation time. */
+    for (int i = 1; i < CLAS_MAX_NETWORK; i++) {
+        bank->fastfix[i] = 1;
+    }
+}
+
 extern int clas_ctx_init(clas_ctx_t* ctx) {
     int i;
     if (!ctx) {
@@ -66,9 +85,10 @@ extern int clas_ctx_init(clas_ctx_t* ctx) {
             return -1;
         }
     }
-    /* initialize banks (sets bank->use = 1) */
+    /* The banks come zeroed from calloc(): only the control fields are set.
+     * Writing the zeros again would make all of a bank resident (#329). */
     for (i = 0; i < CLAS_CH_NUM; i++) {
-        clas_bank_init(ctx, i);
+        bank_init_ctrl(ctx->bank[i]);
     }
     clas_set_week_ref(ctx, 0);
     for (i = 0; i < CLAS_CH_NUM; i++) {
@@ -112,21 +132,7 @@ extern void clas_bank_init(clas_ctx_t* ctx, int ch) {
     memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
     memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
     memset(bank->TropBank, 0, sizeof(bank->TropBank));
-    bank->Facility = -1;
-    bank->separation = 0;
-    bank->NextOrbit = 0;
-    bank->NextClock = 0;
-    bank->NextBias = 0;
-    bank->NextTrop = 0;
-    bank->use = 1;
-
-    /* initialize fastfix=1 for all networks (matches upstream init_fastfix_flag):
-     * fastfix=1 → tropless=0 → accept trop entries regardless of future timestamp.
-     * This allows clas_bank_get_close() to find trop data that may be timestamped
-     * slightly ahead of the current observation time. */
-    for (int i = 1; i < CLAS_MAX_NETWORK; i++) {
-        bank->fastfix[i] = 1;
-    }
+    bank_init_ctrl(bank);
 }
 
 /*============================================================================
@@ -644,12 +650,20 @@ static int get_bias_save_point(clas_bias_bank_t* bias, int prn, int mode) {
 static void check_cssr_changed_facility(clas_ctx_t* ctx, int ch, int facility) {
     clas_bank_ctrl_t* bank = ctx->bank[ch];
     if (bank->Facility != facility) {
-        trace(NULL, 4, "bank clear: facility changed %d->%d\n", bank->Facility + 1, facility + 1);
-        memset(&bank->LatestTrop, 0, sizeof(clas_latest_trop_t));
-        memset(bank->OrbitBank, 0, sizeof(bank->OrbitBank));
-        memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
-        memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
-        memset(bank->TropBank, 0, sizeof(bank->TropBank));
+        /* Facility is -1 only from the bank initialization to the first
+         * message, and nothing is stored before this check: the ring buffers
+         * are still all zero, and clearing them would only make the whole
+         * bank resident (#329) */
+        if (bank->Facility == -1) {
+            trace(NULL, 4, "bank: first facility %d\n", facility + 1);
+        } else {
+            trace(NULL, 4, "bank clear: facility changed %d->%d\n", bank->Facility + 1, facility + 1);
+            memset(&bank->LatestTrop, 0, sizeof(clas_latest_trop_t));
+            memset(bank->OrbitBank, 0, sizeof(bank->OrbitBank));
+            memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
+            memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
+            memset(bank->TropBank, 0, sizeof(bank->TropBank));
+        }
         bank->Facility = facility;
         bank->separation = 0;
         bank->NextOrbit = bank->NextClock = bank->NextBias = bank->NextTrop = 0;
@@ -942,7 +956,10 @@ static void set_cssr_bank_trop(clas_ctx_t* ctx, int ch, gtime_t time, ssrn_t* ss
         trop->gridpos[network - 1][i][2] = ssrn->grid[i][2];
         trop->total[network - 1][i] = ssrn->trop_total[i];
         trop->wet[network - 1][i] = ssrn->trop_wet[i];
-        trop->satnum[network - 1][i] = ssrn->nsat[i];
+        /* The list of a network cannot be longer: its mask is read with
+         * getbitu(), 32 bits, and ssrn_t holds no more either. The bound is
+         * for prn[] / iono[] of this entry only. */
+        trop->satnum[network - 1][i] = MIN(ssrn->nsat[i], CSSR_MAX_LOCAL_SV);
         /* use latest trop if current is invalid */
         if (trop->total[network - 1][i] == CSSR_INVALID_VALUE || trop->wet[network - 1][i] == CSSR_INVALID_VALUE) {
             get_cssr_latest_trop(bank, &trop->total[network - 1][i], &trop->wet[network - 1][i], time, network, i);

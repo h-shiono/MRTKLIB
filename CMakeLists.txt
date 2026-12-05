@@ -439,6 +439,17 @@ add_test(NAME utest_clas_net14 COMMAND utest_clas_net14
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_clas_net14 PROPERTIES LABELS "utest")
 
+# CLAS troposphere/STEC bank (#329): the satellite list of a grid point is sized
+# by the decoder's list capacity (32), a new bank is not cleared again, a
+# facility change clears it.
+add_executable(utest_clas_trop_list ${_UTEST_DIR}/utest_clas_trop_list.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_trop_list PRIVATE -std=c11)
+target_link_libraries(utest_clas_trop_list PRIVATE mrtklib)
+add_test(NAME utest_clas_trop_list COMMAND utest_clas_trop_list
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_trop_list PROPERTIES LABELS "utest")
+
 # CLAS channels from several L6 files (#373): pattern grouping and block-wise
 # time order on synthetic files; mrtk post equivalence in post_handover_*_prn.
 add_executable(utest_clas_l6seq ${_UTEST_DIR}/utest_clas_l6seq.c)

@@ -85,8 +85,9 @@ Several core types are too large for the stack or for static arrays:
 | `rtksvr_t` | ~51 MB |
 | `rtcm_t` | ~7.5 MB |
 | `lclblock_t` | ~307 MB (lazily heap-allocated inside `rtcm_t`; see P-13) |
-| `osb_t` | ~700 KB |
-| `clas_corr_t` | ~352 KB |
+| `clas_bank_ctrl_t` | ~34 MB (one per L6 channel, heap-allocated by `clas_ctx_init()`) |
+| `clas_corr_t` | ~1.0 MB |
+| `osb_t` | ~550 KB |
 
 Stack-allocating `rtcm_t var;` blows the default thread stack on Linux/macOS;
 embedding it in `static rtcm_t arr[N];` balloons the binary's BSS into the
