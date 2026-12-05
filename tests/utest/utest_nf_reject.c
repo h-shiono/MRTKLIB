@@ -2,6 +2,7 @@
  * crashed). postpos() and rtksvrstart() reject it before processing, and
  * `mrtk post -f` / `--freq` does the same with a message on stderr.
  * argv[1] is the mrtk binary. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,12 +55,19 @@ static void reject_library(int nf) {
 }
 
 /* Runs `mrtk post <flag> <value>` and keeps stderr. Returns the exit status,
- * or -1 if the process could not be started. */
+ * or -1 if the process could not be started. The pipe is read until EOF: at
+ * most errlen-1 bytes are kept, and anything beyond that is discarded so the
+ * child cannot block on a full pipe. */
 static int run_cli(const char* bin, const char* flag, const char* value, char* err, size_t errlen) {
     int fds[2];
     pid_t pid;
-    int status, n;
+    int status;
+    size_t kept = 0;
+    int read_err = 0;
 
+    if (errlen < 1) {
+        return -1;
+    }
     err[0] = '\0';
     if (pipe(fds) != 0) {
         return -1;
@@ -78,13 +86,43 @@ static int run_cli(const char* bin, const char* flag, const char* value, char* e
         _exit(127);
     }
     close(fds[1]);
-    n = (int)read(fds[0], err, errlen - 1);
-    if (n < 0) {
-        n = 0;
+    for (;;) {
+        char sink[256];
+        char* dst = sink;
+        size_t room = sizeof(sink);
+        ssize_t n;
+
+        if (kept + 1 < errlen) {
+            dst = err + kept;
+            room = errlen - 1 - kept;
+        }
+        n = read(fds[0], dst, room);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            read_err = 1;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (dst != sink) {
+            kept += (size_t)n;
+        }
     }
-    err[n] = '\0';
+    err[kept] = '\0';
     close(fds[0]);
-    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)) {
+    for (;;) {
+        if (waitpid(pid, &status, 0) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        break;
+    }
+    if (read_err || !WIFEXITED(status)) {
         return -1;
     }
     return WEXITSTATUS(status);
