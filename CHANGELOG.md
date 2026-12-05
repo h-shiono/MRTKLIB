@@ -62,10 +62,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - NovAtel OEM4 `RANGECMP` / `RANGE` and OEM3 `RGEB`: the observation count overflowed the length check.
   - Javad: `[GD]`-type messages with element size 0 divided by zero; `[TC]` indexed the lock-time table with an empty observation slot.
   - BINEX 0x00 (site metadata): a field longer than the record was read past the buffer, and with `raw_t.outtype` set (the `mrtk` commands do not set it) a record with many fields overran the message-type text.
-  - Trimble RT17: a GSOF or RAWDATA page shorter than its page frame gave a length near 4 GB to `memmove()`; a GSOF record longer than its message was walked past the buffer.
-  - RINEX observations: an epoch that lists more than 96 satellites indexed past the satellite list; the data lines of the extra satellites are now read and dropped.
+  - Trimble RT17: a GSOF or RAWDATA page shorter than its page frame gave a length near 4 GB to `memmove()`; a GSOF record longer than its message was walked past the buffer, and a record length of 254 or 255 never ended.
+  - RINEX observations: an epoch that lists more than 96 satellites indexed past the satellite list. In RINEX 2, which names the satellites on the epoch line, the data lines after the 96th are now read and dropped; RINEX 3 is read as before.
   - `mrtk convert` on a RINEX clock file never returned (`input_rnxctr()` reported "no message" without consuming input; it now reports the end of the file).
-  - Configuration (TOML and legacy): a string longer than its option buffer (64 to 1024 characters, for example an antenna type or a file path) overran it; such a value is now reported as invalid.
+  - Configuration (TOML and legacy): a string longer than its option buffer (64 to 1024 characters, for example an antenna type, an SNR mask or a file path) overran it; such a value is now reported as invalid.
 
 - **VRS-RTK and CLAS PPP-RTK with four or five frequencies no longer read past the wavelength table** ([#697](https://github.com/h-shiono/MRTKLIB/issues/697)). `residual_test()` reads one carrier wavelength per slot below `nf`, but the table had three entries (L1, L2, L5), so VRS-RTK with `mrtk post -f 4` / `-f 5` read past it at the first epoch, and gave the outlier test a meaningless wavelength. The table now has the six entries of upstream claslib (L1, L2, L5, L6, L7, L8), and VRS-RTK reads it only for a satellite with residuals in both slots, as PPP-RTK does. Runs with three frequencies or fewer are unchanged; the new `claslib_vrs_rtk_nf5` test runs VRS-RTK with `-f 5` under the sanitizer CI.
 

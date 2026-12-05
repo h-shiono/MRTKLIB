@@ -927,7 +927,8 @@ static int decode_gloephemerisb(raw_t* raw) {
     geph.sva = U4(p + 132); /* F_T */
     geph.age = U4(p + 136);
     flags = U4(p + 140); /* P3(1)+P2(1)+P1(2) */
-    geph.flags = (((type >= 1) ? 1 : 0) << 7) + (int)((uint32_t)flags << 2) + P;
+    /* unsigned: the flags of a damaged message can have any of the 32 bits */
+    geph.flags = (int)((((type >= 1) ? 1u : 0u) << 7) + ((uint32_t)flags << 2) + (uint32_t)P);
     geph.toe = gpst2time(week, tow);
     tof += floor(tow / 86400.0) * 86400;
     if (tof < tow - 43200.0) {

@@ -1321,9 +1321,10 @@ static int DecodeGSOF(raw_t* Raw) {
                 tracet(NULL, 3, "RT17: GSOF message not processed.\n");
         }
 
-        RecordLength += 2;
-        p += RecordLength;
-        InputLength -= RecordLength;
+        /* int: a record length of 254 or 255 plus the 2 header bytes does not
+         * fit the uint8_t, and an advance of 0 would never end */
+        p += (int)RecordLength + 2;
+        InputLength -= (int)RecordLength + 2;
     }
 
     return Ret;

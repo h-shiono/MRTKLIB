@@ -40,13 +40,21 @@ static inline uint8_t* fuzz_copy(const uint8_t* data, size_t size) {
     }
     return d;
 }
-/* Write the input to a per-process file, for decoders that take a path. */
+/* Write the input to a file of this process, for decoders that take a path.
+ * The file is created once with mkstemps(), so the name is not predictable. */
 static inline const char* fuzz_tmpfile(const char* ext, const uint8_t* data, size_t size) {
     static char path[1024];
     const char* dir = getenv("TMPDIR");
     FILE* fp;
 
-    snprintf(path, sizeof(path), "%s/mrtk_fuzz_%ld.%s", dir && *dir ? dir : "/tmp", (long)getpid(), ext);
+    if (!path[0]) {
+        int fd;
+        snprintf(path, sizeof(path), "%s/mrtk_fuzz_XXXXXX.%s", dir && *dir ? dir : "/tmp", ext);
+        if ((fd = mkstemps(path, (int)strlen(ext) + 1)) < 0) {
+            abort();
+        }
+        close(fd);
+    }
     if (!(fp = fopen(path, "wb"))) {
         abort();
     }

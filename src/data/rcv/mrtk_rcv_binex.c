@@ -314,7 +314,9 @@ static int decode_bnx_00(raw_t* raw, uint8_t* buff, int len) {
                 p += 8;
             }
             if (raw->outtype && msg + 128 < raw->msgtype + sizeof(raw->msgtype)) {
-                msg += snprintf(msg, 120, " [%02x]%.3f/%.3f/%.3f", fid, x[0], x[1], x[2]);
+                /* a damaged value prints hundreds of digits: advance by what was stored */
+                snprintf(msg, 120, " [%02x]%.3f/%.3f/%.3f", fid, x[0], x[1], x[2]);
+                msg += strlen(msg);
             }
             if (fid == 0x1d) { /* antenna ECEF X/Y/Z position */
                 matcpy(raw->sta.pos, x, 3, 1);

@@ -379,6 +379,9 @@ extern opt_t* searchopt(const char* name, const opt_t* opts) {
 static size_t strcap(const void* var) {
 #define STRCAP(buf) \
     if (var == (const void*)(buf)) return sizeof(buf)
+    STRCAP(snrmask_[0]);
+    STRCAP(snrmask_[1]);
+    STRCAP(snrmask_[2]);
     STRCAP(exsats_);
     STRCAP(signals_);
     STRCAP(prcopt_.rectype[0]);

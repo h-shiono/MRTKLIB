@@ -1267,11 +1267,12 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
             if ((nsat = decode_obsepoch(fp, buff, ver, &time, flag, sats, &facility)) <= 0) {
                 continue;
             }
-        } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS && i <= MAXOBS) {
-            /* an epoch that lists more than MAXOBS satellites: sats[] holds the
-             * first MAXOBS, the lines of the rest are read and dropped */
+        } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS) {
+            /* RINEX 2 takes the satellite from the epoch line, and sats[] holds
+             * the first MAXOBS of them: the data lines of the rest get no
+             * satellite and are dropped. RINEX 3 has it on the data line. */
             data[n].time = time;
-            data[n].sat = (uint8_t)sats[i - 1];
+            data[n].sat = i <= MAXOBS ? (uint8_t)sats[i - 1] : 0;
 
             /* decode RINEX observation data */
             if (decode_obsdata(fp, buff, ver, mask, index, data + n, facility)) {
