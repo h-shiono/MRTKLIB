@@ -615,6 +615,14 @@ target_link_libraries(utest_msm_unselected_band PRIVATE mrtklib)
 add_test(NAME utest_msm_unselected_band COMMAND utest_msm_unselected_band)
 set_tests_properties(utest_msm_unselected_band PROPERTIES LABELS "utest")
 
+# RTCM3 1004 / 1012 place L2 at the slot of its band in the signal plan (#649).
+add_executable(utest_legacy_l2_slot ${_UTEST_DIR}/utest_legacy_l2_slot.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_legacy_l2_slot PRIVATE -std=c11)
+target_link_libraries(utest_legacy_l2_slot PRIVATE mrtklib)
+add_test(NAME utest_legacy_l2_slot COMMAND utest_legacy_l2_slot)
+set_tests_properties(utest_legacy_l2_slot PROPERTIES LABELS "utest")
+
 # MADOCA-PPP L6E CSSR BeiDou GNSS ID 3 signal decode (issue #401, MDC-005).
 add_executable(utest_mcssr_bd3 ${_UTEST_DIR}/utest_mcssr_bd3.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).

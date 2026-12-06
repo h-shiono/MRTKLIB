@@ -187,9 +187,11 @@ of the solver or decoder at hand, not `NULL`: a `NULL` or never-built plan is th
 default layout, so a new decoder context or application `nav_t` that does not
 get the run's plan places observations in the wrong slots without any error.
 Carrier frequencies (`code2freq()`, `sat2freq()`, `freq_num2freq()`) follow the
-plan too: a band without a slot has no frequency (0), which is what drops the
-codes that some decoders (legacy RTCM3 1004/1012, rt17, crescent) place
-without consulting the plan.
+plan too: a band without a slot has no frequency (0). Decoders place each
+observation at `code2freq_idx()` of its code and drop it when the band has no
+slot (#649 moved the last legacy ones: RTCM3 1002/1004/1010/1012, RTCM2 18/19,
+rt17, crescent, OEM3); do not write a fixed slot and rely on the zero frequency
+to drop it downstream.
 
 ### P-21 — `nav->eph[]` is time-sorted, not satellite-indexed
 
