@@ -175,7 +175,6 @@ extern "C" {
 #define MAXOBSBUF 128   /* max number of observation data buffer */
 #define MAXNRPOS 16     /* max number of reference positions */
 #define MAXLEAPS 64     /* max number of leap seconds table */
-#define MAXGISLAYER 32  /* max number of GIS data layers */
 #define MAXRCVCMD 4096  /* max length of receiver commands */
 
 /*============================================================================
