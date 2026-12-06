@@ -638,9 +638,10 @@ extern void apply_pppsig(mrtk_sigplan_t* plan, const int* pppsig) {
  *   GAL: E1, unused L2 slot, E5a, E6, E5b, E5ab
  *   QZS: L1, L2, L5, L6
  * MRTK's normal obsdef is physical-band oriented (GAL E5a and QZS L5 at slot 1).
- * For QZSS CLAS PPP-RTK, keep the post-processing path slot-compatible with
- * upstream so cssr2osr's GAL slot-1 skip and QZS L2 default select the same
- * ambiguities as claslib.
+ * The CLAS engines (PPP-RTK, VRS-RTK) address these slots as upstream does, so
+ * that cssr2osr's GAL slot-1 skip and QZS L2 default select the same
+ * ambiguities as claslib. mrtk_apply_obsdef() builds this plan for those two
+ * modes (#606).
  *-----------------------------------------------------------------------------*/
 extern void apply_claslib_ppprtk_obsdef(mrtk_sigplan_t* plan) {
     static const int fn_gps_clas[MAXFREQ] = {1, 2, 5, 0, 0, 0, 0};

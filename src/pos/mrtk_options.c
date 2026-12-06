@@ -863,7 +863,10 @@ static void clas_freq_pair(prcopt_t* opt, int idx, int sys, int k, const char* k
 extern void mrtk_apply_obsdef(prcopt_t* opt, int flags) {
     static const int clas_sys[3] = {SYS_GPS, SYS_GAL, SYS_QZS};
     static const int clas_idx[3] = {0, 2, 3}; /* sigcfg index (mrtk_sigcfg_t order) */
-    int clas = (flags & MRTK_OBSDEF_CLAS) && opt->correction == CORR_QZS_CLAS;
+    /* the CLAS engines address slots of the claslib layout: the layout follows
+     * the engine, an application does not select it (#606). Not the SSR2OSR
+     * modes, where the OSR code indexes CSSR signals. */
+    int clas = opt->mode == PMODE_PPP_RTK || opt->mode == PMODE_VRS_RTK;
     int i, j, fn, slot, nsig = 0, nf = 0;
 
     mrtk_sigplan_default(&opt->sigplan);
