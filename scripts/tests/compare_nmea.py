@@ -77,9 +77,10 @@ def compute_metrics(ref_data, test_data, skip_epochs=0):
         Dict of metrics (ENU errors, 3D RMS, fix rates, etc.), or None if
         there are no common epochs.
     """
-    common_keys = sorted(set(ref_data.keys()) & set(test_data.keys()))
-    if skip_epochs > 0:
-        common_keys = common_keys[skip_epochs:]
+    # One convergence cutoff, taken on the reference timeline, for the ENU
+    # metrics, the fix rate and the missing-epoch count.
+    ref_keys = sorted(ref_data.keys())[skip_epochs:]
+    common_keys = [key for key in ref_keys if key in test_data]
     if not common_keys:
         return None
 
@@ -116,14 +117,18 @@ def compute_metrics(ref_data, test_data, skip_epochs=0):
     rms_u = np.sqrt(np.mean(enu_errors[:, 2] ** 2))
 
     # Fix rate: NMEA quality 4=RTK fix, 5=RTK float (both are "valid" for PPP-RTK)
-    # Also accept 1=GPS fix and 6=estimated(dead reckoning) as "fix"
-    ref_fix = sum(1 for q in ref_q_list if q in (1, 4))
-    test_fix = sum(1 for q in test_q_list if q in (1, 4))
-    ref_fix_rate = ref_fix / n * 100.0 if n > 0 else 0.0
-    test_fix_rate = test_fix / n * 100.0 if n > 0 else 0.0
+    # Also accept 1=GPS fix and 6=estimated(dead reckoning) as "fix".
+    # Taken over the reference timeline, not the intersection: an epoch the
+    # test output lacks counts as not fixed, or losing solutions would go unseen.
+    ref_fix = sum(1 for key in ref_keys if ref_data[key][3] in (1, 4))
+    test_fix = sum(1 for key in common_keys if test_data[key][3] in (1, 4))
+    ref_fix_rate = ref_fix / len(ref_keys) * 100.0
+    test_fix_rate = test_fix / len(ref_keys) * 100.0
 
     return {
         "n_common": n,
+        "n_missing": len(ref_keys) - n,
+        "n_ref": len(ref_keys),
         "n_ref_total": len(ref_data),
         "n_test_total": len(test_data),
         "rms_3d": rms_3d,
@@ -208,6 +213,13 @@ def main():
         help="Skip fix rate degradation check (for float-only solutions)",
     )
     parser.add_argument(
+        "--max-missing",
+        type=int,
+        default=None,
+        help="Maximum allowed number of reference epochs missing from test "
+        "(default: 1 %% of the reference epochs)",
+    )
+    parser.add_argument(
         "--expect-min-rms",
         type=float,
         default=None,
@@ -259,7 +271,10 @@ def main():
         return 1
 
     # Report
-    print(f"Matched   : {metrics['n_common']} common epochs")
+    print(
+        f"Matched   : {metrics['n_common']} common epochs "
+        f"(missing from test={metrics['n_missing']})"
+    )
     print()
     print("  ENU RMS Error:")
     print(f"    East  : {metrics['rms_e'] * 100:8.3f} cm")
@@ -314,6 +329,21 @@ def main():
         passed = False
     else:
         print(f"PASS: Fix rate delta ({fix_delta:+.2f}%) within threshold")
+
+    # Criterion 3: the RMS covers common epochs only, so a shortened run would
+    # pass criterion 1
+    max_missing = args.max_missing if args.max_missing is not None else metrics["n_ref"] // 100
+    if metrics["n_missing"] > max_missing:
+        print(
+            f"FAIL: {metrics['n_missing']} reference epochs missing from test "
+            f"(threshold: {max_missing})"
+        )
+        passed = False
+    else:
+        print(
+            f"PASS: {metrics['n_missing']} reference epochs missing from test "
+            f"(threshold: {max_missing})"
+        )
 
     if passed:
         print("\nRESULT: PASS")

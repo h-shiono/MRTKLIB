@@ -1095,12 +1095,14 @@ set_tests_properties(malib_ppp_twin_check PROPERTIES
 # Replay vs post twin (same conf, same SBF files). Measured 2026-12-02 on an
 # 8-core Mac, three replays identical: 3D RMS 3.2 cm, Q=1 82.5 % vs 83.7 %
 # (-1.2 points). Both checks give the same figures with Accelerate and with
-# the embedded LU solver (the CI build).
+# the embedded LU solver (the CI build). --max-missing 150 (5 % of the 3046
+# compared epochs, measured 0): a replay loses epochs on a loaded host, and a
+# missing epoch counts as not fixed, so more would fail the fix-rate gate too.
 add_test(NAME rtkrcv_rt_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
         ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.pos
-        --skip-epochs 600 --fix-q 1 --max-fix-drop 5 --tolerance 0.06
+        --skip-epochs 600 --fix-q 1 --max-fix-drop 5 --tolerance 0.06 --max-missing 150
 )
 set_tests_properties(rtkrcv_rt_check PROPERTIES
     FIXTURES_REQUIRED "rtkrcv_rt_out;malib_ppp_twin_out"
@@ -2120,6 +2122,7 @@ add_test(NAME claslib_ppp_rtk_2ch
 )
 set_tests_properties(claslib_ppp_rtk_2ch PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_2ch_out
     TIMEOUT           300
     LABELS            "regression;claslib;ppp-rtk"
 )
@@ -2891,7 +2894,6 @@ add_test(NAME claslib_ssr2obs_vrs_rtk_check
         ${_CLSDATA}/ref_VRS.nmea
         ${CMAKE_BINARY_DIR}/out_ssr2obs_vrs_rtk.nmea
         --tolerance 0.20
-        --skip-fixrate
 )
 set_tests_properties(claslib_ssr2obs_vrs_rtk_check PROPERTIES
     DEPENDS           claslib_ssr2obs_vrs_rtk
@@ -3084,7 +3086,8 @@ set_tests_properties(rtkrcv_rt_clas_tag_sync_check PROPERTIES
 
 # ── rtkrcv RT CLAS PPP-RTK regression ─────────────────────────────────────────
 # Replays BINEX obs + CLAS L6 via rtkrcv at x10 speed.
-# Uses line-count threshold (≥90% of reference) for pass/fail.
+# The replay passes on the epoch count (≥90% of reference); position and fix
+# rate are gated by rtkrcv_rt_clas_check.
 add_test(NAME rtkrcv_rt_clas
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
@@ -3094,7 +3097,7 @@ add_test(NAME rtkrcv_rt_clas
         conf/claslib/rtkrcv.toml
         52005
         500
-        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
         ""
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -3104,6 +3107,23 @@ set_tests_properties(rtkrcv_rt_clas PROPERTIES
     FIXTURES_SETUP    rtkrcv_rt_clas_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
+)
+
+# Replay vs post twin (same data and settings), as rtkrcv_rt_check does for
+# MADOCA-PPP: until #671 the CLAS replays were gated on their line count alone.
+# The first minute is skipped: the replay has its first corrections later.
+# Measured 2026-12-06 on a 12-core Mac: 3D RMS 2.7 cm, Q=4 100.00 % in both,
+# no reference epoch missing (--max-missing 175 = 5 % of 3520, as
+# rtkrcv_rt_check).
+add_test(NAME rtkrcv_rt_clas_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
+        --skip-epochs 60 --tolerance 0.06 --max-missing 175
+)
+set_tests_properties(rtkrcv_rt_clas_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_ppp_rtk_out"
+    LABELS  "regression;claslib;realtime"
 )
 
 # ── mrtk run vs mrtk post: per-slot signal usage (#603) ───────────────────────
@@ -3238,6 +3258,21 @@ set_tests_properties(rtkrcv_rt_clas_2ch_merge_nsat_check PROPERTIES
     LABELS            "regression;claslib;realtime"
 )
 
+# Merged replay vs post twin (claslib_ppp_rtk_2ch, l6_merge on in both), as
+# rtkrcv_rt_clas_check. Measured 2026-12-06 on a 12-core Mac, 4 replays
+# identical (the suite at -j16 twice, 21 replays at once, the sanitizer build):
+# 3D RMS 2.1 cm, Q=4 100.00 % in both, no reference epoch missing.
+add_test(NAME rtkrcv_rt_clas_2ch_merge_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_2ch.nmea
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
+        --skip-epochs 60 --tolerance 0.06 --max-missing 175
+)
+set_tests_properties(rtkrcv_rt_clas_2ch_merge_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_merge_out;claslib_ppp_rtk_2ch_out"
+    LABELS            "regression;claslib;realtime"
+)
+
 # ── rtkrcv RT CLAS lost subframe 1 (#406) ─────────────────────────────────────
 # Same replay as rtkrcv_rt_clas from 16:40 GPST, with subframe 1 (mask, orbit,
 # clock, global code bias) of every 300 s frame zero-filled in the L6 file. The
@@ -3331,6 +3366,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3_abs_check
         --f5 ${_F5_0627_2019}
         --date 2019/08/27
         --tolerance 0.090
+        --min-epochs 3240
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_rtcm3.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3473,6 +3509,7 @@ set_tests_properties(claslib_ppp_rtk_ma10p PROPERTIES
 add_test(NAME claslib_ppp_rtk_ma10p_abs_check
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea_abs.py
         --llh 34.691885173,135.545748367,50.6173 --tolerance 0.15
+        --min-epochs 1370
         ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_ma10p.nmea
 )
 set_tests_properties(claslib_ppp_rtk_ma10p_abs_check PROPERTIES
@@ -3497,8 +3534,9 @@ set_tests_properties(claslib_ppp_rtk_ma10p_abs_check PROPERTIES
 #
 #   claslib_ppp_rtk_2ch_scatter
 #       0627 BINEX obs + dual-channel CLAS L6D (DOY 157 / 2025-06-06) → CLAS PPP-RTK
-#       Actual:  1σ=5.8 cm  95%=25.2 cm  (skip-epochs=20, fix-only)
-#       Tolerance: 0.400 m  (≈2× actual 95th; 2CH has ~88% fix rate)
+#       Actual:  1σ=2.1 cm  95%=3.8 cm  (skip-epochs=20, fix-only; 2026-12-06)
+#       Tolerance: 0.100 m  (≈2.6× actual 95th; was 0.400 m, from the
+#       1σ=5.8 cm / 95%=25.2 cm measured at ~88% fix rate)
 #
 # NOTE: Original cross-engine design (0627 obs → MADOCA-PPP; MIZU obs → CLAS
 # PPP-RTK) required correction data from the same date as the observations.
@@ -3525,7 +3563,7 @@ set_tests_properties(madocalib_ppp_scatter PROPERTIES
 # ── claslib_ppp_rtk_2ch_scatter ───────────────────────────────────────────────
 add_test(NAME claslib_ppp_rtk_2ch_scatter
     COMMAND ${Python3_EXECUTABLE} ${_CHECK_SCATTER}
-        --tolerance 0.400
+        --tolerance 0.100
         --skip-epochs 20
         --fix-only
         ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_2ch.nmea
@@ -3599,6 +3637,7 @@ add_test(NAME igs_ppp_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3643,6 +3682,7 @@ add_test(NAME igs_pppar_gps_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3669,15 +3709,17 @@ set_tests_properties(igs_pppar_ge PROPERTIES
     LABELS            "regression;igs;ppp;pppar"
 )
 
-# integer-fix assertion: GPS+GAL resolves narrow-lane (Q=1). Threshold 10% is a
-# conservative floor; observed ~31% on this 2 h window (100% once converged).
+# integer-fix assertion: GPS+GAL resolves narrow-lane (Q=1). 100 % of the
+# epochs after --skip-epochs since the satellite PCO fix (#613); the floor was
+# 10 % until #671, from the ~31 % observed before it.
 add_test(NAME igs_pppar_ge_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
-        --min-fix-rate 10
+        --min-fix-rate 90
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3712,7 +3754,8 @@ add_test(NAME igs_pppar_ge_tsonly_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
-        --min-fix-rate 10
+        --min-fix-rate 90
+        --min-epochs 210
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_tsonly.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3757,6 +3800,7 @@ add_test(NAME igs_pppar_gps_recvbias_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3795,6 +3839,7 @@ add_test(NAME igs_pppar_gps_recvbias_unbias_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3891,6 +3936,7 @@ add_test(NAME igs_iflc_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --llh 35.666334193,139.792201653,59.8539
         --tolerance 0.20
+        --min-epochs 113
         ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3927,6 +3973,7 @@ add_test(NAME igs_iflc_ppp_gal_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --llh 35.666334193,139.792201653,59.8539
         --tolerance 0.25
+        --min-epochs 113
         ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3993,6 +4040,7 @@ add_test(NAME igsrts_ppp_check
         --sinex ${_IGSDATA}/igsrts_aira.snx --station AIRA --epoch 2026/05/22
         --tolerance 0.5
         --skip-epochs 20
+        --min-epochs 57
         ${CMAKE_BINARY_DIR}/out_igsrts_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -4749,10 +4797,13 @@ endfunction()
 # change and every satellite moving channel had its phase bias re-initialized
 # (5 Float epochs on develop, 32 at the issue). With the last known facility:
 # 0, as mcla_e; gate as mcla_e.
+# d9c_m, d9c_s (#544, 2026-12-06): no fix loss since v0.7.18 (0 non-fixed
+# epochs, recovery 0 s, in 3 replays: the suite at -j16, 21 replays at once,
+# and the sanitizer build); gate as mcla_e, was 60 s / 50 and 60 s / 20.
 _handover_rt(d9c_m        d9c_m  52011 G5P3286m_15m.sbf D9C1286m_15m.ubx ""
-    "--recover 60 --max-nonfix 50 --min-nsat 12")
+    "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_rt(d9c_s        d9c_s  52012 G5P3286s_15m.sbf D9C1286s_15m.ubx ""
-    "--recover 60 --max-nonfix 20 --min-nsat 13")
+    "--recover 30 --max-nonfix 10 --min-nsat 13")
 _handover_rt(mcla_a       mcla_a 52013 MCLA286a_15m.sbf "" "l6_merge=0"
     "--recover 165 --max-nonfix 30 --min-nsat 12")
 _handover_rt(mcla_e       mcla_e 52014 MCLA286e_15m.sbf "" "l6_merge=0"
@@ -4803,12 +4854,13 @@ endfunction()
 # Thresholds: measured 2026-10-23 (2 runs, identical): non-fixed epochs after
 # the handover d9c_m 0, d9c_s 0, mcla_a 5 (float, +106 .. +110 s; recovery
 # 111 s), mcla_e 0, mcla_o 0. With the corrected antenna (TPSCR.G5 NONE,
-# 2026-10-29) mcla_a has 0 as well; the gates are unchanged. Post-processing holds fix where the RT replays
+# 2026-10-29) mcla_a has 0 as well; its gate is that of the other cases since
+# #671 (was 165 s / 20). Post-processing holds fix where the RT replays
 # lose it for ~30-80 s (#389). Margins allow for AR flips on other matrix
 # backends (CI uses the internal LU solver).
 _handover_post(d9c_m  1 "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_post(d9c_s  1 "--recover 30 --max-nonfix 10 --min-nsat 13")
-_handover_post(mcla_a 0 "--recover 165 --max-nonfix 20 --min-nsat 12")
+_handover_post(mcla_a 0 "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_post(mcla_e 0 "--recover 30 --max-nonfix 10 --min-nsat 11")
 _handover_post(mcla_o 0 "--recover 30 --max-nonfix 10 --min-nsat 10")
 
