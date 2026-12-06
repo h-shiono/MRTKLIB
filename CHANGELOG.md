@@ -56,6 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Sanitizer and coverage CI** ([#298](https://github.com/h-shiono/MRTKLIB/issues/298)). `.github/workflows/sanitizers.yaml` builds with the new `asan` preset (AddressSanitizer + UndefinedBehaviorSanitizer, every report fatal, leak checking on) and runs every non-real-time test; any sanitizer report fails the job. A `coverage` job (gcov + gcovr, develop pushes and manual runs) publishes an HTML report as an artifact. Both presets scale every test timeout (`MRTK_TEST_TIMEOUT_SCALE`). The default build stays the merge gate. `t_time` had unterminated test strings.
 
+- **Real-time replays under the sanitizers** ([#671](https://github.com/h-shiono/MRTKLIB/issues/671)). The sanitizer job runs the `realtime` tests in a second step, where only the sanitizer reports count: the replays pace against the wall clock, so their epoch and fix gates are not valid on a loaded runner. `ASAN_OPTIONS=handle_segv=2` keeps the sanitizer's SIGSEGV handler in place of the one `mrtk run` installs. Locally (Apple clang, macOS arm64, `-j8`) all 21 replays run to their last epoch under ASan + UBSan with the same epoch counts as the default build, and with no report after the two fixes listed under Fixed.
+
 ### Fixed
 
 - **Wire decoders: out-of-bounds accesses and endless loops on damaged input, found by fuzzing** ([#671](https://github.com/h-shiono/MRTKLIB/issues/671), [#297](https://github.com/h-shiono/MRTKLIB/issues/297)). Each of these read or wrote past an array, or never returned, on a message a stream can deliver after a bit error or from a hostile caster. Output for valid data is unchanged.
