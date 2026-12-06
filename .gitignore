@@ -76,6 +76,7 @@ __pycache__/
 
 # Claude Code project config/memory
 .claude/
+CLAUDE.local.md
 
 # Build/tool caches
 .cache/

@@ -203,7 +203,7 @@ unset (precedence: Workspace > User > Default).
 
 ### 4. Follow the coding standards
 
-Project-wide rules are in [CLAUDE.md §4](CLAUDE.md). The headline items:
+Project-wide rules are in [CLAUDE.md §5](CLAUDE.md) (coding standards) and §3 (hard rules). The headline items:
 
 - **No drive-by math changes.** Do not alter GNSS algorithms, matrix
   operations, or physical constants as part of unrelated work. Isolate

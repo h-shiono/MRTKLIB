@@ -149,6 +149,46 @@ An unadapted hunk fails to compile (member access on a pointer), but a hunk
 rewritten only `.` → `->` compiles cleanly and dereferences NULL at runtime
 on read paths.
 
+### P-14 — Satellite number 0 is "unknown", and `sat - 1` indexes every per-satellite array
+
+`satno()` returns 0 for a system or PRN the build does not know. Every
+per-satellite array (`ssat[]`, `ssr_ch[][]`, `nav->pcvs[]`, …) is indexed
+`sat - 1`, so an unchecked 0 writes one element before the array. The write
+lands in whatever precedes it, usually without a crash, and the damage shows
+up somewhere unrelated.
+
+Decoders are where it enters: a message can name a satellite of a
+constellation the build has disabled, or a PRN outside the configured range.
+Check the satellite number before its first use as an index. When the
+message is a bit stream, skip the satellite only after reading its fields,
+so the cursor stays aligned for the satellites that follow:
+
+```c
+/* fields of this satellite already read from the buffer */
+if (sat == 0) {
+    continue; /* unsupported satellite */
+}
+ssr[sat - 1].deph[0] = ...;
+```
+
+The same holds for an index taken from a lookup that returns 0 or -1 for "not
+found" (signal tables, frequency slots: see P-20): test it before it becomes
+an array subscript.
+
+### P-15 — `antmodel()` writes `NFREQPCV` elements, not `NFREQ`
+
+`antmodel()` and `antmodel_s()` loop over `NFREQPCV` (12, the number of
+frequencies stored in `pcv_t`) and write that many elements into the output
+`dant`. The signature carries no size, and the docstring only says "range
+offsets for each frequency". A caller that declares `double dant[NFREQ]`
+overflows the buffer by `NFREQPCV - NFREQ` doubles: 7 in the CMake build
+(`NFREQ=5`), 9 with the header default (`NFREQ 3`). The corruption is silent
+and appears only when a non-zero PCV value lands in one of the upper
+elements.
+
+Size the output buffer `NFREQPCV`. Do not shrink the loop bound to `NFREQ`
+without auditing every caller that reads `pcv_t`-sized output first.
+
 ---
 
 ## GNSS Algorithm Pitfalls
@@ -337,6 +377,21 @@ one, check the same place in the others. [Sibling copies](sibling-copies.md)
 lists the known differences and the reason for each; add a row when a change
 applies to one copy only.
 
+### P-29 — The covariance update is in Joseph form, and a failed update leaves the state untouched
+
+`filter()` updates the covariance as `Pp = A*P*A' + K*R*K'` with
+`A = I - K*H'`. So does each engine's `filter2_()` (see P-28). The short form
+`Pp = (I - K*H')*P` is algebraically equal, but in a filter with many states
+(uncombined PPP-AR) rounding makes it lose positive definiteness, and the
+solution then differs from one BLAS backend to the next.
+
+- Do not simplify the update to the short form, and do not port an upstream
+  hunk that brings the short form back.
+- A new filter variant uses the same form.
+- When the innovation covariance cannot be inverted, `filter()` returns
+  non-zero and leaves `x` and `P` at their prior values. Check the return
+  value; do not assume the state advanced.
+
 ---
 
 ## Platform & Runtime
@@ -383,6 +438,28 @@ sudo strace -p PID -e trace=read,write,select,poll -c -t
 A single `gdb -p` snapshot of a `STAT=R` process usually identifies the
 loop. Even non-reproducible hangs can often be root-caused from one good
 backtrace.
+
+### P-32 — One decoder owns `nav->ssr_ch[0]` in the real-time server
+
+The PPP engines read orbit, clock and bias corrections from
+`nav->ssr_ch[0]`, and `corr_meas()` applies the biases in the convention of
+the configured correction source. In `mrtk run` several decoders can produce
+SSR at once: a receiver stream can carry MADOCA L6E next to CLAS L6D, and an
+RTCM3 SSR stream can run beside Galileo HAS, PPP-B2b or SouthPAN PVS. If two
+of them write `ssr_ch[0]`, the corrections of some satellites are silently
+replaced by another service's, with a different reference and bias
+convention, and the position degrades without any error.
+
+The correction source selected by the configuration owns `ssr_ch[0]`.
+`rtksvr_ssr_applicable()` is the gate for the shared path: MADOCA and RTCM3
+SSR are copied into `ssr_ch[0]` only when it returns non-zero. Galileo HAS
+and PPP-B2b decode into their own storage (`svr->has`, `svr->b2b`), which
+exists only when that service is the configured correction, and copy from
+it; SouthPAN PVS corrections are written from the SBAS message path under
+the same condition. When adding a correction service or a new SSR-carrying
+stream format, give the decoder its own storage, copy it in only for its own
+correction source, and extend `rtksvr_ssr_applicable()` so the shared path
+stays out.
 
 ---
 
