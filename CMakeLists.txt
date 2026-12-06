@@ -2239,10 +2239,12 @@ foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
         set(_snrconf rnx2rtkp.toml)
         set(_snrcorr ${_CLSDATA}/2019239Q.l6)
         set(_snrdrop 4.0)
+        set(_snrlabel ppp-rtk)
     else()
         set(_snrconf rnx2rtkp_vrs.toml)
         set(_snrcorr ${_CLSDATA}/vrs2019239Q.obs)
         set(_snrdrop 2.0)
+        set(_snrlabel vrs)
     endif()
     add_test(NAME claslib_${_snrcase}_snrmask
         COMMAND $<TARGET_FILE:mrtk> post
@@ -2258,7 +2260,7 @@ foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     set_tests_properties(claslib_${_snrcase}_snrmask PROPERTIES
         FIXTURES_REQUIRED claslib_data
         TIMEOUT           300
-        LABELS            "regression;claslib"
+        LABELS            "regression;claslib;${_snrlabel}"
     )
     add_test(NAME claslib_${_snrcase}_snrmask_check
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_snrmask_nsat.py
@@ -2268,7 +2270,7 @@ foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     )
     set_tests_properties(claslib_${_snrcase}_snrmask_check PROPERTIES
         DEPENDS "claslib_${_snrcase}_snrmask;claslib_${_snrcase}"
-        LABELS  "regression;claslib"
+        LABELS  "regression;claslib;${_snrlabel}"
     )
 endforeach()
 
