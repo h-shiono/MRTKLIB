@@ -1217,6 +1217,15 @@ extern void rtksvrfree(rtksvr_t* svr) {
     free(svr->nav.eph);
     free(svr->nav.geph);
     free(svr->nav.seph);
+    free(svr->nav.peph);
+    free(svr->nav.pclk);
+    free(svr->nav.isb);
+    svr->nav.eph = NULL;
+    svr->nav.geph = NULL;
+    svr->nav.seph = NULL;
+    svr->nav.peph = NULL;
+    svr->nav.pclk = NULL;
+    svr->nav.isb = NULL;
     for (i = 0; i < 3; i++) {
         for (j = 0; j < MAXOBSBUF; j++) {
             free(svr->obs[i][j].data);
@@ -1549,7 +1558,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
     }
     /* write solution header to solution streams */
     for (i = 3; i < 5; i++) {
-        writesolhead(svr->stream + i, svr->solopt + i - 3);
+        writesolhead(svr->stream + i, &svr->solopt[i - 3]);
     }
     /* create rtk server thread */
     {

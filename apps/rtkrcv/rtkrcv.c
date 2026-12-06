@@ -2250,6 +2250,7 @@ int mrtk_run(int argc, char** argv) {
             mrtk_context_free(g_mrtk_legacy_ctx);
             g_mrtk_ctx = NULL;
             mrtk_ctx_destroy(ctx);
+            rtksvrfree(svr);
             free(svr);
             svr = NULL;
             return -1;
@@ -2268,6 +2269,7 @@ int mrtk_run(int argc, char** argv) {
             mrtk_context_free(g_mrtk_legacy_ctx);
             g_mrtk_ctx = NULL;
             mrtk_ctx_destroy(ctx);
+            rtksvrfree(svr);
             free(svr);
             svr = NULL;
             return -1;
@@ -2327,6 +2329,7 @@ int mrtk_run(int argc, char** argv) {
     mrtk_context_free(g_mrtk_legacy_ctx);
     g_mrtk_ctx = NULL;
     mrtk_ctx_destroy(ctx);
+    rtksvrfree(svr);
     free(svr);
     svr = NULL;
     return 0;
