@@ -269,7 +269,7 @@ static int decode_type17(rtcm_t* rtcm) {
 static int decode_type18(rtcm_t* rtcm) {
     gtime_t time;
     double usec, cp, tt;
-    int i = 48, index, freq, sync = 1, code, sys, prn, sat, loss;
+    int i = 48, index, freq, f, sync = 1, code, sys, prn, sat, loss;
 
     trace(NULL, 4, "decode_type18: len=%d\n", rtcm->len);
 
@@ -317,13 +317,17 @@ static int decode_type18(rtcm_t* rtcm) {
         if (rtcm->obsflag || fabs(tt) > 1E-9) {
             rtcm->obs.n = rtcm->obsflag = 0;
         }
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        f = code2freq_idx(sys ? SYS_GLO : SYS_GPS, freq ? CODE_L2C : CODE_L1C, &rtcm->nav.sigplan);
         if ((index = obsindex(&rtcm->obs, time, sat)) >= 0) {
-            rtcm->obs.data[index].L[freq] = -cp / 256.0;
-            rtcm->obs.data[index].LLI[freq] = rtcm->loss[sat - 1][freq] != loss;
-            if (!freq) {
-                rtcm->obs.data[index].code[freq] = code ? CODE_L1P : CODE_L1C;
-            } else {
-                rtcm->obs.data[index].code[freq] = code ? CODE_L2P : CODE_L2C;
+            if (f >= 0) {
+                rtcm->obs.data[index].L[f] = -cp / 256.0;
+                rtcm->obs.data[index].LLI[f] = rtcm->loss[sat - 1][freq] != loss;
+                if (!freq) {
+                    rtcm->obs.data[index].code[f] = code ? CODE_L1P : CODE_L1C;
+                } else {
+                    rtcm->obs.data[index].code[f] = code ? CODE_L2P : CODE_L2C;
+                }
             }
             rtcm->loss[sat - 1][freq] = loss;
         }
@@ -335,7 +339,7 @@ static int decode_type18(rtcm_t* rtcm) {
 static int decode_type19(rtcm_t* rtcm) {
     gtime_t time;
     double usec, pr, tt;
-    int i = 48, index, freq, sync = 1, code, sys, prn, sat;
+    int i = 48, index, freq, f, sync = 1, code, sys, prn, sat;
 
     trace(NULL, 4, "decode_type19: len=%d\n", rtcm->len);
 
@@ -381,12 +385,14 @@ static int decode_type19(rtcm_t* rtcm) {
         if (rtcm->obsflag || fabs(tt) > 1E-9) {
             rtcm->obs.n = rtcm->obsflag = 0;
         }
-        if ((index = obsindex(&rtcm->obs, time, sat)) >= 0) {
-            rtcm->obs.data[index].P[freq] = pr * 0.02;
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        f = code2freq_idx(sys ? SYS_GLO : SYS_GPS, freq ? CODE_L2C : CODE_L1C, &rtcm->nav.sigplan);
+        if ((index = obsindex(&rtcm->obs, time, sat)) >= 0 && f >= 0) {
+            rtcm->obs.data[index].P[f] = pr * 0.02;
             if (!freq) {
-                rtcm->obs.data[index].code[freq] = code ? CODE_L1P : CODE_L1C;
+                rtcm->obs.data[index].code[f] = code ? CODE_L1P : CODE_L1C;
             } else {
-                rtcm->obs.data[index].code[freq] = code ? CODE_L2P : CODE_L2C;
+                rtcm->obs.data[index].code[f] = code ? CODE_L2P : CODE_L2C;
             }
         }
     }

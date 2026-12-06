@@ -1696,7 +1696,8 @@ static int decode_navicephemerisb(raw_t* raw) {
 static int decode_rgeb(raw_t* raw) {
     uint8_t* p = raw->buff + OEM3HLEN;
     double tow, psr, adr, tt, lockt, dop, snr;
-    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq;
+    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, f;
+    uint8_t code;
 
     week = adjgpsweek(U4(p));
     tow = R8(p + 4);
@@ -1738,13 +1739,16 @@ static int decode_rgeb(raw_t* raw) {
         if (fabs(timediff(raw->obs.data[0].time, raw->time)) > 1E-9) {
             raw->obs.n = 0;
         }
-        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0) {
-            raw->obs.data[index].L[freq] = -adr; /* flip sign */
-            raw->obs.data[index].P[freq] = psr;
-            raw->obs.data[index].D[freq] = (float)dop;
-            raw->obs.data[index].SNR[freq] = 0.0 <= snr && snr < 255.0 ? (uint16_t)(snr / SNR_UNIT + 0.5) : 0;
-            raw->obs.data[index].LLI[freq] = (uint8_t)lli;
-            raw->obs.data[index].code[freq] = freq == 0 ? CODE_L1C : CODE_L2P;
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        code = freq == 0 ? CODE_L1C : CODE_L2P;
+        f = code2freq_idx(satsys(sat, NULL), code, &raw->nav.sigplan);
+        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0 && f >= 0) {
+            raw->obs.data[index].L[f] = -adr; /* flip sign */
+            raw->obs.data[index].P[f] = psr;
+            raw->obs.data[index].D[f] = (float)dop;
+            raw->obs.data[index].SNR[f] = 0.0 <= snr && snr < 255.0 ? (uint16_t)(snr / SNR_UNIT + 0.5) : 0;
+            raw->obs.data[index].LLI[f] = (uint8_t)lli;
+            raw->obs.data[index].code[f] = code;
         }
     }
     return 1;
@@ -1754,7 +1758,8 @@ static int decode_rged(raw_t* raw) {
     uint32_t word;
     uint8_t* p = raw->buff + OEM3HLEN;
     double tow, psrh, psrl, psr, adr, adr_rolls, tt, lockt, dop;
-    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, snr;
+    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, f, snr;
+    uint8_t code;
 
     nobs = U2(p);
     week = adjgpsweek(U2(p + 2));
@@ -1802,13 +1807,16 @@ static int decode_rged(raw_t* raw) {
         if (fabs(timediff(raw->obs.data[0].time, raw->time)) > 1E-9) {
             raw->obs.n = 0;
         }
-        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0) {
-            raw->obs.data[index].L[freq] = adr;
-            raw->obs.data[index].P[freq] = psr;
-            raw->obs.data[index].D[freq] = (float)dop;
-            raw->obs.data[index].SNR[freq] = (uint16_t)(snr / SNR_UNIT + 0.5);
-            raw->obs.data[index].LLI[freq] = (uint8_t)lli;
-            raw->obs.data[index].code[freq] = freq == 0 ? CODE_L1C : CODE_L2P;
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        code = freq == 0 ? CODE_L1C : CODE_L2P;
+        f = code2freq_idx(satsys(sat, NULL), code, &raw->nav.sigplan);
+        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0 && f >= 0) {
+            raw->obs.data[index].L[f] = adr;
+            raw->obs.data[index].P[f] = psr;
+            raw->obs.data[index].D[f] = (float)dop;
+            raw->obs.data[index].SNR[f] = (uint16_t)(snr / SNR_UNIT + 0.5);
+            raw->obs.data[index].LLI[f] = (uint8_t)lli;
+            raw->obs.data[index].code[f] = code;
         }
     }
     return 1;
