@@ -44,8 +44,10 @@ static int fails;
 
 typedef struct {
     atomic_int start;
-    atomic_int readers; /* query threads that have started querying */
-    atomic_int cycled;  /* model replacement finished */
+    atomic_int readers;   /* query threads that have started querying */
+    atomic_int grid_open; /* first opengeoid() completed, waiting for a reader */
+    atomic_int grid_read; /* a query completed while the first grid was open */
+    atomic_int cycled;    /* model replacement finished */
     const char* file;
     int cycling;
     int cycle_failures;
@@ -92,7 +94,11 @@ static void* query_thread(void* arg) {
     wait_start(q->run);
     /* With replacement, keep querying until it ends so that both overlap. */
     for (int i = 0; i < NITER || (q->run->cycling && !atomic_load(&q->run->cycled)); i++) {
+        int was_open = atomic_load(&q->run->grid_open);
         double h = geoidh(q->pos);
+        if (was_open) {
+            atomic_store(&q->run->grid_read, 1);
+        }
         if (i == 0) {
             atomic_fetch_add(&q->run->readers, 1);
         }
@@ -121,6 +127,13 @@ static void* cycle_thread(void* arg) {
     for (int i = 0; i < NCYCLE; i++) {
         if (!opengeoid(GEOID_EGM96_M150, run->file)) {
             run->cycle_failures++;
+        } else if (i == 0) {
+            /* Guarantee at least one reader queries the open grid before cycling. */
+            atomic_store(&run->grid_open, 1);
+            while (!atomic_load(&run->grid_read)) {
+                sched_yield();
+            }
+            atomic_store(&run->grid_open, 0);
         }
         sched_yield();
         closegeoid();
@@ -137,6 +150,8 @@ static long run_threads(query_t* queries, run_t* run) {
     int created = 0;
     atomic_store(&run->start, 0);
     atomic_store(&run->readers, 0);
+    atomic_store(&run->grid_open, 0);
+    atomic_store(&run->grid_read, 0);
     atomic_store(&run->cycled, 0);
     for (int i = 0; i < NQUERY; i++) {
         queries[i].failures = 0;
