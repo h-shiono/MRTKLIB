@@ -61,13 +61,15 @@ bash tests/data/claslib/generate_reference.sh
 ### Step 1 — Time-key matching
 
 Both files (reference and MRTKLIB output) are parsed into dictionaries keyed
-by GPS time string. Only **common epochs** (epochs present in both files)
-are used.
+by GPS time string. The position error is taken over the **common epochs**
+(epochs present in both files); the fix rate and the count of missing epochs
+are taken over the reference epochs.
 
 ```
 ref_data  = { "2025/04/01 00:00:00.000" : (lat, lon, h, Q), ... }
 test_data = { "2025/04/01 00:00:00.000" : (lat, lon, h, Q), ... }
-common    = sorted(ref_data.keys() & test_data.keys())
+ref_keys  = sorted(ref_data.keys())[skip_epochs:]
+common    = [key for key in ref_keys if key in test_data]
 ```
 
 ### Step 2 — Per-epoch ENU error
@@ -89,18 +91,22 @@ The ENU origin shifts epoch-by-epoch with the reference position.
 ```
 3D error per epoch = ||enu||
 3D RMS             = sqrt( mean( 3D_error² ) )
-fix rate           = fraction of epochs with Q = 1 (fix) or Q = 6 (PPP)
+fix rate           = fraction of the reference epochs with Q = 1 (fix) or Q = 6 (PPP)
 fix_delta          = test_fix_rate − ref_fix_rate
+missing            = reference epochs with no test solution
 ```
+
+An epoch the test output lacks counts as not fixed.
 
 ### Step 4 — Pass/Fail criteria
 
-A test **passes** when **both** of the following hold:
+A test **passes** when **all** of the following hold:
 
 | Criterion | Threshold |
 |-----------|-----------|
 | `3D RMS < tolerance` | see table below |
 | `fix_delta ≥ −X%` | −1.0% for PPP (Q ∈ {1,6}); −5.0% for MADOCA PPP-AR (Q = 1 only, `--fix-q 1`) and PPP-RTK/VRS-RTK |
+| `missing ≤ N` | 1 % of the reference epochs, or `--max-missing N`: the RMS covers common epochs only, so a run that stops early would pass the first criterion |
 
 ---
 
@@ -118,7 +124,7 @@ upstream after accounting for known numerical divergence sources.
 | `claslib_ppp_rtk_check` | 0.10 m | 5.9 cm | ~40% | RTK convergence variability |
 | `claslib_vrs_rtk_check` | 0.10 m | 3.3 cm | ~67% | RTK convergence variability |
 | `claslib_ppp_rtk_st12_check` | 0.15 m | 10.8 cm | ~28% | Fewer ST12 messages |
-| dual-channel tests | 0.20 m | — | — | Float-only, fix rate skipped |
+| `claslib_vrs_rtk_2ch_check`, `claslib_ssr2obs_vrs_rtk_check` | 0.20 m | 2.3 cm, 4.9 cm | ~75% | |
 
 MADOCA ranges are measured across internal LU / Accelerate / OpenBLAS builds
 of MRTKLIB against the internal-LU references; the tolerances are the same in
@@ -354,7 +360,7 @@ Supported formats: `.pos` (RTKLIB, Q=1/6 for fix-only) and `.nmea` (GGA, Q=1/4 f
 | Aspect | Status | How to measure instead |
 |--------|--------|------------------------|
 | Absolute position accuracy vs surveyed truth | **Tier 2** (partial) | `madocalib_*_abs_check`, `claslib_*_abs_check` |
-| Real-time latency and throughput | Not tested | `rtkrcv_rt` checks line count only |
+| Real-time latency and throughput | Not tested | The replays gate the epoch count, and position and fix rate against the post-processing twin (`rtkrcv_rt_check`) or the truth position (`rtkrcv_rt_clas_abs_check`) |
 | Receiver hardware diversity | Not tested | Run against data from different receiver types |
 | Long-term stability (days/weeks) | Not tested | Extend test data time span |
 

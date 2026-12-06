@@ -849,6 +849,13 @@ def main():  # noqa: D103
     )
     p.add_argument("--skip-epochs", type=int, default=0, help="Initial epochs to discard")
     p.add_argument(
+        "--min-epochs",
+        type=int,
+        default=None,
+        help="Require at least this many evaluated epochs (after --skip-epochs): "
+        "the percentiles alone pass on a run that stopped early",
+    )
+    p.add_argument(
         "--min-fix-rate",
         type=float,
         default=None,
@@ -1064,6 +1071,13 @@ def main():  # noqa: D103
         rel = ">=" if ok_fix else "<"
         print(f"{tag} [fix-rate]: {m['fix_rate_int']:.2f}% {rel} min {args.min_fix_rate:.2f}%")
         passed = passed and ok_fix
+
+    if args.min_epochs is not None:
+        ok_n = m["n"] >= args.min_epochs
+        tag = "PASS" if ok_n else "FAIL"
+        rel = ">=" if ok_n else "<"
+        print(f"{tag} [epochs]: {m['n']} {rel} min {args.min_epochs}")
+        passed = passed and ok_n
 
     print()
     print("RESULT: PASS" if passed else "RESULT: FAIL")
