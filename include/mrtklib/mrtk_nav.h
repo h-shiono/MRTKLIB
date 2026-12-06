@@ -242,12 +242,16 @@ typedef struct {        /* PPP ionospheric correction data type */
     double std[MAXSAT]; /* L1 slant delay std (m) */
 } pppiono_corr_t;
 
-typedef struct {                      /* PPP ionospheric correction type */
-    pppiono_corr_t corr;              /* ionospheric correction data */
-    miono_region_t re[MIONO_MAX_RID]; /* MADOCA-PPP L6D regions */
-    int rid;                          /* MADOCA-PPP L6D region id */
-    int anum;                         /* MADOCA-PPP L6D area number */
-    int valid;                        /* PPP iono correction flag (0:invalid, 1:valid) */
+/* A region is about 0.5 MiB and a service area sends a few of the 256 ids, so
+ * re[] holds pointers: a region is allocated by pppiono_set_region() when it
+ * is first decoded and stays NULL otherwise (#331). Release the struct with
+ * pppiono_free(), not free(). */
+typedef struct {                       /* PPP ionospheric correction type */
+    pppiono_corr_t corr;               /* ionospheric correction data */
+    miono_region_t* re[MIONO_MAX_RID]; /* MADOCA-PPP L6D regions (NULL: not received) */
+    int rid;                           /* MADOCA-PPP L6D region id */
+    int anum;                          /* MADOCA-PPP L6D area number */
+    int valid;                         /* PPP iono correction flag (0:invalid, 1:valid) */
 } pppiono_t;
 
 /*============================================================================
@@ -676,6 +680,22 @@ int savenav(const char* file, const nav_t* nav);
  *                     0x08:peph, 0x10:pclk, 0x20:alm, 0x40:tec)
  */
 void freenav(nav_t* nav, int opt);
+
+/**
+ * @brief Store a decoded MADOCA-PPP L6D region in the PPP ionospheric corrections.
+ * @param[in,out] pppiono  PPP ionospheric corrections
+ * @param[in]     rid      Region ID (0 to MIONO_MAX_RID-1)
+ * @param[in]     re       Decoded region, copied
+ * @return Status (1: stored, 0: region ID out of range or memory allocation error)
+ * @note The region is allocated on its first call and overwritten afterwards.
+ */
+int pppiono_set_region(pppiono_t* pppiono, int rid, const miono_region_t* re);
+
+/**
+ * @brief Free PPP ionospheric corrections and their regions.
+ * @param[in] pppiono  PPP ionospheric corrections from calloc() (NULL: no operation)
+ */
+void pppiono_free(pppiono_t* pppiono);
 
 /*============================================================================
  * Ephemeris and Clock Functions (nav_t-dependent)

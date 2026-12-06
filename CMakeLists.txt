@@ -680,6 +680,14 @@ add_test(NAME utest_madoca_l6gap COMMAND utest_madoca_l6gap
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_madoca_l6gap PROPERTIES LABELS "utest")
 
+# MADOCA-PPP L6D regions of pppiono_t allocated when decoded (#331).
+add_executable(utest_pppiono_region ${_UTEST_DIR}/utest_pppiono_region.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_pppiono_region PRIVATE -std=c11)
+target_link_libraries(utest_pppiono_region PRIVATE mrtklib)
+add_test(NAME utest_pppiono_region COMMAND utest_pppiono_region)
+set_tests_properties(utest_pppiono_region PROPERTIES LABELS "utest")
+
 # Serial stream write byte count over a pseudo-terminal pair (#343).
 add_executable(utest_stream_serial ${_UTEST_DIR}/utest_stream_serial.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
