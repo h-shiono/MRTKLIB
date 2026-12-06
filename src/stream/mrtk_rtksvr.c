@@ -1064,12 +1064,13 @@ static void* rtksvrthread(void* arg) {
     free(data);
     return 0;
 }
-/* initialize rtk server -------------------------------------------------------
- * initialize rtk server
- * args   : rtksvr_t *svr    IO rtk server
- * return : status (0:error,1:ok)
+/* initialize rtk server whose memory is all zero -------------------------------
+ * The embedded nav_t, raw_t and rtcm_t (about 50 MB together) are not cleared
+ * here: init_raw() and init_rtcm() set only part of them and rely on the rest
+ * being zero, which the callers guarantee. A fresh calloc() block is left
+ * unwritten, so the pages a run never uses do not become resident (#698).
  *-----------------------------------------------------------------------------*/
-extern int rtksvrinit(rtksvr_t* svr) {
+static int svrinit(rtksvr_t* svr) {
     gtime_t time0 = {0};
     sol_t sol0 = {{0}};
     eph_t eph0 = {0, -1, -1};
@@ -1132,7 +1133,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
         svr->rb_ave[i] = 0.0;
     }
 
-    memset(&svr->nav, 0, sizeof(nav_t));
     if (!(svr->nav.eph = (eph_t*)malloc(sizeof(eph_t) * MAXSAT * 4)) ||
         !(svr->nav.geph = (geph_t*)malloc(sizeof(geph_t) * NSATGLO * 2)) ||
         !(svr->nav.seph = (seph_t*)malloc(sizeof(seph_t) * NSATSBS * 2))) {
@@ -1152,8 +1152,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
     svr->nav.ng = NSATGLO * 2;
     svr->nav.ns = NSATSBS * 2;
 
-    memset(&svr->nav.stat, 0, sizeof(stat_t));
-
     for (i = 0; i < 3; i++) {
         for (j = 0; j < MAXOBSBUF; j++) {
             if (!(svr->obs[i][j].data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS))) {
@@ -1161,10 +1159,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
                 return 0;
             }
         }
-    }
-    for (i = 0; i < 3; i++) {
-        memset(svr->raw + i, 0, sizeof(raw_t));
-        memset(svr->rtcm + i, 0, sizeof(rtcm_t));
     }
     for (i = 0; i < MAXSTRRTK; i++) {
         strinit(svr->stream + i);
@@ -1182,6 +1176,35 @@ extern int rtksvrinit(rtksvr_t* svr) {
     rtk_initlock(&svr->lock);
 
     return 1;
+}
+/* initialize rtk server -------------------------------------------------------
+ * initialize rtk server in memory of any content
+ * args   : rtksvr_t *svr    IO rtk server
+ * return : status (0:error,1:ok)
+ * notes  : writes the whole struct (about 51 MB); rtksvrnew() avoids that
+ *-----------------------------------------------------------------------------*/
+extern int rtksvrinit(rtksvr_t* svr) {
+    memset(svr, 0, sizeof(rtksvr_t));
+    return svrinit(svr);
+}
+/* new rtk server --------------------------------------------------------------
+ * allocate and initialize rtk server
+ * args   : none
+ * return : rtk server (NULL: error)
+ * notes  : release with rtksvrfree() and free()
+ *-----------------------------------------------------------------------------*/
+extern rtksvr_t* rtksvrnew(void) {
+    rtksvr_t* svr = (rtksvr_t*)calloc(1, sizeof(rtksvr_t));
+
+    if (!svr) {
+        return NULL;
+    }
+    if (!svrinit(svr)) {
+        rtksvrfree(svr);
+        free(svr);
+        return NULL;
+    }
+    return svr;
 }
 /* free rtk server -------------------------------------------------------------
  * free rtk server
