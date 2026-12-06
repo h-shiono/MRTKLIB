@@ -7,10 +7,10 @@
  * neither there nor at its first message; a facility change clears it.
  *   (1) a network of 32 satellites (16 GPS + 16 Galileo), ST12 and ST9: all 32
  *       are in the entry, in mask order, with the STEC of the decoder
- *   (2) a network mask of 40 satellites: the entry holds the decoder's list,
- *       32 at most, and nothing is written past the grid points sent. The
- *       decoder reads the mask as 32 bits today, so its list is 32 long; the
- *       case does not depend on which satellites it keeps.
+ *   (2) an ST1 mask of 40 satellites (20 GPS + 20 Galileo): a network mask
+ *       that selects the first 32 gives an entry of G01-G20 + E01-E12; one
+ *       that selects all 40, more than the lists hold, is dropped and leaves
+ *       no entry (#545)
  *   (3) first message on a new context: stored, Facility set
  *   (4) message of another facility: the entries of the first one are gone
  *   (5) clas_bank_init() on a used bank: every ring buffer zero, Facility -1
@@ -82,18 +82,17 @@ static void put_head(int subtype, int dt) {
     put(4, IOD);
 }
 
-/* network mask of nmask satellites, all set */
-static void put_netmask(int nmask) {
-    if (nmask > 32) {
-        put(nmask - 32, (1u << (nmask - 32)) - 1);
-        put(32, 0xFFFFFFFFu);
-    } else {
-        put(nmask, nmask == 32 ? 0xFFFFFFFFu : (1u << nmask) - 1);
+/* network mask of nmask satellites, the first nset of them set */
+static void put_netmask(int nmask, int nset) {
+    int k;
+    for (k = 0; k < nmask; k++) {
+        put(1, k < nset ? 1 : 0);
     }
 }
 
 /* ST12 atmospheric: troposphere 0th order + residuals, STEC 0th order (one
-   value per satellite) + 4-bit residuals; nlist satellites follow the mask */
+   value per satellite) + 4-bit residuals; the mask selects the first nlist
+   of nmask satellites */
 static void put_atmos(int net, int dt, int nmask, int nlist) {
     int j, k;
     put_head(CSSR_TYPE_ATMOS, dt);
@@ -110,7 +109,7 @@ static void put_atmos(int net, int dt, int nmask, int nlist) {
     for (j = 0; j < NGP; j++) {
         puts_(6, 1 + j);
     }
-    put_netmask(nmask);
+    put_netmask(nmask, nlist);
     for (k = 0; k < nlist; k++) {
         put(3, 1); /* STEC quality */
         put(3, 1);
@@ -130,7 +129,7 @@ static void put_grid(int net, int dt, int nmask, int nlist) {
     put(2, 1); /* troposphere type */
     put(1, 0); /* STEC range */
     put(5, (uint32_t)net);
-    put_netmask(nmask);
+    put_netmask(nmask, nlist);
     put(3, 1); /* troposphere quality */
     put(3, 1);
     put(6, NGP);
@@ -229,7 +228,6 @@ static void test_list(const char* name, void (*msg)(int, int, int, int)) {
     clas_ctx_t* ctx = new_ctx();
     const clas_trop_bank_t* t = &ctx->bank[0]->TropBank[0];
     char m[160];
-    int nlist;
 
     send(ctx, 16, msg, 1, 32, 0);
     snprintf(m, sizeof(m), "%s: (1) 32 satellites: decoder list %d, bank list %d", name, ctx->cssr[0].ssrn[1].nsat[0],
@@ -246,12 +244,23 @@ static void test_list(const char* name, void (*msg)(int, int, int, int)) {
     ctx = new_ctx();
     t = &ctx->bank[0]->TropBank[0];
     send(ctx, 20, msg, 1, 32, 0);
-    nlist = ctx->cssr[0].ssrn[1].nsat[0];
-    snprintf(m, sizeof(m), "%s: (2) mask of 40: decoder list %d, bank list %d, not above %d", name, nlist,
-             t->satnum[0][0], CSSR_MAX_LOCAL_SV);
-    CHECK(t->use && nlist > 0 && entry_ok(ctx, t, nlist < CSSR_MAX_LOCAL_SV ? nlist : CSSR_MAX_LOCAL_SV), m);
+    snprintf(m, sizeof(m), "%s: (2) first 32 of a mask of 40: decoder list %d, bank list %d", name,
+             ctx->cssr[0].ssrn[1].nsat[0], t->satnum[0][0]);
+    CHECK(ctx->cssr[0].ssrn[1].nsat[0] == 32 && t->use && entry_ok(ctx, t, 32) &&
+              t->prn[0][0][0] == satno(SYS_GPS, 1) && t->prn[0][0][19] == satno(SYS_GPS, 20) &&
+              t->prn[0][0][20] == satno(SYS_GAL, 1) && t->prn[0][0][31] == satno(SYS_GAL, 12),
+          m);
     snprintf(m, sizeof(m), "%s: (2) nothing written past the grid points sent", name);
     CHECK(rest_untouched(t), m);
+    clas_ctx_free(ctx);
+    free(ctx);
+
+    ctx = new_ctx();
+    t = &ctx->bank[0]->TropBank[0];
+    send(ctx, 20, msg, 1, 40, 0);
+    snprintf(m, sizeof(m), "%s: (2) all 40 of a mask of 40: dropped, decoder list %d, no entry", name,
+             ctx->cssr[0].ssrn[1].nsat[0]);
+    CHECK(ctx->cssr[0].ssrn[1].nsat[0] == 0 && ctx->cssr[0].iod == -1 && all_zero(t, sizeof(*t)), m);
     clas_ctx_free(ctx);
     free(ctx);
 }
