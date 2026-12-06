@@ -1182,9 +1182,33 @@ extern void freenav(nav_t* nav, int opt) {
         nav->nt = nav->ntmax = 0;
     }
     if (opt & 0x80) {
-        free(nav->pppiono);
+        pppiono_free(nav->pppiono);
         nav->pppiono = NULL;
     }
+}
+/* store a decoded MADOCA-PPP L6D region -------------------------------------*/
+extern int pppiono_set_region(pppiono_t* pppiono, int rid, const miono_region_t* re) {
+    if (rid < 0 || rid >= MIONO_MAX_RID) {
+        return 0;
+    }
+    if (!pppiono->re[rid] && !(pppiono->re[rid] = (miono_region_t*)malloc(sizeof(miono_region_t)))) {
+        trace(NULL, 1, "pppiono_set_region: memory allocation error rid=%d\n", rid);
+        return 0;
+    }
+    *pppiono->re[rid] = *re;
+    return 1;
+}
+/* free PPP ionospheric corrections ------------------------------------------*/
+extern void pppiono_free(pppiono_t* pppiono) {
+    int i;
+
+    if (!pppiono) {
+        return;
+    }
+    for (i = 0; i < MIONO_MAX_RID; i++) {
+        free(pppiono->re[i]);
+    }
+    free(pppiono);
 }
 /* test excluded satellite ------------------------------------------------------
  * test excluded satellite

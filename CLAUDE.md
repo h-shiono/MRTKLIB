@@ -221,6 +221,8 @@ MRTKLIB links system LAPACK when found; upstream MADOCALIB (and the MADOCA test 
 
 MRTKLIB uses a heap-allocated pointer: `nav->pppiono = calloc(...)`. Upstream embeds the struct as `nav.pppiono`. All MRTKLIB access uses `->`, not `.`.
 
+Its 256 L6D regions are pointers as well (`re[rid]`, NULL until that region is decoded, ~0.49 MiB each; #331). Store a region with `pppiono_set_region()` and release the struct with `pppiono_free()`: a plain `free()` leaks the regions.
+
 ### 7.4 Multi-channel support
 
 - **CLAS L6D:** Both post-processing and real-time support dual-channel (`CLAS_CH_NUM=2`). In rtkrcv, stream 1 (base slot) = ch2, stream 2 = ch1.
