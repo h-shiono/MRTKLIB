@@ -205,9 +205,10 @@ Run `./build/mrtk --help` for the current full list and per-subcommand help via 
 | `rtksvr_t` | ~51 MB |
 | `rtcm_t` | ~7.5 MB |
 | `lclblock_t` | ~307 MB (lazily heap-allocated inside `rtcm_t` only when RTCM3 local-correction messages 2001–2016 are processed) |
+| `clas_bank_ctrl_t` | ~34 MB (one per L6 channel, heap-allocated by `clas_ctx_init()`) |
 | `has_t` | ~1.6 MB |
-| `osb_t` | ~700 KB |
-| `clas_corr_t` | ~352 KB |
+| `clas_corr_t` | ~1.0 MB |
+| `osb_t` | ~550 KB |
 
 Sizes measured with the default preset (NFREQ=5, NEXOBS=5, all constellations, MAXSAT=221).
 
