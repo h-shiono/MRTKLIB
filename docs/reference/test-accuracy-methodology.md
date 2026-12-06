@@ -360,7 +360,7 @@ Supported formats: `.pos` (RTKLIB, Q=1/6 for fix-only) and `.nmea` (GGA, Q=1/4 f
 | Aspect | Status | How to measure instead |
 |--------|--------|------------------------|
 | Absolute position accuracy vs surveyed truth | **Tier 2** (partial) | `madocalib_*_abs_check`, `claslib_*_abs_check` |
-| Real-time latency and throughput | Not tested | The replays gate the epoch count, and position and fix rate against the post-processing twin (`rtkrcv_rt_check`, `rtkrcv_rt_clas_check`) |
+| Real-time latency and throughput | Not tested | The replays gate the epoch count, and position and fix rate against the post-processing twin (`rtkrcv_rt_check`) or the truth position (`rtkrcv_rt_clas_abs_check`) |
 | Receiver hardware diversity | Not tested | Run against data from different receiver types |
 | Long-term stability (days/weeks) | Not tested | Extend test data time span |
 

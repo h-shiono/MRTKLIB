@@ -254,6 +254,12 @@ def main():  # noqa: D103
         "the percentiles alone pass on a run that stopped early",
     )
     p.add_argument(
+        "--min-fix-rate",
+        type=float,
+        default=None,
+        help="Require a fix rate (GGA quality 4) >= this percent",
+    )
+    p.add_argument(
         "--use-3d",
         action="store_true",
         help="Evaluate pass/fail on 3D error (default: 2D horizontal)",
@@ -413,6 +419,13 @@ def main():  # noqa: D103
         ok_95 = _criterion("95% (2D)", m["p95_2d"], args.tolerance, ref_prec_2d)
 
     passed = ok_1s and ok_95
+    if args.min_fix_rate is not None:
+        ok_fix = m["fix_rate"] >= args.min_fix_rate
+        tag = "PASS" if ok_fix else "FAIL"
+        rel = ">=" if ok_fix else "<"
+        print(f"{tag} [fix-rate]: {m['fix_rate']:.2f}% {rel} min {args.min_fix_rate:.2f}%")
+        passed = passed and ok_fix
+
     if args.min_epochs is not None:
         ok_n = m["n"] >= args.min_epochs
         tag = "PASS" if ok_n else "FAIL"

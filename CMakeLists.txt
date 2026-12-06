@@ -1609,6 +1609,10 @@ endforeach()
 set(_CLSDATA  ${CMAKE_SOURCE_DIR}/tests/data/claslib)
 set(_CLSRTREFDATA ${CMAKE_BINARY_DIR}/tests/data/claslib)
 set(_COMPARE_NMEA ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea.py)
+# The comparator itself: synthetic solutions that are off, lose fix or lose
+# epochs must fail, in the normal and in the --expect-min-rms mode (#671).
+add_test(NAME compare_nmea_selftest COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA} --selftest)
+set_tests_properties(compare_nmea_selftest PROPERTIES LABELS "utest")
 # GSI F5 daily-coordinate truth for station 0627 (TSUKUBA3), used by the
 # *_abs_check tests.  2019 = F3/ITRF2005, 2025 = F5/ITRF2014 (set as _F5_0627
 # further down).  All CLAS PPP-RTK/VRS datasets are this station, so each has a
@@ -2122,7 +2126,6 @@ add_test(NAME claslib_ppp_rtk_2ch
 )
 set_tests_properties(claslib_ppp_rtk_2ch PROPERTIES
     FIXTURES_REQUIRED claslib_data
-    FIXTURES_SETUP    claslib_ppp_rtk_2ch_out
     TIMEOUT           300
     LABELS            "regression;claslib;ppp-rtk"
 )
@@ -3087,7 +3090,7 @@ set_tests_properties(rtkrcv_rt_clas_tag_sync_check PROPERTIES
 # ── rtkrcv RT CLAS PPP-RTK regression ─────────────────────────────────────────
 # Replays BINEX obs + CLAS L6 via rtkrcv at x10 speed.
 # The replay passes on the epoch count (≥90% of reference); position and fix
-# rate are gated by rtkrcv_rt_clas_check.
+# rate are gated by rtkrcv_rt_clas_abs_check.
 add_test(NAME rtkrcv_rt_clas
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
@@ -3109,21 +3112,26 @@ set_tests_properties(rtkrcv_rt_clas PROPERTIES
     LABELS            "regression;claslib;realtime"
 )
 
-# Replay vs post twin (same data and settings), as rtkrcv_rt_check does for
-# MADOCA-PPP: until #671 the CLAS replays were gated on their line count alone.
-# The first minute is skipped: the replay has its first corrections later.
-# Measured 2026-12-06 on a 12-core Mac: 3D RMS 2.7 cm, Q=4 100.00 % in both,
-# no reference epoch missing (--max-missing 175 = 5 % of 3520, as
-# rtkrcv_rt_check).
-add_test(NAME rtkrcv_rt_clas_check
-    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
-        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea
+# Position and fix rate of the replay: until #671 it was gated on its line
+# count alone. Against the GSI F5 truth and by percentiles, not against the
+# post twin by RMS: in one of 5 replays the L6 file stream ran 85 s ahead of
+# the observations for a while (GGA age -82 s), the solution was Single for
+# 30 s, and the 3D RMS against the twin went from 2.7 cm to 16.0 cm.
+# Measured 2026-12-06 on a 12-core Mac, undisturbed / disturbed replay:
+# 1 sigma 3.1 / 3.1 cm, 95 % 4.7 / 5.0 cm, fix rate 98.72 / 97.69 %.
+add_test(NAME rtkrcv_rt_clas_abs_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
+        --f5 ${_F5_0627_2019}
+        --date 2019/08/27
+        --tolerance 0.090
+        --min-epochs 3240
+        --min-fix-rate 90
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
-        --skip-epochs 60 --tolerance 0.06 --max-missing 175
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(rtkrcv_rt_clas_check PROPERTIES
-    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_ppp_rtk_out"
-    LABELS  "regression;claslib;realtime"
+set_tests_properties(rtkrcv_rt_clas_abs_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_data"
+    LABELS  "absolute;claslib;realtime"
 )
 
 # ── mrtk run vs mrtk post: per-slot signal usage (#603) ───────────────────────
@@ -3258,19 +3266,22 @@ set_tests_properties(rtkrcv_rt_clas_2ch_merge_nsat_check PROPERTIES
     LABELS            "regression;claslib;realtime"
 )
 
-# Merged replay vs post twin (claslib_ppp_rtk_2ch, l6_merge on in both), as
-# rtkrcv_rt_clas_check. Measured 2026-12-06 on a 12-core Mac, 4 replays
-# identical (the suite at -j16 twice, 21 replays at once, the sanitizer build):
-# 3D RMS 2.1 cm, Q=4 100.00 % in both, no reference epoch missing.
-add_test(NAME rtkrcv_rt_clas_2ch_merge_check
-    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
-        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_2ch.nmea
+# Position and fix rate of the merged replay, as rtkrcv_rt_clas_abs_check.
+# Measured 2026-12-06 on a 12-core Mac, undisturbed / disturbed replay:
+# 1 sigma 6.3 / 6.4 cm, 95 % 7.2 / 7.5 cm, fix rate 98.53 / 97.69 %.
+add_test(NAME rtkrcv_rt_clas_2ch_merge_abs_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
+        --f5 ${_F5_0627}
+        --date 2025/06/06
+        --tolerance 0.120
+        --min-epochs 3240
+        --min-fix-rate 90
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
-        --skip-epochs 60 --tolerance 0.06 --max-missing 175
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(rtkrcv_rt_clas_2ch_merge_check PROPERTIES
-    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_merge_out;claslib_ppp_rtk_2ch_out"
-    LABELS            "regression;claslib;realtime"
+set_tests_properties(rtkrcv_rt_clas_2ch_merge_abs_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_merge_out;claslib_data"
+    LABELS            "absolute;claslib;realtime"
 )
 
 # ── rtkrcv RT CLAS lost subframe 1 (#406) ─────────────────────────────────────
@@ -3367,6 +3378,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3_abs_check
         --date 2019/08/27
         --tolerance 0.090
         --min-epochs 3240
+        --min-fix-rate 90
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_rtcm3.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )

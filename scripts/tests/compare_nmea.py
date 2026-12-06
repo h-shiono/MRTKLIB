@@ -8,10 +8,17 @@ Usage:
     python compare_nmea.py ref.nmea test.nmea
     python compare_nmea.py ref.nmea test.nmea --tolerance 0.10
     python compare_nmea.py ref.nmea test.nmea --tolerance 0.10 --skip-epochs 60 --plot
+    python compare_nmea.py --selftest
+
+--selftest runs the gates on synthetic solutions (no input files).
 """
 
 import argparse
+import contextlib
+import io
+import os
 import sys
+import tempfile
 
 import numpy as np
 from _geo import blh2xyz, nmea_to_deg, xyz2enu  # noqa: E402
@@ -188,7 +195,59 @@ def plot_results(metrics, output_path="compare_nmea_result.png"):
     print(f"  Plot saved: {output_path}")
 
 
+def selftest():
+    """Run the gates on synthetic solutions: each case must give the expected verdict."""
+
+    def write(path, n, dlat_min=0.0, quality=4):
+        with open(path, "w") as f:
+            for i in range(n):
+                body = (
+                    f"GNGGA,{i // 3600:02d}{i // 60 % 60:02d}{i % 60:02d}.00,"
+                    f"{3606.2180000 + dlat_min:.7f},N,14005.1790000,E,{quality},12,1.0,"
+                    "32.000,M,38.000,M,1.0,0000"
+                )
+                f.write(f"${body}*00\n")
+
+    # 1e-4 arc minute of latitude is 0.185 m
+    cases = [
+        ("same solution", (600, 0.0, 4), [], 0),
+        ("0.19 m off", (600, 1e-4, 4), [], 1),
+        ("fix lost", (600, 0.0, 5), [], 1),
+        ("first 10 % of the epochs", (60, 0.0, 4), [], 1),
+        ("7 of 600 epochs missing", (593, 0.0, 4), [], 1),
+        ("6 of 600 epochs missing", (594, 0.0, 4), [], 0),
+        ("6 missing, --max-missing 0", (594, 0.0, 4), ["--max-missing", "0"], 1),
+        ("inverse: solutions differ", (600, 1e-4, 4), ["--expect-min-rms", "0.002"], 0),
+        ("inverse: solutions match", (600, 0.0, 4), ["--expect-min-rms", "0.002"], 1),
+        ("inverse: differ, first 10 % only", (60, 1e-4, 4), ["--expect-min-rms", "0.002"], 1),
+    ]
+    failed = 0
+    argv = sys.argv
+    with tempfile.TemporaryDirectory() as tmp:
+        ref = os.path.join(tmp, "ref.nmea")
+        test = os.path.join(tmp, "test.nmea")
+        write(ref, 600)
+        for name, (n, dlat, quality), opts, expected in cases:
+            write(test, n, dlat, quality)
+            sys.argv = [argv[0], ref, test, *opts]
+            try:
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = main()
+            finally:
+                sys.argv = argv
+            ok = rc == expected
+            failed += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: exit {rc} (expected {expected})")
+    print("selftest: " + ("FAIL" if failed else "PASS"))
+    return 1 if failed else 0
+
+
 def main():
+    if "--selftest" in sys.argv[1:]:
+        return selftest()
     parser = argparse.ArgumentParser(description="Statistical comparison of NMEA GGA output files")
     parser.add_argument("ref", help="Reference NMEA file path")
     parser.add_argument("test", help="Test NMEA file path")
@@ -225,7 +284,7 @@ def main():
         default=None,
         help="Inverse mode: assert the two solutions DIFFER by at least this 3D RMS "
         "(metres), instead of asserting similarity. Overrides --tolerance and "
-        "--skip-fixrate for the pass/fail judgment.",
+        "--skip-fixrate for the pass/fail judgment; --max-missing still applies.",
     )
     args = parser.parse_args()
 
@@ -294,22 +353,32 @@ def main():
     if args.plot:
         plot_results(metrics)
 
+    # Missing epochs, for both modes: every other figure covers the common
+    # epochs only, so a shortened run would pass on them
+    max_missing = args.max_missing if args.max_missing is not None else metrics["n_ref"] // 100
+    missing_ok = metrics["n_missing"] <= max_missing
+    missing_msg = (
+        f"{'PASS' if missing_ok else 'FAIL'}: {metrics['n_missing']} reference epochs "
+        f"missing from test (threshold: {max_missing})"
+    )
+
     # Inverse mode: assert the solutions differ instead of matching.
     if args.expect_min_rms is not None:
-        if metrics["rms_3d"] >= args.expect_min_rms:
+        differ = metrics["rms_3d"] >= args.expect_min_rms
+        if differ:
             print(
                 f"PASS: 3D RMS ({metrics['rms_3d']:.6f} m) >= expected minimum "
                 f"({args.expect_min_rms:.6f} m) -- solutions differ as expected"
             )
-            print("\nRESULT: PASS")
-            return 0
         else:
             print(
                 f"FAIL: 3D RMS ({metrics['rms_3d']:.6f} m) < expected minimum "
                 f"({args.expect_min_rms:.6f} m) -- solutions unexpectedly match"
             )
-            print("\nRESULT: FAIL")
-            return 1
+        print(missing_msg)
+        passed = differ and missing_ok
+        print("\nRESULT: PASS" if passed else "\nRESULT: FAIL")
+        return 0 if passed else 1
 
     # Pass/Fail judgment
     passed = True
@@ -330,20 +399,9 @@ def main():
     else:
         print(f"PASS: Fix rate delta ({fix_delta:+.2f}%) within threshold")
 
-    # Criterion 3: the RMS covers common epochs only, so a shortened run would
-    # pass criterion 1
-    max_missing = args.max_missing if args.max_missing is not None else metrics["n_ref"] // 100
-    if metrics["n_missing"] > max_missing:
-        print(
-            f"FAIL: {metrics['n_missing']} reference epochs missing from test "
-            f"(threshold: {max_missing})"
-        )
-        passed = False
-    else:
-        print(
-            f"PASS: {metrics['n_missing']} reference epochs missing from test "
-            f"(threshold: {max_missing})"
-        )
+    # Criterion 3: missing reference epochs
+    print(missing_msg)
+    passed = passed and missing_ok
 
     if passed:
         print("\nRESULT: PASS")
