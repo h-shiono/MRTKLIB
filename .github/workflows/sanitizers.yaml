@@ -9,9 +9,27 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Three shards in parallel, each with its own build: together they are every
+  # test once. "vrs" and "other" split the non-real-time tests by the `vrs`
+  # label (the CLAS VRS-RTK runs are about half of the time under the
+  # sanitizers); a check and the run it reads carry the same label, so no
+  # check loses its producer. Measured on two runs of the unsplit job
+  # (2026-12-06, 4 vCPU): vrs 10 to 18 min, other 11 to 19 min, realtime 16 to
+  # 18 min of test time, where the single job took 40 and 60 min.
   asan-ubsan:
+    name: asan-ubsan (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: vrs
+            select: -L vrs -LE realtime
+          - name: other
+            select: -LE "vrs|realtime"
+          - name: realtime
+            select: -L realtime
 
     env:
       # Every report is fatal (-fno-sanitize-recover=all in the asan preset)
@@ -55,21 +73,24 @@ jobs:
         key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
 
     - name: Run tests
+      if: matrix.name != 'realtime'
       run: |
         mkdir -p san-logs
-        ctest --test-dir build-asan --output-on-failure -j4 -LE realtime
+        ctest --test-dir build-asan --output-on-failure -j4 ${{ matrix.select }}
 
     # Real-time replays (#671 S1): the verdict is the sanitizer report alone
-    # (next step). The replays pace against the wall clock, so their epoch and
+    # (the report check below). The replays pace against the wall clock, so their epoch and
     # fix gates are not valid on a loaded runner under the sanitizers: a
     # failed gate is a warning. handle_segv=2 keeps the sanitizer's SIGSEGV
     # handler in place of the one `mrtk run` installs, so an invalid access
     # is written to san-logs/ instead of ending the replay without a report.
     - name: Run real-time replays (sanitizer reports only)
+      if: matrix.name == 'realtime'
       env:
         ASAN_OPTIONS: detect_leaks=1:handle_segv=2:log_path=${{ github.workspace }}/san-logs/asan
       run: |
-        ctest --test-dir build-asan --output-on-failure -j4 -L realtime \
+        mkdir -p san-logs
+        ctest --test-dir build-asan --output-on-failure -j4 ${{ matrix.select }} \
           || echo "::warning::real-time replay gates failed under the sanitizers (not a verdict; the report check is)"
 
     - name: Check sanitizer reports
@@ -86,7 +107,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: sanitizer-reports
+        name: sanitizer-reports-${{ matrix.name }}
         path: san-logs/
         if-no-files-found: ignore
         retention-days: 14

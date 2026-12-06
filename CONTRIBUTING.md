@@ -120,8 +120,11 @@ the commit message.
 #### Sanitizer and coverage builds
 
 CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs
-every test there (`.github/workflows/sanitizers.yaml`); any sanitizer report
-fails the job. To reproduce a report locally:
+every test there (`.github/workflows/sanitizers.yaml`), as three parallel
+shards of one job (`-L vrs -LE realtime`, `-LE "vrs|realtime"`, `-L realtime`);
+any sanitizer report fails its shard. A test and the checks that read its
+output must carry the same `vrs` / `realtime` labels, or the check runs in a
+shard without its input. To reproduce a report locally:
 
 ```bash
 cmake --preset asan -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
@@ -129,9 +132,9 @@ cmake --build build-asan -j
 cd build-asan && ctest --output-on-failure -j8 -LE realtime
 ```
 
-The real-time replays (`-L realtime`) run in a second step, where only the
-sanitizer reports count: the replays pace against the wall clock, so their
-epoch and fix gates are not valid on a loaded runner under the sanitizers.
+In the real-time shard (`-L realtime`) only the sanitizer reports count: the
+replays pace against the wall clock, so their epoch and fix gates are not
+valid on a loaded runner under the sanitizers.
 Run them with `ASAN_OPTIONS=handle_segv=2:log_path=<dir>/asan` (and
 `UBSAN_OPTIONS=log_path=<dir>/ubsan`): `mrtk run` installs its own SIGSEGV
 handler, which would otherwise replace the sanitizer's, and its exit status
