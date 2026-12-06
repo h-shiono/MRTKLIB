@@ -1359,7 +1359,7 @@ static int convrnx_s(int sess, int format, rnxopt_t* opt, const char* file, char
  *                               ofile[8] SBAS log file    ("": no output)
  * return : status (1:ok,0:error,-1:abort)
  * notes  : the following members of opt are replaced by information in last
- *          converted RINEX: opt->tstart, opt->tend, opt->obstype, opt->nobs
+ *          converted RINEX: opt->tstart, opt->tend
  *          keywords in ofile[] are replaced by first observation date/time and
  *          station ID (%r)
  *          the order of wild-card expanded files must be in-order by time

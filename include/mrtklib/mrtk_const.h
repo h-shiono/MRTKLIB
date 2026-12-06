@@ -528,8 +528,8 @@ typedef struct event_tag {  /* orbit event list type */
 /**
  * @brief Convert a receiver log file to RINEX OBS / NAV and SBAS log files.
  * @param[in]     format  Receiver raw format (STRFMT_???)
- * @param[in,out] opt     RINEX options; tstart, tend, obstype and nobs are
- *                        replaced by those of the last converted RINEX
+ * @param[in,out] opt     RINEX options; tstart and tend are set to the first
+ *                        and last epoch of the last converted session
  * @param[in]     file    RTCM, receiver raw or RINEX file (wild-cards (*) are
  *                        expanded; the expanded files must be in time order)
  * @param[in,out] ofile   Output files, "" for no output: [0] OBS, [1] NAV,
