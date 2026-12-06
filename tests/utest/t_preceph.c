@@ -6,6 +6,21 @@
 
 #include "mrtklib/rtklib.h"
 
+/* The plot data files go to the directory given as the first argument
+ * (default: current directory). ctest passes one under the build tree, so a
+ * run does not write into the source tree (#723). */
+static const char* outdir = ".";
+
+static FILE* outopen(const char* name, const char* mode) {
+    char path[1024];
+    FILE* fp;
+
+    snprintf(path, sizeof(path), "%s/%s", outdir, name);
+    fp = fopen(path, mode);
+    assert(fp);
+    return fp;
+}
+
 static void dumpeph(peph_t* peph, int n) {
     char s[64];
     int i, j;
@@ -137,7 +152,7 @@ void utest4(void) {
     stat = peph2pos(time, 160, &nav, 0, rs, dts, &var);
     assert(!stat);
 
-    fp = fopen("testpeph1.out", "w");
+    fp = outopen("testpeph1.out", "w");
 
     sat = 4;
 
@@ -183,7 +198,7 @@ void utest5(void) {
         if (!(pcv = searchpcv(i + 1, "", time, &pcvs))) continue;
         nav.pcvs[i] = *pcv;
     }
-    fp = fopen("testpeph2.out", "w");
+    fp = outopen("testpeph2.out", "w");
 
     sat = 3;
 
@@ -200,6 +215,7 @@ void utest5(void) {
     printf("%s utest5 : OK\n", __FILE__);
 }
 int main(int argc, char** argv) {
+    if (argc > 1) outdir = argv[1];
     utest1();
     utest2();
     utest3();

@@ -6,6 +6,21 @@
 
 #include "mrtklib/rtklib.h"
 
+/* The plot data files go to the directory given as the first argument
+ * (default: current directory). ctest passes one under the build tree, so a
+ * run does not write into the source tree (#723). */
+static const char* outdir = ".";
+
+static FILE* outopen(const char* name, const char* mode) {
+    char path[1024];
+    FILE* fp;
+
+    snprintf(path, sizeof(path), "%s/%s", outdir, name);
+    fp = fopen(path, mode);
+    assert(fp);
+    return fp;
+}
+
 static void dumptec(const tec_t* tec, int n, int level) {
     const tec_t* p;
     char s[64];
@@ -147,8 +162,7 @@ void utest3(void) {
     time1 = epoch2time(ep1);
     readtec(file3, &nav, 0);
 
-    fp = fopen("testionex3.m", "w");
-    assert(fp);
+    fp = outopen("testionex3.m", "w");
 
     fprintf(fp, "tec=[\n");
     for (i = 90; i >= -90; i -= 2) {
@@ -166,8 +180,7 @@ void utest3(void) {
     fprintf(fp, "];\n");
     fclose(fp);
 
-    fp = fopen("testionex3.m", "a");
-    assert(fp);
+    fp = outopen("testionex3.m", "a");
 
     fprintf(fp, "rms=[\n");
     for (i = 90; i >= -90; i -= 2) {
@@ -202,8 +215,7 @@ void utest4(void) {
     time1 = epoch2time(ep1);
     readtec(file3, &nav, 0);
 
-    fp = fopen("testionex4.m", "w");
-    assert(fp);
+    fp = outopen("testionex4.m", "w");
 
     fprintf(fp, "tec=[\n");
     for (i = 0; i <= 86400 * 3; i += 30) {
@@ -220,6 +232,7 @@ void utest4(void) {
     printf("%s utest4 : OK\n", __FILE__);
 }
 int main(int argc, char** argv) {
+    if (argc > 1) outdir = argv[1];
     utest1();
     utest2();
     utest3();
