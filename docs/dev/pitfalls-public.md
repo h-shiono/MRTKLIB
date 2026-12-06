@@ -182,7 +182,10 @@ The plan is per solver (#600): `mrtk_apply_obsdef()` builds it into
 `prcopt_t.sigplan`, `postpos()` / `rtksvrstart()` copy it into their `nav_t`
 and into each decoder's `raw_t.nav` / `rtcm_t.nav`, and the slot lookups
 (`code2freq_idx()`, `freq_idx2freq_num()`, `freq_num2freq_idx()`,
-`freq_idx2ant_idx()`, `getcodepri()`) take that plan. Pass the `nav->sigplan`
+`freq_idx2ant_idx()`, `getcodepri()`) take that plan. For the CLAS engines
+(`mode = "ppp-rtk"` / `"vrs-rtk"`) it is the claslib layout, which
+`mrtk_apply_obsdef()` selects from the mode (#606); the SSR2OSR modes index
+CSSR signals and keep the list order. Pass the `nav->sigplan`
 of the solver or decoder at hand, not `NULL`: a `NULL` or never-built plan is the
 default layout, so a new decoder context or application `nav_t` that does not
 get the run's plan places observations in the wrong slots without any error.

@@ -575,14 +575,15 @@ static int startsvr(vt_t* vt) {
 
     /* signal plan (observation slot layout), as in mrtk post: the signals list
      * or pppsig (#184; not for igs, #135), built from the defaults on every
-     * start (#186), and for qzs-clas the claslib slot layout the CLAS engines
-     * address (#535). rtksvrstart() hands it to the solver and the decoders
-     * (#600). The nf and frequency pair it derives go to the server only; the
-     * shell options keep what the configuration says (save, restart). */
+     * start (#186), and for ppp-rtk / vrs-rtk the claslib slot layout the CLAS
+     * engines address (#535, chosen from the mode, #606). rtksvrstart() hands
+     * it to the solver and the decoders (#600). The nf and frequency pair it
+     * derives go to the server only; the shell options keep what the
+     * configuration says (save, restart). */
     nf0 = prcopt.nf;
     frq0[0] = prcopt.posopt[10];
     frq0[1] = prcopt.posopt[12];
-    mrtk_apply_obsdef(&prcopt, MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS);
+    mrtk_apply_obsdef(&prcopt, MRTK_OBSDEF_PPPSIG);
 
     /* read antenna file */
     readant(vt, &prcopt, &svr->nav);

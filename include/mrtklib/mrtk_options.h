@@ -135,7 +135,6 @@ void getsysopts(prcopt_t* popt, solopt_t* sopt, filopt_t* fopt);
 void setsysopts(const prcopt_t* prcopt, const solopt_t* solopt, const filopt_t* filopt);
 
 #define MRTK_OBSDEF_PPPSIG 0x1 /* apply prcopt.pppsig when no signals list is set */
-#define MRTK_OBSDEF_CLAS 0x2   /* claslib slot layout for correction = qzs-clas */
 #define MRTK_OBSDEF_NF_SET 0x4 /* opt->nf was given explicitly (mrtk post -f): keep it */
 
 /**
@@ -145,20 +144,24 @@ void setsysopts(const prcopt_t* prcopt, const solopt_t* solopt, const filopt_t* 
  * their nav_t and every decoder and RINEX reader of the run maps observation
  * codes to slots through (#600). Starts from the defaults, then applies the
  * signals list (prcopt.sigcfg) or, with MRTK_OBSDEF_PPPSIG and a correction
- * other than igs, the legacy pppsig selection. With MRTK_OBSDEF_CLAS and
- * correction = qzs-clas it applies the claslib PPP-RTK slot layout and the
- * claslib QZSS L1 code priority, which the CLAS engines address by slot.
- * With a signals list it then sets opt->nf to the highest slot (0-2) the
- * listed GPS / Galileo / QZSS bands occupy in that layout, unless nf was given
- * apart from the list (MRTK_OBSDEF_NF_SET, or an nf that differs from the
- * signal count), and resolves gps_frequency / qzs_frequency left unset
- * (auto): l1+l5 when the list has L5 but no L2, l1 when it has L1 only, the
- * claslib default (slot 1 = L2) otherwise.
+ * other than igs, the legacy pppsig selection.
+ *
+ * The CLAS engines own their layout (#606): for mode ppp-rtk or vrs-rtk the
+ * plan is the claslib slot layout (GPS / QZSS L1, L2, L5; Galileo E1, -, E5a)
+ * with the claslib QZSS L1 code priority, which those engines address by
+ * slot. The mode alone selects it; the SSR2OSR modes, which index CSSR
+ * signals and not slots, keep the list order. With a signals list the plan of
+ * a CLAS engine then sets opt->nf to the highest slot (0-2) the listed GPS /
+ * Galileo / QZSS bands occupy in that layout, unless nf was given apart from
+ * the list (MRTK_OBSDEF_NF_SET, or an nf that differs from the signal count),
+ * and resolves gps_frequency / qzs_frequency left unset (auto): l1+l5 when
+ * the list has L5 but no L2, l1 when it has L1 only, the claslib default
+ * (slot 1 = L2) otherwise.
  * Call it after resolve_correction() and before the options reach a solver;
  * loading options (getsysopts()) does not build the plan.
  *
- * @param[in,out] opt  Processing options (correction resolved)
- * @param[in] flags  MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS | MRTK_OBSDEF_NF_SET
+ * @param[in,out] opt  Processing options (mode set, correction resolved)
+ * @param[in] flags  MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_NF_SET
  */
 void mrtk_apply_obsdef(prcopt_t* opt, int flags);
 

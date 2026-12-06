@@ -137,7 +137,7 @@ int mrtk_post(int argc, char** argv) {
     filopt_t filopt = {""};
     gtime_t ts = {0}, te = {0};
     double tint = 0.0, es[] = {2000, 1, 1, 0, 0, 0}, ee[] = {2000, 12, 31, 23, 59, 59}, pos[3];
-    int i, j, n, ret, obsdef_flags = MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS;
+    int i, j, n, ret, obsdef_flags = MRTK_OBSDEF_PPPSIG;
     char *infile[MAXFILE], *outfile = "", *p;
     mrtk_ctx_t* ctx;
 
@@ -315,8 +315,9 @@ int mrtk_post(int argc, char** argv) {
         }
     }
     /* signal plan (observation slot layout): signals list or pppsig (not for
-     * igs, #135), the claslib slot layout for qzs-clas (#535); postpos() hands
-     * it to the solver and its readers (#600) */
+     * igs, #135), the claslib slot layout for the CLAS engines (#535, chosen
+     * from the mode, #606); postpos() hands it to the solver and its readers
+     * (#600) */
     mrtk_apply_obsdef(&prcopt, obsdef_flags);
     ret = postpos(ctx, ts, te, tint, 0.0, &prcopt, &solopt, &filopt, infile, n, outfile, "", "");
 
