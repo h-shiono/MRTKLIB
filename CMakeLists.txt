@@ -320,13 +320,22 @@ set(_UTEST_SOURCES
     t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
     t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
+# These write plot data files that no test reads: into the build tree, not
+# into their working directory, which is the source tree (#723).
+set(_UTEST_PLOT_WRITERS t_gloeph t_ionex t_preceph)
+set(_UTEST_PLOT_DIR ${CMAKE_BINARY_DIR}/utest_plot)
+file(MAKE_DIRECTORY ${_UTEST_PLOT_DIR})
 foreach(test IN LISTS _UTEST_SOURCES)
     add_executable(${test} ${_UTEST_DIR}/${test}.c)
     target_link_libraries(${test} PRIVATE mrtklib)
     # These tests check with assert(): keep it active in builds that define
     # NDEBUG (RelWithDebInfo, Release); -U comes after -D on the command line.
     target_compile_options(${test} PRIVATE -UNDEBUG)
-    add_test(NAME utest_${test} COMMAND ${test}
+    set(_utest_args "")
+    if(test IN_LIST _UTEST_PLOT_WRITERS)
+        set(_utest_args ${_UTEST_PLOT_DIR})
+    endif()
+    add_test(NAME utest_${test} COMMAND ${test} ${_utest_args}
              WORKING_DIRECTORY ${_UTEST_DIR})
     set_tests_properties(utest_${test} PROPERTIES LABELS "utest")
 endforeach()
