@@ -660,6 +660,16 @@ add_test(NAME utest_l6_route COMMAND utest_l6_route
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_l6_route PROPERTIES LABELS "utest")
 
+# RTK server initialization (#698): rtksvrnew() (fresh calloc block, left
+# unwritten) and rtksvrinit() on a block of any content give the same server.
+add_executable(utest_rtksvr_init ${_UTEST_DIR}/utest_rtksvr_init.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_rtksvr_init PRIVATE -std=c11)
+target_link_libraries(utest_rtksvr_init PRIVATE mrtklib)
+add_test(NAME utest_rtksvr_init COMMAND utest_rtksvr_init
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_rtksvr_init PROPERTIES LABELS "utest")
+
 # MADOCA-PPP L6E / L6D iono message assembly across a lost frame (#363), on
 # the utest_l6_route SBF fixtures.
 add_executable(utest_madoca_l6gap ${_UTEST_DIR}/utest_madoca_l6gap.c)
