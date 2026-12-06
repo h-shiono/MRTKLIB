@@ -12,7 +12,10 @@ solution if not given, so a lost tail would go unnoticed):
   6-27 m in this window;
 - at most --max-misfix fixed epochs with a horizontal error > 0.30 m;
 - no gap between solutions, or between the last one and --end, longer than
-  --max-gap s.
+  --max-gap s;
+- horizontal error of every epoch, Single included and before the first fix
+  too, <= --max-herr-any m: Single epochs whose SPP seed had failed were
+  written at the Earth's centre (#717).
 
 RT replay is not bit-reproducible, so there is no RMS gate. --report prints
 the metrics without gating; --selftest checks the gates on synthetic runs.
@@ -48,6 +51,7 @@ def read_gga(path, ref):
 
 def metrics(rows, end=None):
     m = {"epochs": len(rows)}
+    m["max_herr_any"] = max((r[2] for r in rows), default=0.0)
     fixed = [r for r in rows if r[1] == 4]
     if not fixed:
         return m
@@ -70,6 +74,10 @@ def gate(m, args):
     if "fix_rate" not in m:
         return ["no fixed solution"]
     fails = []
+    if m["max_herr_any"] > args.max_herr_any:
+        fails.append(
+            f"horizontal error {m['max_herr_any']:.1f} m > {args.max_herr_any} m (any epoch)"
+        )
     if m["fix_rate"] < args.min_fix:
         fails.append(f"fix rate {m['fix_rate']:.4f} < {args.min_fix}")
     if m["max_herr"] > args.max_herr:
@@ -104,6 +112,11 @@ def selftest(args):
         ("missing epochs", run(drop=(500, 520)), "gap"),
         ("lost tail", run(drop=(1140, 1200)), "gap"),
         ("never fixed", run(q=lambda t: 5), "no fixed"),
+        (
+            "Single at the Earth's centre",
+            run(q=lambda t: 1 if t < 5 else 4, herr=lambda t: 1.4e7 if t < 5 else 0.02),
+            "any epoch",
+        ),
     ]
     bad = 0
     for label, rows, want in cases:
@@ -122,6 +135,7 @@ def main():
     ap.add_argument("--min-fix", type=float, default=0.95)
     ap.add_argument("--max-herr", type=float, default=1.0)
     ap.add_argument("--max-misfix", type=int, default=0)
+    ap.add_argument("--max-herr-any", type=float, default=30.0)
     ap.add_argument("--max-gap", type=float, default=5.0)
     ap.add_argument("--report", action="store_true", help="print the metrics, no gating")
     ap.add_argument("--selftest", action="store_true")

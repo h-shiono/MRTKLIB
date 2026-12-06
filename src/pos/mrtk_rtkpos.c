@@ -2682,6 +2682,17 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     free(fcbosb);
 }
 
+/* The CLAS engines report SOLQ_SINGLE whenever they give no Fix or Float (no
+ * correction, no grid, filter reset or failure), leaving the single-point
+ * solution of this epoch in sol.rr. When that SPP failed (TDCP jump rejection
+ * included) there is none: sol.rr is zero before the first position (written
+ * as a fix at 90 deg S, -6378 km) or a stale earlier epoch, so nothing is
+ * output (#717). */
+static void drop_unseeded_single(rtk_t* rtk, int sppok) {
+    if (!sppok && rtk->sol.stat == SOLQ_SINGLE) {
+        rtk->sol.stat = SOLQ_NONE;
+    }
+}
 /* precise positioning ---------------------------------------------------------
  * input observation data and navigation message, compute rover position by
  * precise positioning
@@ -2744,7 +2755,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     prcopt_t* opt = &rtk->opt;
     sol_t solb = {{0}};
     gtime_t time;
-    int i, nu, nr[2] = {0};
+    int i, nu, nr[2] = {0}, sppok;
     char msg[128] = "";
 
     trace(ctx, 3, "rtkpos  : time=%s n=%d\n", time_str(obs[0].time, 3), n);
@@ -2815,7 +2826,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
                 }
             }
         }
-        if (!pntpos(ctx, obs, nu, nav, &sppopt, &rtk->sol, NULL, rtk->ssat, msg)) {
+        if (!(sppok = pntpos(ctx, obs, nu, nav, &sppopt, &rtk->sol, NULL, rtk->ssat, msg))) {
             errmsg(rtk, "point pos error (%s)\n", msg);
 
             if (!rtk->opt.dynamics) {
@@ -2857,6 +2868,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
                 rtk->sol.ns = (uint8_t)nobs;
             }
         }
+        drop_unseeded_single(rtk, sppok);
         outsolstat(rtk);
         return 1;
     }
@@ -2865,6 +2877,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
         ppp_rtk_pos(rtk, obs, nu, nav);
+        drop_unseeded_single(rtk, sppok);
         outsolstat(rtk);
         return 1;
     }
@@ -2874,6 +2887,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
         relposvrs(rtk, obs, nu, nr, nav);
+        drop_unseeded_single(rtk, sppok);
         if (opt->floatcnt > 0 && rtk->sol.stat == SOLQ_FLOAT) {
             if (++floatcnt > opt->floatcnt) {
                 trace(ctx, 1, "float status continued than %d epoch: filter reset.\n", opt->floatcnt);

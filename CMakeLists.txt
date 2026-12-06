@@ -2239,14 +2239,15 @@ set_tests_properties(claslib_ppp_rtk_2ch_merge_diff_check PROPERTIES
 # SNR mask is applied on the CLAS PPP-RTK and VRS paths (#479): a 45 dBHz
 # mask must remove satellites from the 2019/239 solutions. Before the fix the
 # C/N0 was scaled by claslib's 0.25 dBHz unit and the mask never rejected
-# there. PPP-RTK also loses satellites through the SPP seed mask (correct
-# unit), so its threshold sits between the two: mean nsat drop 3.11 before
-# the fix, 5.35 after; VRS 0.00 before, 3.12 after.
+# there. Mean nsat drop over the written epochs: PPP-RTK 0.00 before the
+# fix, 3.12 after; VRS 0.00 before, 3.12 after. (PPP-RTK measured 3.11 /
+# 5.35 until #717: the 164 epochs whose SPP seed failed under the mask were
+# written as Single with 0 satellites and counted.)
 foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     if(_snrcase STREQUAL "ppp_rtk")
         set(_snrconf rnx2rtkp.toml)
         set(_snrcorr ${_CLSDATA}/2019239Q.l6)
-        set(_snrdrop 4.0)
+        set(_snrdrop 2.0)
         set(_snrlabel ppp-rtk)
     else()
         set(_snrconf rnx2rtkp_vrs.toml)
@@ -3129,6 +3130,10 @@ set_tests_properties(rtkrcv_rt_clas PROPERTIES
 # 30 s, and the 3D RMS against the twin went from 2.7 cm to 16.0 cm.
 # Measured 2026-12-06 on a 12-core Mac, undisturbed / disturbed replay:
 # 1 sigma 3.1 / 3.1 cm, 95 % 4.7 / 5.0 cm, fix rate 98.72 / 97.69 %.
+# --max-error bounds every epoch, Single included, which the percentiles do
+# not see: Single epochs whose SPP seed had failed were written at the
+# Earth's centre (#717, 2D error 37.6 km). Single epochs reach 1.9 m here,
+# 5.2 m in the merged replay.
 add_test(NAME rtkrcv_rt_clas_abs_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
         --f5 ${_F5_0627_2019}
@@ -3136,6 +3141,7 @@ add_test(NAME rtkrcv_rt_clas_abs_check
         --tolerance 0.090
         --min-epochs 3240
         --min-fix-rate 90
+        --max-error 30
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3286,6 +3292,7 @@ add_test(NAME rtkrcv_rt_clas_2ch_merge_abs_check
         --tolerance 0.120
         --min-epochs 3240
         --min-fix-rate 90
+        --max-error 30
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3389,6 +3396,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3_abs_check
         --tolerance 0.090
         --min-epochs 3240
         --min-fix-rate 90
+        --max-error 30
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_rtcm3.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -4761,6 +4769,10 @@ set_tests_properties(handover_dataset_check PROPERTIES
 # bit-reproducible, so no RMS). Thresholds: see the per-test comments.
 set(_HO_TEMPLATE ${CMAKE_SOURCE_DIR}/tests/data/handover/rtkrcv_handover.toml.in)
 set(_CHECK_HO    ${CMAKE_SOURCE_DIR}/scripts/tests/check_handover.py)
+# CR-G5 antenna reference point (tests/data/handover/README.md); check_handover.py
+# bounds the horizontal error of every epoch against it (#717), the post
+# windows' absolute checks gate the percentiles.
+set(_HO_TRUTH_LLH 35.666341805,139.792211221,59.7614)
 
 function(_handover_rt name case port rover corr overrides check_args)
     if(corr)
@@ -4788,7 +4800,8 @@ function(_handover_rt name case port rover corr overrides check_args)
         LABELS            "regression;realtime;handover;claslib")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
     add_test(NAME rtkrcv_handover_${name}_check
-        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args})
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args}
+            --llh ${_HO_TRUTH_LLH})
     set_tests_properties(rtkrcv_handover_${name}_check PROPERTIES
         FIXTURES_REQUIRED "rtkrcv_handover_${name}_out;handover_data"
         LABELS            "regression;realtime;handover;claslib")
@@ -4866,7 +4879,8 @@ function(_handover_post case l6_merge check_args)
         LABELS            "regression;handover;claslib;ppp-rtk")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
     add_test(NAME post_handover_${case}_check
-        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args})
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args}
+            --llh ${_HO_TRUTH_LLH})
     set_tests_properties(post_handover_${case}_check PROPERTIES
         DEPENDS           post_handover_${case}
         FIXTURES_REQUIRED handover_data
@@ -4955,7 +4969,6 @@ set_tests_properties(post_handover_mcla_o_qzs_l1l5_sat_usage_check PROPERTIES
 # d9c_m 4.2 / 4.7 cm, d9c_s 14.3 / 15.7, mcla_a 12.8 / 14.6, mcla_e 11.2 / 12.3,
 # mcla_o 5.4 / 7.1 (mostly vertical). Tolerance 0.25 m 3D 1 sigma for all
 # (largest measured + ~10 cm), as for the F9P case.
-set(_HO_TRUTH_LLH 35.666341805,139.792211221,59.7614)
 foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
     add_test(NAME post_handover_${_case}_abs_check
         COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}

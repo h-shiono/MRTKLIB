@@ -56,6 +56,9 @@ Options
     --ttff-v FLOAT      TTFF vertical bound in metres (default 0.50)
     --hold FLOAT        Seconds the TTFF / convergence criteria must hold (300)
     --skip-epochs INT   Skip N initial epochs
+    --max-error FLOAT   Fail when any evaluated epoch is farther than this (metres,
+                        2D or 3D as --use-3d): the percentiles do not see a few
+                        far-off epochs, such as a solution at the Earth's centre
     --use-3d            Evaluate pass/fail on 3D error instead of 2D horizontal
     --plot              Generate ENU error time-series plot
 """
@@ -260,6 +263,13 @@ def main():  # noqa: D103
         help="Require a fix rate (GGA quality 4) >= this percent",
     )
     p.add_argument(
+        "--max-error",
+        type=float,
+        default=None,
+        help="Fail when the error of any evaluated epoch (all qualities, after --skip-epochs) "
+        "exceeds this, in metres (2D, or 3D with --use-3d)",
+    )
+    p.add_argument(
         "--use-3d",
         action="store_true",
         help="Evaluate pass/fail on 3D error (default: 2D horizontal)",
@@ -379,6 +389,7 @@ def main():  # noqa: D103
     print(f"    RMS    : {m['rms_3d'] * 100:8.3f} cm")
     print(f"    1σ     : {m['p68_3d'] * 100:8.3f} cm")
     print(f"    95%    : {m['p95_3d'] * 100:8.3f} cm")
+    print(f"    Max    : {m['max_3d'] * 100:8.3f} cm")
     print()
     print(f"  Fix rate : {m['fix_rate']:.2f}%  (GGA quality = 4: RTK fixed)")
     print(f"  Ref prec : {ref_precision * 100:.3f} cm  ({ref_label})")
@@ -425,6 +436,14 @@ def main():  # noqa: D103
         rel = ">=" if ok_fix else "<"
         print(f"{tag} [fix-rate]: {m['fix_rate']:.2f}% {rel} min {args.min_fix_rate:.2f}%")
         passed = passed and ok_fix
+
+    if args.max_error is not None:
+        max_err = m["max_3d"] if args.use_3d else m["max_2d"]
+        ok_max = max_err <= args.max_error
+        tag = "PASS" if ok_max else "FAIL"
+        rel = "<=" if ok_max else ">"
+        print(f"{tag} [max-error]: {max_err:.3f} m {rel} max {args.max_error:.3f} m")
+        passed = passed and ok_max
 
     if args.min_epochs is not None:
         ok_n = m["n"] >= args.min_epochs
