@@ -13,7 +13,7 @@ The decoders read receiver streams, correction streams and files that the librar
 |---|---|---|
 | `rtcm3`, `rtcm2` | RTCM 3, RTCM 2 | `input_rtcm3()`, `input_rtcm2()` + `decode_rtcm2()` |
 | `ubx`, `sbf`, `oem4`, `oem3`, `javad`, `binex`, `nvs`, `stq`, `ss2`, `cres`, `rt17`, `dgs`, `qgc` | receiver raw formats | `input_raw()` |
-| `clas` | CLAS L6 Compact SSR | `clas_input_cssr()` + `clas_decode_msg()` |
+| `clas` | CLAS L6 Compact SSR | `clas_input_cssr()` + `clas_decode_msg()`; for a network chosen by the first input byte also the bank read, `clas_bank_get_close()` + `clas_update_global()` + `clas_check_grid_status()` |
 | `l6e`, `l6d` | MADOCA-PPP L6E, L6D ionosphere | `input_qzssl6e()`, `input_qzssl6d()` |
 | `has` | Galileo HAS | `has_input_page()`, `has_input_msg()` |
 | `b2b` | BeiDou PPP-B2b | `b2b_input_msg()` |
@@ -51,7 +51,8 @@ The `fuzz` preset turns off one UBSan check, `float-cast-overflow`. A damaged ti
 
 - A read past the end of a frame that stays inside the decoder's buffer (`raw_t.buff` is 16 KB, `rtcm_t.buff` 1200 bytes): the sanitizer reports only accesses outside the allocation. Such a read returns bytes of an earlier frame; it is found by reading the code, not by fuzzing.
 - A wrong value that does not crash. The harnesses do not check what a decoder outputs.
-- The CLAS target is slow (about 30 inputs per second): `clas_ctx_init()` clears 210 MB of correction banks for every input (#329).
+- A size that no seed has, when reaching it takes no new branch. The CLAS seeds cut from the test data have masks of at most 20 satellites, and the fuzzer never reported the shift by 32 or more that a mask of more than 32 satellites caused, a defect already known (#545). A seed built for that size showed the defect on its first run. `tests/fuzz/gen_clas_seeds.py` writes the `synth_*` seeds of the CLAS corpus: masks of 33, 40 and 64 satellites, network masks at and above the 32 satellites the per-network arrays hold, a mask with every signal of the code tables, and a full epoch of 64 satellites. When a decoder has an array sized by a count on the wire, check that a seed carries the largest count.
+- The CLAS paths outside the harness: the L6 demultiplexer (`clas_route_l6frame()`, covered by `utest_t_clas_route`), the frame-time gap check (`clas_set_l6tag()`), the file readers of `mrtk post` (`clas_input_cssrf()`, `mrtk_clas_l6seq.c`) and the separate parser of `mrtk dump --parse` (`apps/dumpcssr/cssr_parse.c`).
 
 ## When the fuzzer finds a crash
 
@@ -63,7 +64,7 @@ If the fix changes the output for valid data, it gets its own issue (#671).
 
 ## Seeds
 
-The seeds are single frames, or the first records, of the test data: one frame per message type from the RTKLIB sample streams (`tests/data/rtklib/rcvraw`), the receiver captures of the regression datasets (SBF, UBX, DGS, QGC), the L6 files of the CLAS and MADOCA tests, and HAS pages, PPP-B2b messages and PVS messages cut from the SBF captures. BINEX frames come from the CLAS test captures. SkyTraq, NVS and RT17 have no sample data: their seeds are one zero-filled frame per message id. `tests/fuzz/corpus/README.md` lists the source of every seed directory. A seed directory stays well under 1 MB.
+The seeds are single frames, or the first records, of the test data: one frame per message type from the RTKLIB sample streams (`tests/data/rtklib/rcvraw`), the receiver captures of the regression datasets (SBF, UBX, DGS, QGC), the L6 files of the CLAS and MADOCA tests, and HAS pages, PPP-B2b messages and PVS messages cut from the SBF captures. BINEX frames come from the CLAS test captures. SkyTraq, NVS and RT17 have no sample data: their seeds are one zero-filled frame per message id. The `synth_*` seeds of `clas` are generated (see above), and its `*_net<N>` seeds are the 30-frame seeds with the first byte set to read the bank of network N. `tests/fuzz/corpus/README.md` lists the source of every seed directory. A seed directory stays well under 1 MB.
 
 ## Adding a decoder
 
