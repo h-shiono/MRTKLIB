@@ -602,7 +602,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
         }
         /* route an L6D MADOCA-PPP ionospheric frame (SBF/UBX, ret==16) to the
          * per-PRN iono decoder; on a completed message copy the decoded region
-         * into nav.pppiono->re[rid], exactly as update_qzssl6d() does in
+         * into nav.pppiono (region rid), exactly as update_qzssl6d() does in
          * mrtk_postpos.c. The decoder slot comes from the L6 PRN table
          * (PRN 200/201); the L6 header PRN is at frame byte 4. */
         if (svr->mdciono && ret == 16 && l6_container(svr->format[index])) {
@@ -634,7 +634,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
                         if (input_qzssl6d(&svr->mdciono[j], svr->rtcm[index].buff[k]) == 10 &&
                             svr->mdciono[j].re.rvalid) {
                             int rid = svr->mdciono[j].rid;
-                            svr->nav.pppiono->re[rid] = svr->mdciono[j].re;
+                            pppiono_set_region(svr->nav.pppiono, rid, &svr->mdciono[j].re);
                             svr->mdciono[j].re.rvalid = 0;
                             for (a = 0; a < MIONO_MAX_ANUM; a++) {
                                 svr->mdciono[j].re.area[a].avalid = 0;
@@ -1242,7 +1242,7 @@ extern void rtksvrfree(rtksvr_t* svr) {
     }
     /* pppiono is allocated by rtksvrstart only for RT MADOCA-PPP PPP-AR/IONO;
      * rtksvrfree frees nav arrays individually (it does not call freenav). */
-    free(svr->nav.pppiono);
+    pppiono_free(svr->nav.pppiono);
     svr->nav.pppiono = NULL;
 }
 /* lock/unlock rtk server ------------------------------------------------------
@@ -1484,7 +1484,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         free(svr->mdciono);
         svr->mdciono = NULL;
     }
-    free(svr->nav.pppiono);
+    pppiono_free(svr->nav.pppiono);
     svr->nav.pppiono = NULL;
 
     /* initialize MADOCA-PPP L6D ionospheric augmentation contexts for real-time

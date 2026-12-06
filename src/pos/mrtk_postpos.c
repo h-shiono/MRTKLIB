@@ -502,7 +502,7 @@ static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
 
         /* update QZSS L6D MADOCA-PPP ionospheric corrections */
         if (mdcl6d[n].re.rvalid) {
-            navs.pppiono->re[mdcl6d[n].rid] = mdcl6d[n].re;
+            pppiono_set_region(navs.pppiono, mdcl6d[n].rid, &mdcl6d[n].re);
             mdcl6d[n].re.rvalid = 0;
             for (i = 0; i < MIONO_MAX_ANUM; i++) {
                 mdcl6d[n].re.area[i].avalid = 0;
