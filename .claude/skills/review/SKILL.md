@@ -1,13 +1,20 @@
 ---
 name: review
-description: "Review the staged diff before a commit. Runs the algorithm-safety agent, then the checks that are not about math (docstrings, debug output, build flags, commit message, unrelated files). Use when the user asks for a review of what is about to be committed."
+description: "Review the staged diff before a commit, or a given range. Runs the algorithm-safety agent, then the checks that are not about math (docstrings, debug output, build flags, commit message, unrelated files). Use when the user asks for a review of what is about to be committed."
+argument-hint: "[git range or path; default: the staged diff]"
 ---
 
-Review the staged diff (`git diff --cached`) before it is committed. If nothing is staged, say so and review `git diff` instead.
+Decide first which diff is under review, and say it in the report:
+
+- the range or path in `$ARGUMENTS`, when one is given (for a whole branch: `origin/develop...HEAD`);
+- otherwise the staged diff (`git diff --cached`);
+- when nothing is staged, the working-tree diff (`git diff`), and say that nothing was staged.
+
+If that diff is empty, stop: there is nothing to review, and an empty diff must not be reported as safe. Every step below is about this one diff.
 
 ## 1. Algorithm safety
 
-If the diff touches code (anything under `src/`, `include/`, `apps/`, or a tolerance in `CMakeLists.txt` or `tests/`), run the `algorithm-safety` agent on the staged diff and carry its verdict and findings into the report unchanged. Do not repeat its checks here. A diff of documentation only skips this step: say that it was skipped and why.
+If the diff touches code (anything under `src/`, `include/`, `apps/`, or a tolerance in `CMakeLists.txt` or `tests/`), run the `algorithm-safety` agent on that same diff and carry its verdict and findings into the report unchanged. Give the agent the exact command that produces the diff (`git diff --cached`, `git diff`, or `git diff <range>`); its default is the staged diff, which is the wrong one in the other two cases. Do not repeat its checks here. A diff of documentation only skips this step: say that it was skipped and why.
 
 ## 2. Checks that are not about math
 
@@ -30,7 +37,7 @@ Quote the rule in a few words when flagging; do not cite it by a list position, 
 
 ```
 REVIEW: <SAFE TO COMMIT | REVIEW NEEDED | DO NOT COMMIT>
-Diff: <N files, +A -D>, algorithm-safety: <verdict | skipped (docs only)>
+Diff: <staged | working tree (nothing staged) | range>, <N files, +A -D>, algorithm-safety: <verdict | skipped (docs only)>
 
 Blocking:
 - <file>:<line> <what> (<rule in a few words>)

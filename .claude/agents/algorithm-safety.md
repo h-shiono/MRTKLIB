@@ -9,7 +9,7 @@ You review a diff of MRTKLIB and report whether it changes positioning behaviour
 
 ## Input
 
-One of: the staged diff (`git diff --cached`), a range (`git diff <base>..<head>`), or a path to review. If the caller gives none, use the staged diff, and say so.
+One of: the staged diff (`git diff --cached`), a range (`git diff <base>..<head>`), or a path to review. If the caller gives none, use the staged diff, and say so. If the diff you were given, or that default, is empty, report that it is empty and give no verdict: `SAFE` is a statement about code that was read.
 
 Read enough of the surrounding code to judge each hunk: a diff line alone rarely shows which array is indexed or which plan is in force. Use `git` and `grep` through the shell for reading only. Do not edit, create or delete any file, and do not run the tests.
 
