@@ -123,6 +123,7 @@ nav:
     - CLAS SSR Orbit / Clock Validity: design/clas-ssr-validity.md
   - Releases:
     - Changelog: releases/changelog.md
+    - v0.7.20: releases/release-notes-v0.7.20.md
     - v0.7.19: releases/release-notes-v0.7.19.md
     - v0.7.18: releases/release-notes-v0.7.18.md
     - v0.7.17: releases/release-notes-v0.7.17.md
