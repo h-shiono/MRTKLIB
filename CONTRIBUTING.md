@@ -278,6 +278,16 @@ the change is needed, especially for algorithm changes or subtle bug fixes.
 
 ---
 
+## Working with Claude Code
+
+Nothing in this section applies if you do not use [Claude Code](https://claude.com/claude-code): `.claude/` is then a directory of text files, and `ctest` works as before.
+
+The repository carries a shared Claude Code configuration under `.claude/`: `settings.json` (permission rules and one hook), `hooks/guard_bash.py`, agents and skills. `CLAUDE.md` section 10 describes them. Everything else under `.claude/` is ignored by git.
+
+- **Before you pull, move your own files out of the way.** Until v0.7.20 the whole of `.claude/` was ignored, so you may keep a `settings.json`, agents or commands of your own there. Git treats ignored files as expendable: when a pull brings a tracked file to the same path, yours is overwritten without a warning. Copy them elsewhere first, then put personal rules into `.claude/settings.local.json`, which stays ignored, or into your user-level `~/.claude/`.
+- **What the shared hook does in a session.** It refuses a `ctest` that does not go through `scripts/tools/run_exclusive.sh` (listing with `ctest -N` passes), `--no-verify` and `--no-gpg-sign`, a push to `main`, and `gh pr merge`, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to you. The hook needs `python3` on `PATH`.
+- **Containers and cloud sessions.** A fresh Linux machine has neither the Python environment of the test scripts nor the pinned formatters. `scripts/tools/setup_worktree.sh --install` sets up both, with or without `uv`; run it from the repository root. For Claude Code on the web, put that line into the environment's setup script. The formatters land in `~/.local/bin`, which must be on `PATH`.
+
 ## Pull request process
 
 ### 1. Open the PR against `develop`
