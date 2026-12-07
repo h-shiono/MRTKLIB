@@ -10,7 +10,20 @@ name: Formatter Check
 # deliberate change that reformats the codebase — do it in its own PR, and
 # update the taplo checksum below.
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  # Pull requests run on the pull_request event only; a push runs CI on the
+  # integration branches alone, so a PR branch is not built twice per commit.
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a PR cancels its older run. Other runs get a group per commit:
+# a shared group would still drop a waiting develop / main run when the next
+# merge queues, and every merge must keep its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
