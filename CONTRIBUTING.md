@@ -115,7 +115,51 @@ cd build && ctest --output-on-failure -j16   # measured on 8 cores; adjust for y
 
 All tests must pass before you open a PR. If your change makes a test
 fail intentionally, update the test in the same commit and explain why in
-the commit message.
+the commit message. When you add a check or change a tolerance, size it by
+[`docs/dev/test-gates.md`](docs/dev/test-gates.md).
+
+Only one test run should be active on a machine at a time: the real-time
+replay tests share console ports and are sensitive to CPU load, and the
+fixtures extract and delete data under `tests/data/`. If you work in more
+than one checkout or terminal, start the run through the lock wrapper, which
+waits for a run already in progress:
+
+```bash
+scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16
+```
+
+A new `git worktree` has no Python environment for the test scripts.
+`scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
+checks the pinned formatter versions.
+
+#### Sanitizer and coverage builds
+
+CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs
+every test there (`.github/workflows/sanitizers.yaml`), as six parallel
+shards of one job: the label groups `-L vrs -LE realtime`, `-LE "vrs|realtime"`
+and `-L realtime`, each cut in two by a test-name regex (`-R` / `-E`, the
+`SPLIT_*` variables of the workflow). Any sanitizer report fails its shard. A test and the checks that read its
+output must carry the same `vrs` / `realtime` labels, or the check runs in a
+shard without its input. To reproduce a report locally:
+
+```bash
+cmake --preset asan -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+cmake --build build-asan -j
+cd build-asan && ctest --output-on-failure -j8 -LE realtime
+```
+
+In the real-time shard (`-L realtime`) only the sanitizer reports count: the
+replays pace against the wall clock, so their epoch and fix gates are not
+valid on a loaded runner under the sanitizers.
+Run them with `ASAN_OPTIONS=handle_segv=2:log_path=<dir>/asan` (and
+`UBSAN_OPTIONS=log_path=<dir>/ubsan`): `mrtk run` installs its own SIGSEGV
+handler, which would otherwise replace the sanitizer's, and its exit status
+does not reach CTest, so the report files are the result.
+
+The `coverage` preset (`build-coverage/`) is the gcov build that the
+coverage job measures on `develop`. Both presets multiply every test
+`TIMEOUT` (`MRTK_TEST_TIMEOUT_SCALE`), since instrumented runs are slower.
+The coverage job leaves the real-time replays out.
 
 #### Test datasets
 
@@ -175,7 +219,7 @@ unset (precedence: Workspace > User > Default).
 
 ### 4. Follow the coding standards
 
-Project-wide rules are in [CLAUDE.md §4](CLAUDE.md). The headline items:
+Project-wide rules are in [CLAUDE.md §5](CLAUDE.md) (coding standards) and §3 (hard rules). The headline items:
 
 - **No drive-by math changes.** Do not alter GNSS algorithms, matrix
   operations, or physical constants as part of unrelated work. Isolate
@@ -234,6 +278,16 @@ Keep the subject line under ~72 characters. Use the body to explain *why*
 the change is needed, especially for algorithm changes or subtle bug fixes.
 
 ---
+
+## Working with Claude Code
+
+Nothing in this section applies if you do not use [Claude Code](https://claude.com/claude-code): `.claude/` is then a directory of text files, and `ctest` works as before.
+
+The repository carries a shared Claude Code configuration under `.claude/`: `settings.json` (permission rules and one hook), `hooks/guard_bash.py`, agents and skills. `CLAUDE.md` section 10 describes them. Everything else under `.claude/` is ignored by git.
+
+- **Before you pull, move your own files out of the way.** Until v0.7.20 the whole of `.claude/` was ignored, so you may keep a `settings.json`, agents or commands of your own there. Git treats ignored files as expendable: when a pull brings a tracked file to the same path, yours is overwritten without a warning. Copy them elsewhere first, then put personal rules into `.claude/settings.local.json`, which stays ignored, or into your user-level `~/.claude/`.
+- **What the shared hook does in a session.** It refuses a `ctest` that does not go through `scripts/tools/run_exclusive.sh` (listing with `ctest -N` passes), `--no-verify` and `--no-gpg-sign`, a push to `main`, and `gh pr merge`, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to you. The hook needs `python3` on `PATH`.
+- **Containers and cloud sessions.** A fresh Linux machine has neither the Python environment of the test scripts nor the pinned formatters. `scripts/tools/setup_worktree.sh --install` sets up both, with or without `uv`; run it from the repository root. For Claude Code on the web, put that line into the environment's setup script. The formatters land in `~/.local/bin`, which must be on `PATH`.
 
 ## Pull request process
 

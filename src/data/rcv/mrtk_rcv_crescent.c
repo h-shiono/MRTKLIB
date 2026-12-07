@@ -276,7 +276,8 @@ static int decode_cresraw2(raw_t* raw) {
     gtime_t time;
     double tow, tows, toff = 0.0, cp[2] = {0}, pr1, pr[2] = {0}, dop[2] = {0}, snr[2] = {0};
     double freq[2] = {FREQ1, FREQ2};
-    int i, j, n = 0, prn, sat, week, lli[2] = {0};
+    static const uint8_t codes[2] = {CODE_L1C, CODE_L2P};
+    int i, j, f, n = 0, prn, sat, week, lli[2] = {0};
     uint32_t word1, word2, word3, sc, sn;
     uint8_t* p = raw->buff + 8;
 
@@ -375,19 +376,22 @@ static int decode_cresraw2(raw_t* raw) {
         raw->obs.data[n].time = time;
         raw->obs.data[n].sat = sat;
         for (j = 0; j < NFREQ; j++) {
-            if (j == 0 || (j == 1 && i < 12)) {
-                raw->obs.data[n].P[j] = pr[j] == 0.0 ? 0.0 : pr[j] - toff;
-                raw->obs.data[n].L[j] = cp[j] == 0.0 ? 0.0 : cp[j] - toff * freq[j] / CLIGHT;
-                raw->obs.data[n].D[j] = -(float)dop[j];
-                raw->obs.data[n].SNR[j] = (uint16_t)(snr[j] / SNR_UNIT + 0.5);
-                raw->obs.data[n].LLI[j] = (uint8_t)lli[j];
-                raw->obs.data[n].code[j] = j == 0 ? CODE_L1C : CODE_L2P;
-            } else {
-                raw->obs.data[n].L[j] = raw->obs.data[n].P[j] = 0.0;
-                raw->obs.data[n].D[j] = 0.0;
-                raw->obs.data[n].SNR[j] = raw->obs.data[n].LLI[j] = 0;
-                raw->obs.data[n].code[j] = CODE_NONE;
+            raw->obs.data[n].L[j] = raw->obs.data[n].P[j] = 0.0;
+            raw->obs.data[n].D[j] = 0.0;
+            raw->obs.data[n].SNR[j] = raw->obs.data[n].LLI[j] = 0;
+            raw->obs.data[n].code[j] = CODE_NONE;
+        }
+        /* each band at its slot in the signal plan, dropped without one (P-20, #649) */
+        for (j = 0; j < (i < 12 ? 2 : 1); j++) {
+            if ((f = code2freq_idx(satsys(sat, NULL), codes[j], &raw->nav.sigplan)) < 0 || f >= NFREQ) {
+                continue;
             }
+            raw->obs.data[n].P[f] = pr[j] == 0.0 ? 0.0 : pr[j] - toff;
+            raw->obs.data[n].L[f] = cp[j] == 0.0 ? 0.0 : cp[j] - toff * freq[j] / CLIGHT;
+            raw->obs.data[n].D[f] = -(float)dop[j];
+            raw->obs.data[n].SNR[f] = (uint16_t)(snr[j] / SNR_UNIT + 0.5);
+            raw->obs.data[n].LLI[f] = (uint8_t)lli[j];
+            raw->obs.data[n].code[f] = codes[j];
         }
         n++;
     }
@@ -501,7 +505,8 @@ static int decode_cresgloraw(raw_t* raw) {
     gtime_t time;
     double tow, tows, toff = 0.0, cp[2] = {0}, pr1, pr[2] = {0}, dop[2] = {0}, snr[2] = {0};
     double freq[2];
-    int i, j, n = 0, prn, sat, week, lli[2] = {0};
+    static const uint8_t codes[2] = {CODE_L1C, CODE_L2P};
+    int i, j, f, n = 0, prn, sat, week, lli[2] = {0};
     uint32_t word1, word2, word3, sc, sn;
     uint8_t* p = raw->buff + 8;
 
@@ -605,19 +610,22 @@ static int decode_cresgloraw(raw_t* raw) {
         raw->obs.data[n].time = time;
         raw->obs.data[n].sat = sat;
         for (j = 0; j < NFREQ; j++) {
-            if (j == 0 || (j == 1 && i < 12)) {
-                raw->obs.data[n].P[j] = pr[j] == 0.0 ? 0.0 : pr[j] - toff;
-                raw->obs.data[n].L[j] = cp[j] == 0.0 ? 0.0 : cp[j] - toff * freq[j] / CLIGHT;
-                raw->obs.data[n].D[j] = -(float)dop[j];
-                raw->obs.data[n].SNR[j] = (uint16_t)(snr[j] / SNR_UNIT + 0.5);
-                raw->obs.data[n].LLI[j] = (uint8_t)lli[j];
-                raw->obs.data[n].code[j] = j == 0 ? CODE_L1C : CODE_L2P;
-            } else {
-                raw->obs.data[n].L[j] = raw->obs.data[n].P[j] = 0.0;
-                raw->obs.data[n].D[j] = 0.0;
-                raw->obs.data[n].SNR[j] = raw->obs.data[n].LLI[j] = 0;
-                raw->obs.data[n].code[j] = CODE_NONE;
+            raw->obs.data[n].L[j] = raw->obs.data[n].P[j] = 0.0;
+            raw->obs.data[n].D[j] = 0.0;
+            raw->obs.data[n].SNR[j] = raw->obs.data[n].LLI[j] = 0;
+            raw->obs.data[n].code[j] = CODE_NONE;
+        }
+        /* each band at its slot in the signal plan, dropped without one (P-20, #649) */
+        for (j = 0; j < 2; j++) {
+            if ((f = code2freq_idx(SYS_GLO, codes[j], &raw->nav.sigplan)) < 0 || f >= NFREQ) {
+                continue;
             }
+            raw->obs.data[n].P[f] = pr[j] == 0.0 ? 0.0 : pr[j] - toff;
+            raw->obs.data[n].L[f] = cp[j] == 0.0 ? 0.0 : cp[j] - toff * freq[j] / CLIGHT;
+            raw->obs.data[n].D[f] = -(float)dop[j];
+            raw->obs.data[n].SNR[f] = (uint16_t)(snr[j] / SNR_UNIT + 0.5);
+            raw->obs.data[n].LLI[f] = (uint8_t)lli[j];
+            raw->obs.data[n].code[f] = codes[j];
         }
         n++;
     }

@@ -117,7 +117,6 @@ opt_t sysopts[] = {
     {"pos1-navsys", 0, (void*)&prcopt_.navsys, NAVOPT},
     {"pos1-posopt7", 3, (void*)&prcopt_.posopt[6], SWTOPT},    /* partial AR */
     {"pos1-posopt8", 3, (void*)&prcopt_.posopt[7], SWTOPT},    /* shapiro time delay */
-    {"pos1-posopt9", 3, (void*)&prcopt_.posopt[8], SWTOPT},    /* exclude QZS as refsat */
     {"pos1-posopt10", 3, (void*)&prcopt_.posopt[9], SWTOPT},   /* don't adjust phase bias */
     {"pos1-posopt11", 3, (void*)&prcopt_.posopt[10], FRQOPT2}, /* gps freq (l1+l2/l1+l5) */
     {"pos1-posopt12", 0, (void*)&prcopt_.posopt[11], "dB-Hz"}, /* snr_fixed (dB-Hz, 0=elev model) */
@@ -375,6 +374,49 @@ extern opt_t* searchopt(const char* name, const opt_t* opts) {
     }
     return NULL;
 }
+/* capacity of the buffer behind a string option of sysopts[] -------------------
+ * opt_t has no size field. 0: not a system option (the caller's own buffer). */
+static size_t strcap(const void* var) {
+#define STRCAP(buf) \
+    if (var == (const void*)(buf)) return sizeof(buf)
+    STRCAP(snrmask_[0]);
+    STRCAP(snrmask_[1]);
+    STRCAP(snrmask_[2]);
+    STRCAP(exsats_);
+    STRCAP(signals_);
+    STRCAP(prcopt_.rectype[0]);
+    STRCAP(prcopt_.rectype[1]);
+    STRCAP(prcopt_.bds2prn);
+    STRCAP(prcopt_.bds3igso);
+    STRCAP(prcopt_.bdsgeo);
+    STRCAP(solopt_.sep);
+    STRCAP(prcopt_.anttype[0]);
+    STRCAP(prcopt_.anttype[1]);
+    STRCAP(prcopt_.rnxopt[0]);
+    STRCAP(prcopt_.rnxopt[1]);
+    STRCAP(prcopt_.pppopt);
+    STRCAP(prcopt_.rtcmopt);
+    STRCAP(filopt_.satantp);
+    STRCAP(filopt_.rcvantp);
+    STRCAP(filopt_.stapos);
+    STRCAP(filopt_.geoid);
+    STRCAP(filopt_.iono);
+    STRCAP(filopt_.dcb);
+    STRCAP(filopt_.eop);
+    STRCAP(filopt_.blq);
+    STRCAP(filopt_.elmask);
+    STRCAP(filopt_.tempdir);
+    STRCAP(filopt_.geexe);
+    STRCAP(filopt_.solstat);
+    STRCAP(filopt_.trace);
+    STRCAP(filopt_.fcb);
+    STRCAP(filopt_.bia);
+    STRCAP(filopt_.grid);
+    STRCAP(filopt_.isb);
+    STRCAP(filopt_.phacyc);
+#undef STRCAP
+    return 0;
+}
 /* string to option value ------------------------------------------------------
  * convert string to option value
  * args   : opt_t  *opt      O  option
@@ -382,11 +424,11 @@ extern opt_t* searchopt(const char* name, const opt_t* opts) {
  * return : status (1:ok,0:error)
  *-----------------------------------------------------------------------------*/
 extern int str2opt(opt_t* opt, const char* str) {
-    /* the TOML loader passes values up to 2047 bytes; these lists are 256 */
-    if ((opt->var == (void*)prcopt_.bds2prn && strlen(str) >= sizeof(prcopt_.bds2prn)) ||
-        (opt->var == (void*)prcopt_.bds3igso && strlen(str) >= sizeof(prcopt_.bds3igso)) ||
-        (opt->var == (void*)prcopt_.bdsgeo && strlen(str) >= sizeof(prcopt_.bdsgeo))) {
-        return 0;
+    size_t cap;
+
+    /* the TOML loader passes values up to 2047 bytes; the buffers hold 64 to 1024 */
+    if (opt->format == 2 && (cap = strcap(opt->var)) > 0 && strlen(str) >= cap) {
+        return 0; /* longer than the option's buffer */
     }
     if (opt->var == (void*)prcopt_.bds2prn) {
         bds2prn_given_ = 1; /* an explicit "" (no BDS-2) is still a setting */
@@ -817,23 +859,25 @@ static void clas_freq_pair(prcopt_t* opt, int idx, int sys, int k, const char* k
         }
     }
 }
-/* set up the observation slot tables for a run ------------------------------*/
+/* build the signal plan (observation slot layout) of a run -----------------*/
 extern void mrtk_apply_obsdef(prcopt_t* opt, int flags) {
     static const int clas_sys[3] = {SYS_GPS, SYS_GAL, SYS_QZS};
     static const int clas_idx[3] = {0, 2, 3}; /* sigcfg index (mrtk_sigcfg_t order) */
-    int clas = (flags & MRTK_OBSDEF_CLAS) && opt->correction == CORR_QZS_CLAS;
+    /* the CLAS engines address slots of the claslib layout: the layout follows
+     * the engine, an application does not select it (#606). Not the SSR2OSR
+     * modes, where the OSR code indexes CSSR signals. */
+    int clas = opt->mode == PMODE_PPP_RTK || opt->mode == PMODE_VRS_RTK;
     int i, j, fn, slot, nsig = 0, nf = 0;
 
-    reset_obsdef();
+    mrtk_sigplan_default(&opt->sigplan);
     if (opt->sigcfg_set) {
-        mrtk_sigcfg_to_obsdef(opt->sigcfg);
+        mrtk_sigcfg_to_obsdef(opt->sigcfg, &opt->sigplan);
     } else if ((flags & MRTK_OBSDEF_PPPSIG) && opt->correction != CORR_IGS) {
-        apply_pppsig(opt->pppsig);
+        apply_pppsig(&opt->sigplan, opt->pppsig);
     }
     if (clas) {
-        apply_claslib_ppprtk_obsdef();
+        apply_claslib_ppprtk_obsdef(&opt->sigplan);
     }
-    mrtk_use_claslib_qzs_l1_priority(clas);
 
     if (clas && opt->sigcfg_set) {
         /* the signals list sets nf by its signal count; under the claslib layout
@@ -849,7 +893,7 @@ extern void mrtk_apply_obsdef(prcopt_t* opt, int flags) {
         for (i = 0; i < 3; i++) {
             for (j = 0; j < opt->sigcfg[clas_idx[i]].nsig; j++) {
                 fn = mrtk_band_to_freq_num(clas_sys[i], opt->sigcfg[clas_idx[i]].sig[j].band);
-                slot = freq_num2freq_idx(clas_sys[i], fn);
+                slot = freq_num2freq_idx(clas_sys[i], fn, &opt->sigplan);
                 if (slot >= 0 && slot <= 2 && slot + 1 > nf) {
                     nf = slot + 1;
                 }

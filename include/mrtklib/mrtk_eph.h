@@ -212,21 +212,28 @@ void alm2pos(gtime_t time, const alm_t* alm, double* rs, double* dts);
  *===========================================================================*/
 
 /**
- * @brief Set selected satellite ephemeris for multiple ones.
+ * @brief Set the ephemeris selection of a navigation data set.
+ *
+ * The selection lives in nav_t, so solvers in one process (each with its own
+ * nav_t) select independently (#469). A receiver decoder reads the selection
+ * of its own raw_t nav.
+ * @param[in,out] nav  Navigation data
  * @param[in] sys  Satellite system (SYS_???)
  * @param[in] sel  Selection of ephemeris
  *                   GPS,QZS : 0:LNAV ,1:CNAV  (default: LNAV)
  *                   GAL     : 0:I/NAV,1:F/NAV (default: I/NAV)
+ *                   BDS     : 0:D1/D2,1:B-CNAV1/B-CNAV2 (default: D1/D2)
  *                   others  : undefined
  */
-void setseleph(int sys, int sel);
+void setseleph(nav_t* nav, int sys, int sel);
 
 /**
- * @brief Get selected satellite ephemeris.
+ * @brief Get the ephemeris selection of a navigation data set.
+ * @param[in] nav  Navigation data
  * @param[in] sys  Satellite system (SYS_???)
  * @return Selected ephemeris (refer setseleph())
  */
-int getseleph(int sys);
+int getseleph(const nav_t* nav, int sys);
 
 /**
  * @brief Set SSR channel index for satpos_ssr() (multi-L6E).

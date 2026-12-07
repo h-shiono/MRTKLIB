@@ -88,7 +88,7 @@ extern int execcmd(const char* cmd) {
 /* expand file path ------------------------------------------------------------
  * expand file path with wild-card (*) in file
  * args   : char   *path     I   file path to expand (captal insensitive)
- *          char   *paths    O   expanded file paths
+ *          char   *paths    O   expanded file paths (1024 bytes each)
  *          int    nmax      I   max number of expanded file paths
  * return : number of expanded file paths
  * notes  : the order of expanded files is alphabetical order
@@ -105,6 +105,9 @@ extern int expath(const char* path, char* paths[], int nmax) {
 
     if ((p = strrchr(path, '/')) || (p = strrchr(path, '\\'))) {
         file = p + 1;
+        if ((size_t)(file - path) >= sizeof(dir)) {
+            return 0;
+        }
         strncpy(dir, path, p - path + 1);
         dir[p - path + 1] = '\0';
     }
@@ -115,8 +118,8 @@ extern int expath(const char* path, char* paths[], int nmax) {
         if (*(d->d_name) == '.') {
             continue;
         }
-        sprintf(s1, "^%s$", d->d_name);
-        sprintf(s2, "^%s$", file);
+        snprintf(s1, sizeof(s1), "^%s$", d->d_name);
+        snprintf(s2, sizeof(s2), "^%s$", file);
         for (p = s1; *p; p++) {
             *p = (char)tolower((int)*p);
         }
@@ -132,6 +135,10 @@ extern int expath(const char* path, char* paths[], int nmax) {
             }
         }
         if (p && n < nmax) {
+            if (strlen(dir) + strlen(d->d_name) >= sizeof(tmp)) {
+                trace(NULL, 2, "expath: path too long: %s%s\n", dir, d->d_name);
+                continue;
+            }
             sprintf(paths[n++], "%s%s", dir, d->d_name);
         }
     }

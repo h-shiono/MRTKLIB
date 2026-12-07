@@ -24,6 +24,7 @@
 #include "mrtklib/mrtk_geoid.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -38,6 +39,7 @@ static const double range[4];            /* embedded geoid area range {W,E,S,N} 
 static const float geoid[361][181];      /* embedded geoid heights (m) (lon x lat) */
 static FILE* fp_geoid = NULL;            /* geoid file pointer */
 static int model_geoid = GEOID_EMBEDDED; /* geoid model */
+static pthread_mutex_t lock_geoid = PTHREAD_MUTEX_INITIALIZER;
 
 /* bilinear interpolation ----------------------------------------------------*/
 static double interpb(const double* y, double a, double b) {
@@ -67,20 +69,22 @@ static double geoidh_emb(const double* pos) {
     y[3] = geoid[i2][j2];
     return interpb(y, a, b);
 }
-/* get 2 byte signed integer from file ---------------------------------------*/
-static int16_t fget2b(FILE* fp, int32_t off) {
+/* get 2 byte signed integer from file (return: 1:ok,0:error) -----------------*/
+static int fget2b(FILE* fp, int32_t off, double* h) {
     uint8_t v[2];
     if (fseek(fp, off, SEEK_SET) == EOF || fread(v, 2, 1, fp) < 1) {
-        trace(NULL, 2, "geoid data file range error: off=%ld\n", off);
+        trace(NULL, 2, "geoid data file range error: off=%d\n", off);
+        return 0;
     }
-    return ((int16_t)v[0] << 8) + v[1]; /* big-endian */
+    *h = (int16_t)(((int16_t)v[0] << 8) + v[1]); /* big-endian */
+    return 1;
 }
 /* egm96 15x15" model --------------------------------------------------------*/
 static double geoidh_egm96(const double* pos) {
     const double lon0 = 0.0, lat0 = 90.0, dlon = 15.0 / 60.0, dlat = -15.0 / 60.0;
     const int nlon = 1440, nlat = 721;
     double a, b, y[4];
-    int i1, i2, j1, j2;
+    int i, i1, i2, j1, j2;
 
     if (!fp_geoid) {
         return 0.0;
@@ -94,19 +98,24 @@ static double geoidh_egm96(const double* pos) {
     j1 = (int)b;
     b -= j1;
     j2 = j1 < nlat - 1 ? j1 + 1 : j1;
-    y[0] = fget2b(fp_geoid, 2L * (i1 + j1 * nlon)) * 0.01;
-    y[1] = fget2b(fp_geoid, 2L * (i2 + j1 * nlon)) * 0.01;
-    y[2] = fget2b(fp_geoid, 2L * (i1 + j2 * nlon)) * 0.01;
-    y[3] = fget2b(fp_geoid, 2L * (i2 + j2 * nlon)) * 0.01;
+    if (!fget2b(fp_geoid, 2L * (i1 + j1 * nlon), y + 0) || !fget2b(fp_geoid, 2L * (i2 + j1 * nlon), y + 1) ||
+        !fget2b(fp_geoid, 2L * (i1 + j2 * nlon), y + 2) || !fget2b(fp_geoid, 2L * (i2 + j2 * nlon), y + 3)) {
+        return 0.0;
+    }
+    for (i = 0; i < 4; i++) {
+        y[i] *= 0.01;
+    }
     return interpb(y, a, b);
 }
-/* get 4byte float from file -------------------------------------------------*/
-static float fget4f(FILE* fp, int off) {
-    float v = 0.0;
+/* get 4byte float from file (return: 1:ok,0:error) ---------------------------*/
+static int fget4f(FILE* fp, int off, double* h) {
+    float v;
     if (fseek(fp, (long)off, SEEK_SET) == EOF || fread(&v, 4, 1, fp) < 1) {
         trace(NULL, 2, "geoid data file range error: off=%ld\n", off);
+        return 0;
     }
-    return v; /* small-endian */
+    *h = v; /* small-endian */
+    return 1;
 }
 /* egm2008 model -------------------------------------------------------------*/
 static double geoidh_egm08(const double* pos, int model) {
@@ -153,10 +162,12 @@ static double geoidh_egm08(const double* pos, int model) {
     y[3]=fget4f(fp_geoid,4L*(i2+j2*(nlon)));
 #else
     /* zero-inserted version (2009/12/10) */
-    y[0] = fget4f(fp_geoid, 4L * (i1 + j1 * (nlon + 2) + 1));
-    y[1] = fget4f(fp_geoid, 4L * (i2 + j1 * (nlon + 2) + 1));
-    y[2] = fget4f(fp_geoid, 4L * (i1 + j2 * (nlon + 2) + 1));
-    y[3] = fget4f(fp_geoid, 4L * (i2 + j2 * (nlon + 2) + 1));
+    if (!fget4f(fp_geoid, 4L * (i1 + j1 * (nlon + 2) + 1), y + 0) ||
+        !fget4f(fp_geoid, 4L * (i2 + j1 * (nlon + 2) + 1), y + 1) ||
+        !fget4f(fp_geoid, 4L * (i1 + j2 * (nlon + 2) + 1), y + 2) ||
+        !fget4f(fp_geoid, 4L * (i2 + j2 * (nlon + 2) + 1), y + 3)) {
+        return 0.0;
+    }
 #endif
     return interpb(y, a, b);
 }
@@ -169,11 +180,11 @@ static double fgetgsi(FILE* fp, int nlon, int nlat, int i, int j) {
 
     if (fseek(fp, (long)off, SEEK_SET) == EOF || fread(buff, wf, 1, fp) < 1) {
         trace(NULL, 2, "out of range for gsi geoid: i=%d j=%d\n", i, j);
-        return 0.0;
+        return 999.0; /* data outage */
     }
     if (sscanf(buff, "%lf", &v) < 1) {
         trace(NULL, 2, "gsi geoid data format error: i=%d j=%d buff=%s\n", i, j, buff);
-        return 0.0;
+        return 999.0; /* data outage */
     }
     return v;
 }
@@ -207,6 +218,14 @@ static double geoidh_gsi(const double* pos) {
     }
     return interpb(y, a, b);
 }
+/* close geoid model file with lock_geoid held -------------------------------*/
+static void closegeoid_locked(void) {
+    if (fp_geoid) {
+        fclose(fp_geoid);
+    }
+    fp_geoid = NULL;
+    model_geoid = GEOID_EMBEDDED;
+}
 /* open geoid model file -------------------------------------------------------
  * open geoid model file
  * args   : int    model     I   geoid model type
@@ -226,21 +245,27 @@ static double geoidh_gsi(const double* pos) {
  *-----------------------------------------------------------------------------*/
 int opengeoid(int model, const char* file) {
     trace(NULL, 3, "opengeoid: model=%d file=%s\n", model, file);
+    trace(NULL, 3, "closegoid:\n"); /* as closegeoid() */
 
-    closegeoid();
+    pthread_mutex_lock(&lock_geoid);
+    closegeoid_locked();
     if (model == GEOID_EMBEDDED) {
+        pthread_mutex_unlock(&lock_geoid);
         return 1;
     }
     if (model != GEOID_EGM96_M150 && model != GEOID_EGM2008_M25 && model != GEOID_EGM2008_M10 &&
         model != GEOID_GSI2000_M15) {
         trace(NULL, 2, "invalid geoid model: model=%d file=%s\n", model, file);
+        pthread_mutex_unlock(&lock_geoid);
         return 0;
     }
     if (!(fp_geoid = fopen(file, "rb"))) {
         trace(NULL, 2, "geoid model file open error: model=%d file=%s\n", model, file);
+        pthread_mutex_unlock(&lock_geoid);
         return 0;
     }
     model_geoid = model;
+    pthread_mutex_unlock(&lock_geoid);
     return 1;
 }
 /* close geoid model file ------------------------------------------------------
@@ -251,11 +276,9 @@ int opengeoid(int model, const char* file) {
 void closegeoid(void) {
     trace(NULL, 3, "closegoid:\n");
 
-    if (fp_geoid) {
-        fclose(fp_geoid);
-    }
-    fp_geoid = NULL;
-    model_geoid = GEOID_EMBEDDED;
+    pthread_mutex_lock(&lock_geoid);
+    closegeoid_locked();
+    pthread_mutex_unlock(&lock_geoid);
 }
 /* geoid height ----------------------------------------------------------------
  * get geoid height from geoid model
@@ -278,6 +301,7 @@ double geoidh(const double* pos) {
         trace(NULL, 2, "out of range for geoid model: lat=%.3f lon=%.3f\n", posd[0], posd[1]);
         return 0.0;
     }
+    pthread_mutex_lock(&lock_geoid);
     switch (model_geoid) {
         case GEOID_EMBEDDED:
             h = geoidh_emb(posd);
@@ -295,8 +319,10 @@ double geoidh(const double* pos) {
             h = geoidh_gsi(posd);
             break;
         default:
+            pthread_mutex_unlock(&lock_geoid);
             return 0.0;
     }
+    pthread_mutex_unlock(&lock_geoid);
     if (fabs(h) > 200.0) {
         trace(NULL, 2, "invalid geoid model: lat=%.3f lon=%.3f h=%.3f\n", posd[0], posd[1], h);
         return 0.0;

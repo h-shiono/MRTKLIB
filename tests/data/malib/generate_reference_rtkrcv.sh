@@ -140,10 +140,22 @@ echo "=== Phase 1 complete ==="
 
 echo "=== Phase 2: Generating reference data ==="
 
-# Output paths
-output_dir=tests/data/malib
-output="${output_dir}/MALIB_OSS_data_obsnav_240822-1100.rt.pos"
-mkdir -p "$output_dir"
+# Upstream reads its own configuration, upstream/MALIB/bin/rtkrcv.conf: the
+# upstream binary cannot read the MRTKLIB TOML, and conf/malib/ is tuned for
+# the MRTKLIB engine (#656). The conf names its files as ./data/..., so the
+# run directory links data/ to the extracted test data. Only the output path
+# and the playback speed are rewritten.
+UPSTREAM_CONF="${UPSTREAM}/bin/rtkrcv.conf"
+RUNDIR="${BUILDDIR}/run_rt"
+mkdir -p "$RUNDIR"
+ln -sfn "${ROOT_DIR}/tests/data/malib" "${RUNDIR}/data"
+echo "Upstream MALIB: $(git -C "$UPSTREAM" rev-parse --short HEAD) ($(basename "$UPSTREAM_CONF"))"
+
+# Output paths: the solution is written in the run directory and copied to the
+# reference once the replay is complete.
+reference=tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.rt.pos
+output="${RUNDIR}/rt.pos"
+rm -f "$output" "${RUNDIR}/rtkrcv.nav"
 
 # PIDs to clean up
 RTKRCV_PID=""
@@ -156,7 +168,7 @@ cleanup() {
         kill -TERM "$RTKRCV_PID" 2>/dev/null || true
         wait "$RTKRCV_PID" 2>/dev/null || true
     fi
-    rm -f ./rtkrcv.toml ./rtkrcv.nav
+    rm -f "${RUNDIR}/rtkrcv.conf" "${RUNDIR}/rtkrcv.nav"
     # Files extracted by tar (be specific to avoid deleting generated .pos files)
     rm -f tests/data/malib/2024235L.209.l6
     rm -f tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.obs
@@ -172,32 +184,22 @@ trap cleanup EXIT
 echo "Extracting data..."
 tar -xzf tests/data/malib/MALIB_OSS_data.tar.gz --strip-components=2 -C tests/data/malib
 
-# Prepare config: copy and patch output path + playback speed
-cp conf/malib/rtkrcv.toml ./rtkrcv.toml
-python3 -c "
-import sys, re
-text = open(sys.argv[1]).read()
-# Replace output stream1 path
-text = re.sub(
-    r'(\[streams\.output\.stream1\][^\[]*?path\s*=\s*)\"[^\"]*\"',
-    r'\1\"./${output}\"',
-    text, count=1, flags=re.DOTALL)
-# Replace playback speed
-text = re.sub(r'::x[0-9]+', '::x${PLAYBACK_SPEED}', text)
-open(sys.argv[1], 'w').write(text)
-" ./rtkrcv.toml
+# Prepare config: patch output path + playback speed
+sed -e "s|^outstr1-path .*|outstr1-path       =./rt.pos|" \
+    -e "s|::x[0-9]*|::x${PLAYBACK_SPEED}|g" \
+    "$UPSTREAM_CONF" > "${RUNDIR}/rtkrcv.conf"
 
-echo "Config: playback speed x${PLAYBACK_SPEED}, output -> ${output}"
+echo "Config: playback speed x${PLAYBACK_SPEED}, output -> ${reference}"
 
 # Build rtkrcv command
-RTKRCV_CMD=("$RTKRCV" -s -p "$RTKRCV_PORT" -o rtkrcv.toml)
+RTKRCV_CMD=("$RTKRCV" -s -p "$RTKRCV_PORT" -o rtkrcv.conf)
 if [[ "$TRACE_LEVEL" -gt 0 ]]; then
     RTKRCV_CMD+=(-t "$TRACE_LEVEL")
 fi
 
-# Run MALIB rtkrcv in background
+# Run MALIB rtkrcv in background, in the run directory
 echo "Starting MALIB rtkrcv (port $RTKRCV_PORT)..."
-"${RTKRCV_CMD[@]}" &
+(cd "$RUNDIR" && exec "${RTKRCV_CMD[@]}") &
 RTKRCV_PID=$!
 echo "  rtkrcv PID: $RTKRCV_PID"
 
@@ -278,8 +280,9 @@ if [[ ! -s "$output" ]]; then
     echo "ERROR: Output file not generated or empty: $output" >&2
     exit 1
 fi
-lines=$(wc -l < "$output")
-echo "  $output ($lines lines)"
+tr -d '\r' < "$output" > "$reference"
+lines=$(wc -l < "$reference")
+echo "  $reference ($lines lines)"
 
 echo "=== Phase 2 complete ==="
 echo "Reference data generated successfully."

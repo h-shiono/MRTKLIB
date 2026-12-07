@@ -1277,9 +1277,14 @@ static int DecodeGSOF(raw_t* Raw) {
     p = rt17->MessageBuffer;
     InputLength = rt17->MessageLength;
 
-    while (InputLength) {
+    while (InputLength >= 2) {
         RecordType = p[0];
         RecordLength = p[1];
+        if (RecordLength + 2 > InputLength) {
+            tracet(NULL, 2, "RT17: GSOF record longer than the message. Rest of the message discarded.\n");
+            break;
+        }
+        RecordType_s = NULL;
 
         if (RecordType < (sizeof(GSOFTable) / sizeof(char*))) {
             RecordType_s = (char*)GSOFTable[RecordType];
@@ -1316,9 +1321,10 @@ static int DecodeGSOF(raw_t* Raw) {
                 tracet(NULL, 3, "RT17: GSOF message not processed.\n");
         }
 
-        RecordLength += 2;
-        p += RecordLength;
-        InputLength -= RecordLength;
+        /* int: a record length of 254 or 255 plus the 2 header bytes does not
+         * fit the uint8_t, and an advance of 0 would never end */
+        p += (int)RecordLength + 2;
+        InputLength -= (int)RecordLength + 2;
     }
 
     return Ret;
@@ -1692,6 +1698,33 @@ static int DecodeRetsvdata(raw_t* Raw) {
     return Ret;
 }
 
+/* move the L1 / L2 observations decoded into slots 0 / 1 to the slots of their
+ * bands in the signal plan, dropping a band without one (P-20, #649). By band,
+ * not by code: code[1] is CODE_NONE without an L2 pseudorange, while the L2
+ * phase and SNR may still be set */
+static void place_bands(obsd_t* obs, const mrtk_sigplan_t* plan) {
+    const int band[2] = {1, 2};
+    obsd_t src = *obs;
+    int j, f;
+
+    for (j = 0; j < 2; j++) {
+        obs->P[j] = obs->L[j] = 0.0;
+        obs->D[j] = 0.0f;
+        obs->SNR[j] = 0;
+        obs->LLI[j] = obs->code[j] = 0;
+    }
+    for (j = 0; j < 2; j++) {
+        if ((f = freq_num2freq_idx(SYS_GPS, band[j], plan)) < 0 || f >= NFREQ + NEXOBS) {
+            continue;
+        }
+        obs->P[f] = src.P[j];
+        obs->L[f] = src.L[j];
+        obs->D[f] = src.D[j];
+        obs->SNR[f] = src.SNR[j];
+        obs->LLI[f] = src.LLI[j];
+        obs->code[f] = src.code[j];
+    }
+}
 /*
 | DecodeType17 - Decode Real-Time survey data (record type 17)
 |
@@ -1920,6 +1953,7 @@ static int DecodeType17(raw_t* Raw, uint32_t rif) {
             tracet(NULL, 2, "RT17: Satellite number error, PRN=%d.\n", prn);
             continue;
         }
+        place_bands(obs, &Raw->nav.sigplan);
 
 #if 0
         /* Apply clock offset to observables */
@@ -2214,6 +2248,10 @@ static void UnwrapGenout(rt17_t* rt17) {
     uint32_t OutputLength, OutputLengthTotal = 0;
 
     while (InputLengthTotal > 0) {
+        /* a page shorter than its page frame, or cut off: drop the rest */
+        if (InputLengthTotal < 7 || p_in[3] < 3 || (uint32_t)p_in[3] + 6 > InputLengthTotal) {
+            break;
+        }
         InputLength = p_in[3] + 6;
         OutputLength = p_in[3] - 3;
         memmove(p_out, p_in + 7, OutputLength);
@@ -2243,9 +2281,13 @@ static void UnwrapRawdata(rt17_t* rt17, uint32_t* rif) {
     uint32_t InputLength, InputLengthTotal = rt17->MessageLength;
     uint32_t OutputLength, OutputLengthTotal = 0;
 
-    *rif = p_in[7];
+    *rif = InputLengthTotal >= 8 ? p_in[7] : 0;
 
     while (InputLengthTotal > 0) {
+        /* a page shorter than its page frame, or cut off: drop the rest */
+        if (InputLengthTotal < 8 || p_in[3] < 4 || (uint32_t)p_in[3] + 6 > InputLengthTotal) {
+            break;
+        }
         if ((uint32_t)p_in[7] != *rif) {
             tracet(NULL, 2, "RT17: Inconsistent Record Interpretation Flags within a single RAWDATA message.\n");
         }

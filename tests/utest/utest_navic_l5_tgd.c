@@ -7,6 +7,7 @@ int main(void) {
     nav_t* nav = calloc(1, sizeof(*nav));
     obsd_t obs = {0};
     prcopt_t opt = {0};
+    mrtk_sigplan_t plan;
     double variance, actual, expected;
     int failed = 0;
     if (!nav) return 2;
@@ -16,20 +17,21 @@ int main(void) {
         return 2;
     }
     nav->n = 1;
+    mrtk_sigplan_default(&plan);
     obs.sat = satno(SYS_IRN, 9);
     nav->eph[0].sat = obs.sat;
     obs.P[0] = 24000000.0;
     obs.code[0] = CODE_L5A;
     nav->eph[0].tgd[0] = 1e-8;
     expected = obs.P[0] - (2492.028 / 1176.45) * (2492.028 / 1176.45) * 299792458.0e-8;
-    actual = prange(&obs, nav, &opt, &variance);
+    actual = prange(&obs, nav, &opt, &plan, &variance);
     if (!isfinite(actual) || fabs(actual - expected) > 1e-8) failed++;
     obs.code[1] = CODE_L9A;
-    actual = prange(&obs, nav, &opt, &variance);
+    actual = prange(&obs, nav, &opt, &plan, &variance);
     if (!isfinite(actual) || fabs(actual - expected) > 1e-8) failed++;
     obs.code[1] = CODE_NONE;
     nav->eph[0].tgd[0] = 0.0;
-    actual = prange(&obs, nav, &opt, &variance);
+    actual = prange(&obs, nav, &opt, &plan, &variance);
     if (!isfinite(actual) || actual != obs.P[0]) failed++;
     free(nav->eph);
     free(nav);

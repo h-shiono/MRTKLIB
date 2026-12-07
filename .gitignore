@@ -10,10 +10,11 @@ Debug_Build
 __history
 __astcache
 
-# CMake build directory
+# CMake build directories (build-asan/, build-coverage/: CMakePresets.json)
 build/
+build-*/
 
-# MkDocs generated site
+# Documentation site build output (Zensical)
 site/
 
 # Python virtual environments
@@ -73,8 +74,58 @@ __pycache__/
 # MacOS metadata files
 .DS_Store
 
-# Claude Code project config/memory
-.claude/
+# Claude Code: the shared harness is committed, everything else is local.
+# Each committed file is un-ignored by name: un-ignoring a directory would
+# make every local file below it addable.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+.claude/hooks/*
+!.claude/hooks/guard_bash.py
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/algorithm-safety.md
+!.claude/agents/test-summarizer.md
+!.claude/agents/upstream-classifier.md
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/byte-compare/
+.claude/skills/byte-compare/*
+!.claude/skills/byte-compare/SKILL.md
+!.claude/skills/docgen/
+.claude/skills/docgen/*
+!.claude/skills/docgen/SKILL.md
+!.claude/skills/handoff/
+.claude/skills/handoff/*
+!.claude/skills/handoff/SKILL.md
+!.claude/skills/milestone-status/
+.claude/skills/milestone-status/*
+!.claude/skills/milestone-status/SKILL.md
+!.claude/skills/post-merge/
+.claude/skills/post-merge/*
+!.claude/skills/post-merge/SKILL.md
+!.claude/skills/pr-open/
+.claude/skills/pr-open/*
+!.claude/skills/pr-open/SKILL.md
+!.claude/skills/pre-pr/
+.claude/skills/pre-pr/*
+!.claude/skills/pre-pr/SKILL.md
+!.claude/skills/release/
+.claude/skills/release/*
+!.claude/skills/release/SKILL.md
+!.claude/skills/review/
+.claude/skills/review/*
+!.claude/skills/review/SKILL.md
+!.claude/skills/review-reply/
+.claude/skills/review-reply/*
+!.claude/skills/review-reply/SKILL.md
+!.claude/skills/test/
+.claude/skills/test/*
+!.claude/skills/test/SKILL.md
+!.claude/skills/upstream-diff/
+.claude/skills/upstream-diff/*
+!.claude/skills/upstream-diff/SKILL.md
+CLAUDE.local.md
 
 # Build/tool caches
 .cache/

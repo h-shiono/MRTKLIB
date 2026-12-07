@@ -301,13 +301,13 @@ static int sig2idx(int sat, int sig, const raw_t* raw, uint8_t* code) {
      * through to the legacy -R/-G option logic only when this system has no sigcfg
      * entry (NOOPINION). */
     if (raw->sigcfg_set) {
-        int r = mrtk_sigcfg_freq_idx(sys, *code, raw->sigcfg, nex);
+        int r = mrtk_sigcfg_freq_idx(sys, *code, raw->sigcfg, nex, &raw->nav.sigplan);
         if (r != MRTK_SIGCFG_NOOPINION) {
             return r;
         }
     }
 
-    idx = code2freq_idx(sys, *code);
+    idx = code2freq_idx(sys, *code, &raw->nav.sigplan);
 
     /* resolve code priority in a freq-index */
     if (sys == SYS_GPS) {
@@ -437,10 +437,12 @@ static int decode_measepoch(raw_t* raw) {
 
         /* Always extract Type-1 pseudorange, Doppler, and frequency —
          * these are the base values for Type-2 delta computation
-         * regardless of whether the Type-1 signal is in obsdef. */
+         * regardless of whether the Type-1 signal is in obsdef: freq1 is
+         * the frequency of its band (NULL plan: every band), as the Type-2
+         * Doppler is coded relative to it (#600). */
         freq1 = 0.0;
         if (sig >= 0 && sig <= SBF_MAXSIG && sig_tbl[sig][0] == sys) {
-            freq1 = code2freq(sys, sig_tbl[sig][1], fcn);
+            freq1 = code2freq(sys, sig_tbl[sig][1], fcn, NULL);
         }
         if ((U1(p + 3) & 0x1f) != 0 || U4(p + 4) != 0) {
             P1 = (U1(p + 3) & 0x0f) * 4294967.296 + U4(p + 4) * 0.001;
@@ -495,7 +497,7 @@ static int decode_measepoch(raw_t* raw) {
                 continue;
             }
             P2 = 0.0;
-            freq2 = code2freq(sys, code, fcn);
+            freq2 = code2freq(sys, code, fcn, &raw->nav.sigplan);
 
             if (P1 != 0.0 && (getbits(p + 3, 5, 3) != -4 || U2(p + 6) != 0)) {
                 P2 = P1 + getbits(p + 3, 5, 3) * 65.536 + U2(p + 6) * 0.001;
@@ -542,6 +544,7 @@ static int decode_measepoch(raw_t* raw) {
         }
     }
     raw->obs.n = n;
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode SBF GNSS measurements extra info -----------------------------------*/
@@ -654,7 +657,7 @@ static int decode_gpsrawca(raw_t* raw) { return decode_rawca(raw, SYS_GPS); }
 /* decode SBF GLONASS L1CA or L2CA navigation string -------------------------*/
 static int decode_glorawca(raw_t* raw) {
     geph_t geph = {0};
-    gtime_t* time;
+    gtime_t time;
     double utc[8] = {0};
     uint8_t *p = raw->buff + 14, buff[12];
     int i, svid, sat, prn, m;
@@ -683,10 +686,11 @@ static int decode_glorawca(raw_t* raw) {
         trace(NULL, 2, "sbf glorawca string number error: prn=%d m=%d\n", prn, m);
         return -1;
     }
-    time = (gtime_t*)(raw->subfrm[sat - 1] + 150);
-    if (fabs(timediff(raw->time, *time)) > 30.0) {
+    /* the string time sits at an unaligned offset of the byte buffer */
+    memcpy(&time, raw->subfrm[sat - 1] + 150, sizeof(gtime_t));
+    if (fabs(timediff(raw->time, time)) > 30.0) {
         memset(raw->subfrm[sat - 1], 0, 40);
-        memcpy(time, &raw->time, sizeof(gtime_t));
+        memcpy(raw->subfrm[sat - 1] + 150, &raw->time, sizeof(gtime_t));
     }
     memcpy(raw->subfrm[sat - 1] + (m - 1) * 10, buff, 10);
     if (m != 4) {
@@ -1560,9 +1564,10 @@ static int decode_bdsnav(raw_t* raw) {
  * PPP-B2b orbit corrections reference the B-CNAV1 IODC/IODE (IODN), which the
  * D1/D2 ephemeris of BDSNav (4081) does not carry. The record goes to ephemeris
  * set 1 as type 2 (CNAV-1, as RINEX 4 CNV1) so it does not replace the D1/D2
- * record in set 0. Decoded only while the BeiDou ephemeris selection is B-CNAV
- * (setseleph(SYS_CMP, 1), correction = bds-b2b): the D1/D2 selection and the
- * RINEX navigation writer do not tell CNAV-1 records from D1/D2 records.
+ * record in set 0. Decoded only while the BeiDou ephemeris selection of this
+ * decoder's own nav is B-CNAV (setseleph(&raw->nav, SYS_CMP, 1), set by
+ * rtksvrstart() for correction = bds-b2b): the D1/D2 selection and the RINEX
+ * navigation writer do not tell CNAV-1 records from D1/D2 records.
  * Layout per the mosaic-G5 Firmware v1.1.0 Reference Guide, 4 SBF Reference,
  * BDSCNav1 (pp. 245-246): PRNidx is the index within BeiDou (1: C01), not the
  * SBF SVID; angles are in semi-circles; ISC/T_GD have no Do-Not-Use value.
@@ -1577,7 +1582,7 @@ static int decode_bdscnav1(raw_t* raw) {
 
     trace(NULL, 4, "SBF decode_bdscnav1: len=%d\n", raw->len);
 
-    if (getseleph(SYS_CMP) != 1) {
+    if (getseleph(&raw->nav, SYS_CMP) != 1) {
         return 0;
     }
     if (raw->len < 160) {
@@ -1841,7 +1846,8 @@ static int sync_sbf(uint8_t* buff, uint8_t data) {
  *          -GL1L   : select 1L for GPS L1 (default: 1C)
  *          -GL2L   : select 2L for GPS L2 (default: 2W)
  *          -RL1P   : select 1P for GLO G1 (default: 1C)
- *          -RL2C   : select 2C for GLO G2 (default: 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -JL1L   : select 1L for QZS L1 (default: 1C)
  *          -JL1Z   : select 1Z for QZS L1 (default: 1C)
  *          -CL1P   : select 1P for BDS B1 (default: 2I)

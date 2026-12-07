@@ -1,15 +1,15 @@
 #!/bin/bash
 # run_rtkrcv_test.sh
-# Run rtkrcv with the pre-built binary and compare output line count against
-# a reference file (≥90% threshold).  Used by CTest for the rt-PPP regression.
+# Run rtkrcv with the pre-built binary and compare the count of solution epochs
+# against a reference file (≥90% threshold).  Used by CTest for the rt-PPP regression.
 #
 # Usage:
 #   bash run_rtkrcv_test.sh <binary> <subcmd> <project_root> <reference_pos|N> \
 #        [playback_speed] [conf_file] [port] [max_timeout] [save_output] \
-#        [toml_overrides]
+#        [toml_overrides] [save_stat]
 #
 # reference_pos  reference solution file, or a number: the expected count of
-#                data lines (for tests gated by a separate check step).
+#                solution epochs (for tests gated by a separate check step).
 # save_output    copy the produced solution file here so a follow-up CTest
 #                step can compare it (the working copy lives in /tmp and is
 #                removed on exit).
@@ -17,12 +17,15 @@
 #                conf, e.g. "l6_merge=0".  Lets one shipped conf serve both a
 #                default-settings run and a run that pins one option, without
 #                keeping a near-duplicate conf in the tree.
+# save_stat      run with solution status level 2 (mrtk run -r 2) and copy the
+#                status ($SAT records) here; the files rtkrcv names by time
+#                and swaps hourly are joined in name order (#603).
 #
 # The test:
 #   1. Patches the conf file (output path, playback speed, overrides)
 #   2. Runs rtkrcv with file stream replay, in a fresh working directory
 #   3. Waits until output stabilises (10s idle timeout, 300s max)
-#   4. Checks that data line count >= 90% of reference
+#   4. Checks that the count of solution epochs >= 90% of reference
 set -euo pipefail
 
 RTKRCV_BIN="$1"
@@ -35,6 +38,7 @@ RTKRCV_PORT="${7:-52003}"
 MAX_TIMEOUT="${8:-300}"
 SAVE_OUTPUT="${9:-}"
 TOML_OVERRIDES="${10:-}"
+SAVE_STAT="${11:-}"
 IDLE_TIMEOUT=10
 
 cd "$PROJECT_ROOT"
@@ -120,7 +124,9 @@ else
 fi
 
 # Start rtkrcv in background
-(cd "$RUNDIR" && exec "$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" -o "$CONF") &
+STAT_ARGS=()
+[[ -n "$SAVE_STAT" ]] && STAT_ARGS=(-r 2)
+(cd "$RUNDIR" && exec "$RTKRCV_BIN" "$RTKRCV_SUBCMD" -s -p "$RTKRCV_PORT" ${STAT_ARGS[@]+"${STAT_ARGS[@]}"} -o "$CONF") &
 RTKRCV_PID=$!
 echo "  rtkrcv PID: $RTKRCV_PID"
 
@@ -180,20 +186,38 @@ if [[ -n "$SAVE_OUTPUT" ]]; then
     cp "$OUTPUT" "$SAVE_OUTPUT"
     echo "  saved output: $SAVE_OUTPUT"
 fi
+if [[ -n "$SAVE_STAT" ]]; then
+    shopt -s nullglob
+    stats=("$RUNDIR"/rtkrcv_*.stat)
+    shopt -u nullglob
+    if [[ ${#stats[@]} -eq 0 ]]; then
+        echo "ERROR: no solution status file in $RUNDIR" >&2; exit 1
+    fi
+    cat "${stats[@]}" > "$SAVE_STAT"
+    echo "  saved status: $SAVE_STAT (${#stats[@]} file(s))"
+fi
 
-# Count data lines (exclude % headers)
-out_lines=$(grep -v '^%' "$OUTPUT" | grep -c '[0-9]' || true)
+# Count solution epochs: GGA sentences of an NMEA file (it carries several
+# sentences per epoch), data lines of a .pos file (no % headers)
+count_epochs() {
+    if grep -q '^\$G[NP]GGA' "$1"; then
+        grep -c '^\$G[NP]GGA' "$1" || true
+    else
+        grep -v '^%' "$1" | grep -c '[0-9]' || true
+    fi
+}
+out_lines=$(count_epochs "$OUTPUT")
 if [[ "$REFERENCE" =~ ^[0-9]+$ ]]; then
     ref_lines=$REFERENCE
 else
-    ref_lines=$(grep -v '^%' "$REFERENCE" | grep -c '[0-9]' || true)
+    ref_lines=$(count_epochs "$REFERENCE")
 fi
 threshold=$(( ref_lines * 90 / 100 ))
 
-echo "  data lines: output=$out_lines  reference=$ref_lines  threshold=$threshold"
+echo "  epochs: output=$out_lines  reference=$ref_lines  threshold=$threshold"
 
 if [[ $out_lines -lt $threshold ]]; then
-    echo "ERROR: too few data lines (${out_lines} < ${threshold})" >&2; exit 1
+    echo "ERROR: too few epochs (${out_lines} < ${threshold})" >&2; exit 1
 fi
 
 echo "OK: rtkrcv regression passed"

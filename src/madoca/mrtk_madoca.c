@@ -361,6 +361,19 @@ static int decode_mcssr_mask(mcssr_t* mc, int i) {
         i += 16; /* Signal mask */
         cmaflg = getbitu(mc->buff, i, 1);
         i += 1; /* Cell-mask Avail.Flag */
+        /* a mask that repeats a GNSS ID can list more satellites than the
+         * tables hold: not a valid mask, drop it */
+        for (k = 0, nsat = 0; k < MCSSR_MAX_SATMASK; k++) {
+            nsat += (int)((svmask >> k) & 1);
+        }
+        if (mc->ns + nsat > MAXSAT) {
+            trace(NULL, 2, "decode_mcssr_mask: too many satellites ns=%d+%d\n", mc->ns, nsat);
+            mc->ns = 0;
+            for (k = 0; k < MCSSR_MAX_SYS; k++) {
+                mc->nsig[k] = mc->nsat[k] = 0;
+            }
+            break;
+        }
         nsat = svmask2list(svmask, gnssid, &mc->satlist[mc->ns], &mc->gidlist[mc->ns]);
         nsig = sigmask2list(sigmask, gnssid, mc->siglist[gnssid]);
         if (gnssid == MCSSR_SYS_BDS) {
@@ -535,7 +548,7 @@ static int decode_mcssr_cb(mcssr_t* mc, ssr_t* ssr, int i, int apply) {
         sat = mc->satlist[j];
         satno2id(sat, satid);
         nsig = mc->nsig[mc->gidlist[j]];
-        mask = 1 << (nsig - 1);
+        mask = nsig > 0 ? 1 << (nsig - 1) : 0;
         /* advance the mask in the loop header: the skips below must not leave it
          * on the current cell (upstream mdccssr.c re-reads it for a sparse mask) */
         for (k = 0; k < nsig; k++, mask >>= 1) {
@@ -607,7 +620,7 @@ static int decode_mcssr_pb(mcssr_t* mc, ssr_t* ssr, int i, int apply) {
         sat = mc->satlist[j];
         satno2id(sat, satid);
         nsig = mc->nsig[mc->gidlist[j]];
-        mask = 1 << (nsig - 1);
+        mask = nsig > 0 ? 1 << (nsig - 1) : 0;
         /* advance the mask in the loop header: the skips below must not leave it
          * on the current cell (upstream mdccssr.c re-reads it for a sparse mask) */
         for (k = 0; k < nsig; k++, mask >>= 1) {

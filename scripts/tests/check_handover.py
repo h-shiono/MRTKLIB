@@ -8,6 +8,9 @@ not RMS:
 
 - freeze (#205 / #218): no gap between solutions longer than --max-gap s, and
   solutions continue to the end of the window (within --max-gap);
+- start: the first solution within --max-first s of the window start. In real
+  time nothing is written until the ephemerides have arrived (10-36 s in
+  these windows); until #717 those epochs were written at the Earth's centre;
 - fix before: fix rate over the --pre s before the handover >= --pre-fix-rate
   (otherwise the test proves nothing about the handover);
 - recovery: the last non-fixed epoch after the handover ends within
@@ -17,7 +20,9 @@ not RMS:
   epochs are taken on the 1 Hz timeline of the window, so an epoch without
   a solution (nothing is written for SOLQ_NONE) counts as not fixed;
 - satellites: median satellite count of the fixed epochs after the
-  handover >= --min-nsat.
+  handover >= --min-nsat;
+- position (with --llh): horizontal error of every epoch, Single included,
+  <= --max-herr m (#717).
 
 --report prints the metrics without gating (used to size the thresholds);
 --selftest checks the gates on synthetic runs.
@@ -50,13 +55,30 @@ def read_gga(path, day):
     return rows
 
 
+def max_herr(path, ref):
+    """Largest horizontal error (m) of the GGA sentences against ref (lat, lon deg)."""
+    lat0, lon0 = ref[0], ref[1]
+    worst = 0.0
+    with open(path, errors="replace") as fp:
+        for line in fp:
+            f = line.strip().split(",")
+            if len(f) < 8 or not f[0].endswith("GGA") or not f[2] or not f[4]:
+                continue
+            lat = (int(f[2][:2]) + float(f[2][2:]) / 60) * (1 if f[3] == "N" else -1)
+            lon = (int(f[4][:3]) + float(f[4][3:]) / 60) * (1 if f[5] == "E" else -1)
+            dn = math.radians(lat - lat0) * 6378137.0
+            de = math.radians(lon - lon0) * 6378137.0 * math.cos(math.radians(lat0))
+            worst = max(worst, math.hypot(dn, de))
+    return worst
+
+
 def metrics(rows, start, end, ho, pre=120.0):
     m = {"epochs": len(rows)}
     if not rows:
         return m
     t = [r[0] for r in rows]
     m["first"], m["last"] = t[0] - start, t[-1] - end
-    m["max_gap"] = max([b - a for a, b in zip(t, t[1:])] + [t[0] - start, end - 1 - t[-1]])
+    m["max_gap"] = max([b - a for a, b in zip(t, t[1:])] + [end - 1 - t[-1]])
     # 1 Hz timeline of the window: an epoch without a solution (no output is
     # written for SOLQ_NONE) counts as not fixed, so dropped epochs cannot hide
     # an outage behind a small gap
@@ -84,6 +106,12 @@ def gate(m, args):
     if m["epochs"] == 0:
         return ["no solutions"]
     fails = []
+    if "max_herr" in m and m["max_herr"] > args.max_herr:
+        fails.append(f"horizontal error {m['max_herr']:.1f} m > {args.max_herr} m (any epoch)")
+    if m["first"] > args.max_first:
+        fails.append(
+            f"first solution {m['first']:.1f} s after the window start > {args.max_first} s"
+        )
     if m["max_gap"] > args.max_gap:
         fails.append(f"solution gap {m['max_gap']:.1f} s > {args.max_gap} s (freeze)")
     if m["pre_fix_rate"] < args.pre_fix_rate:
@@ -120,6 +148,8 @@ def selftest(args):
             run(q=lambda t: 5 if 630 <= t < 660 else 4),
             None,
         ),
+        ("first solution after 36 s", run(drop=(0, 36)), None),
+        ("first solution after 90 s", run(drop=(0, 90)), "first solution"),
         ("60 s gap (freeze)", run(drop=(700, 760)), "freeze"),
         ("solutions stop 100 s early", run(drop=(800, 900)), "freeze"),
         ("long outage", run(q=lambda t: 5 if 630 <= t < 800 else 4), "non-fixed"),
@@ -134,6 +164,17 @@ def selftest(args):
         ok = (not fails) if want is None else any(want in f for f in fails)
         print(f"{'ok  ' if ok else 'FAIL'} {label}: {fails or 'pass'}")
         bad += not ok
+    # position gate: the metrics come from the file, so set them directly
+    for label, herr, want in (
+        ("Single at 2 m", 2.0, None),
+        ("Single at the Earth's centre", 1.4e7, "any epoch"),
+    ):
+        m = metrics(run(), start, end, ho, args.pre)
+        m["max_herr"] = herr
+        fails = gate(m, args)
+        ok = (not fails) if want is None else any(want in f for f in fails)
+        print(f"{'ok  ' if ok else 'FAIL'} {label}: {fails or 'pass'}")
+        bad += not ok
     return 1 if bad else 0
 
 
@@ -143,6 +184,9 @@ def main():
     ap.add_argument("manifest", nargs="?")
     ap.add_argument("case", nargs="?")
     ap.add_argument("--max-gap", type=float, default=5.0)
+    ap.add_argument("--max-first", type=float, default=60.0)
+    ap.add_argument("--llh", help="reference LAT,LON,H for the position gate (deg, deg, m)")
+    ap.add_argument("--max-herr", type=float, default=30.0)
     ap.add_argument("--pre", type=float, default=120.0)
     ap.add_argument("--pre-fix-rate", type=float, default=0.9)
     ap.add_argument("--recover", type=float, default=120.0)
@@ -162,6 +206,8 @@ def main():
     ho = case["measured_handover_tow_ms"] / 1000.0
     rows = read_gga(args.nmea, int(start // 86400))
     m = metrics(rows, start, end, ho, args.pre)
+    if args.llh and rows:
+        m["max_herr"] = max_herr(args.nmea, [float(x) for x in args.llh.split(",")])
     print(
         f"{args.case}: "
         + " ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items())

@@ -36,7 +36,6 @@ raim_fde = true                              # raim fde(0:off,1:on)
 iono_compensation = "meas"                   # compensate time variation of iono delay (0:off,1:ssr,2:meas)
 partial_ar = true                            # partial ambiguity resolution(0:off,1:on)
 shapiro_delay = true                         # shapiro time delay correction (0:off,1:on)
-exclude_qzs_ref = true                       # exclude QZS as a reference satellite (0:off,1:on)
 no_phase_bias_adj = false                    # don't adjust phase bias (0:off,1:on)
 tidal_correction = "solid+otl-clasgrid+pole" # (0:off,1:solid,2:solid+otl+pole,3:solid+otl-clasgrid+pole)
 
@@ -46,7 +45,7 @@ troposphere = "off"         # (0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad)
 
 [ambiguity_resolution]
 mode = "fix-and-hold" # (3:fix-and-hold)
-qzs_ar = true         # (0:off,1:on,2:gps-qzs)
+qzs_ar = true         # (0:off,1:on)
 
 [ambiguity_resolution.thresholds]
 alpha = "10%"         # significance level (0:0.1%,1:0.5%,2:1%,3:5%,4:10%,5:20%)

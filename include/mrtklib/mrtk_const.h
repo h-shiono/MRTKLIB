@@ -23,10 +23,6 @@
  *
  * All constants use #ifndef guards to avoid conflicts with local definitions
  * in legacy .c files that duplicate these values.
- *
- * @note This header also contains legacy type definitions and function
- *       declarations for modules not yet implemented (TLE, GIS, download).
- *       These are preserved for API compatibility.
  */
 #ifndef MRTK_CONST_H
 #define MRTK_CONST_H
@@ -526,118 +522,23 @@ typedef struct event_tag {  /* orbit event list type */
 #endif
 
 /*============================================================================
- * Download Option Constants
+ * RINEX Conversion
  *===========================================================================*/
 
-#define DLOPT_FORCE 0x01   /* download option: force download existing */
-#define DLOPT_KEEPCMP 0x02 /* download option: keep compressed file */
-#define DLOPT_HOLDERR 0x04 /* download option: hold on error file */
-#define DLOPT_HOLDLST 0x08 /* download option: hold on listing file */
-
-/*============================================================================
- * Legacy Types (not yet implemented — preserved for API compatibility)
- *===========================================================================*/
-
-typedef struct {    /* NORAD TLE data type */
-    char name[32];  /* common name */
-    char alias[32]; /* alias name */
-    char satno[16]; /* satellite catalog number */
-    char satclass;  /* classification */
-    char desig[16]; /* international designator */
-    gtime_t epoch;  /* element set epoch (UTC) */
-    double ndot;    /* 1st derivative of mean motion */
-    double nddot;   /* 2nd derivative of mean motion */
-    double bstar;   /* B* drag term */
-    int etype;      /* element set type */
-    int eleno;      /* element number */
-    double inc;     /* orbit inclination (deg) */
-    double OMG;     /* right ascension of ascending node (deg) */
-    double ecc;     /* eccentricity */
-    double omg;     /* argument of perigee (deg) */
-    double M;       /* mean anomaly (deg) */
-    double n;       /* mean motion (rev/day) */
-    int rev;        /* revolution number at epoch */
-} tled_t;
-
-typedef struct {  /* NORAD TLE (two line element) type */
-    int n, nmax;  /* number/max number of two line element data */
-    tled_t* data; /* NORAD TLE data */
-} tle_t;
-
-typedef struct {     /* download URL type */
-    char type[32];   /* data type */
-    char path[1024]; /* URL path */
-    char dir[1024];  /* local directory */
-    double tint;     /* time interval (s) */
-} url_t;
-
-typedef struct {   /* GIS data point type */
-    double pos[3]; /* point data {lat,lon,height} (rad,m) */
-} gis_pnt_t;
-
-typedef struct {     /* GIS data polyline type */
-    int npnt;        /* number of points */
-    double bound[4]; /* boundary {lat0,lat1,lon0,lon1} */
-    double* pos;     /* position data (3 x npnt) */
-} gis_poly_t;
-
-typedef struct {     /* GIS data polygon type */
-    int npnt;        /* number of points */
-    double bound[4]; /* boundary {lat0,lat1,lon0,lon1} */
-    double* pos;     /* position data (3 x npnt) */
-} gis_polygon_t;
-
-typedef struct gisd_tag {  /* GIS data list type */
-    int type;              /* data type (1:point,2:polyline,3:polygon) */
-    void* data;            /* data body */
-    struct gisd_tag* next; /* pointer to next */
-} gisd_t;
-
-typedef struct {                 /* GIS type */
-    char name[MAXGISLAYER][256]; /* name */
-    int flag[MAXGISLAYER];       /* flag */
-    gisd_t* data[MAXGISLAYER];   /* gis data list */
-    double bound[4];             /* boundary {lat0,lat1,lon0,lon1} */
-} gis_t;
-
-/*============================================================================
- * Legacy Function Declarations (not yet implemented)
- *===========================================================================*/
-
-/* datum transformation */
-int loaddatump(const char* file);
-int tokyo2jgd(double* pos);
-int jgd2tokyo(double* pos);
-
-/* RINEX conversion */
+/**
+ * @brief Convert a receiver log file to RINEX OBS / NAV and SBAS log files.
+ * @param[in]     format  Receiver raw format (STRFMT_???)
+ * @param[in,out] opt     RINEX options; tstart and tend are set to the first
+ *                        and last epoch of the last converted session
+ * @param[in]     file    RTCM, receiver raw or RINEX file (wild-cards (*) are
+ *                        expanded; the expanded files must be in time order)
+ * @param[in,out] ofile   Output files, "" for no output: [0] OBS, [1] NAV,
+ *                        [2] GNAV, [3] HNAV, [4] QNAV, [5] LNAV, [6] CNAV,
+ *                        [7] INAV, [8] SBAS log. Keywords are replaced by the
+ *                        first observation date/time and the station ID (%r)
+ * @return Status (1:ok, 0:error, -1:abort)
+ */
 int convrnx(int format, rnxopt_t* opt, const char* file, char** ofile);
-
-/* NORAD TLE functions */
-int tle_read(const char* file, tle_t* tle);
-int tle_name_read(const char* file, tle_t* tle);
-int tle_pos(gtime_t time, const char* name, const char* satno, const char* desig, const tle_t* tle, const erp_t* erp,
-            double* rs);
-
-/* Google Earth KML converter */
-int convkml(const char* infile, const char* outfile, gtime_t ts, gtime_t te, double tint, int qflg, double* offset,
-            int tcolor, int pcolor, int outalt, int outtime);
-
-/* GPX converter */
-int convgpx(const char* infile, const char* outfile, gtime_t ts, gtime_t te, double tint, int qflg, double* offset,
-            int outtrk, int outpnt, int outalt, int outtime);
-
-/* downloader functions */
-int dl_readurls(const char* file, char** types, int ntype, url_t* urls, int nmax);
-int dl_readstas(const char* file, char** stas, int nmax);
-int dl_exec(gtime_t ts, gtime_t te, double ti, int seqnos, int seqnoe, const url_t* urls, int nurl, char** stas,
-            int nsta, const char* dir, const char* usr, const char* pwd, const char* proxy, int opts, char* msg,
-            FILE* fp);
-void dl_test(gtime_t ts, gtime_t te, double ti, const url_t* urls, int nurl, char** stas, int nsta, const char* dir,
-             int ncol, int datefmt, FILE* fp);
-
-/* GIS data functions */
-int gis_read(const char* file, gis_t* gis, int layer);
-void gis_free(gis_t* gis);
 
 /*============================================================================
  * Application-Defined Callbacks

@@ -242,12 +242,16 @@ typedef struct {        /* PPP ionospheric correction data type */
     double std[MAXSAT]; /* L1 slant delay std (m) */
 } pppiono_corr_t;
 
-typedef struct {                      /* PPP ionospheric correction type */
-    pppiono_corr_t corr;              /* ionospheric correction data */
-    miono_region_t re[MIONO_MAX_RID]; /* MADOCA-PPP L6D regions */
-    int rid;                          /* MADOCA-PPP L6D region id */
-    int anum;                         /* MADOCA-PPP L6D area number */
-    int valid;                        /* PPP iono correction flag (0:invalid, 1:valid) */
+/* A region is about 0.5 MiB and a service area sends a few of the 256 ids, so
+ * re[] holds pointers: a region is allocated by pppiono_set_region() when it
+ * is first decoded and stays NULL otherwise (#331). Release the struct with
+ * pppiono_free(), not free(). */
+typedef struct {                       /* PPP ionospheric correction type */
+    pppiono_corr_t corr;               /* ionospheric correction data */
+    miono_region_t* re[MIONO_MAX_RID]; /* MADOCA-PPP L6D regions (NULL: not received) */
+    int rid;                           /* MADOCA-PPP L6D region id */
+    int anum;                          /* MADOCA-PPP L6D area number */
+    int valid;                         /* PPP iono correction flag (0:invalid, 1:valid) */
 } pppiono_t;
 
 /*============================================================================
@@ -405,6 +409,11 @@ typedef struct nav_s {                /* navigation data type */
                                        * Used by cssr2rtcm3 to avoid losing the
                                        * old IODE when broadcast eph overwrites
                                        * faster than CSSR SSR transitions. */
+    int eph_sel[7];                   /* ephemeris selection {GPS,GLO,GAL,QZS,BDS,IRN,SBS}
+                                       * (refer setseleph()); per solver (#469) */
+    mrtk_sigplan_t sigplan;           /* signal plan of this solver / decoder: the
+                                       * slot of each band (#600); copied from
+                                       * prcopt_t.sigplan, zero = default layout */
     geph_t* geph;                     /* GLONASS ephemeris */
     seph_t* seph;                     /* SBAS ephemeris */
     peph_t* peph;                     /* precise ephemeris */
@@ -558,29 +567,36 @@ int is_bdsgeo(int prn);
 int bds_gen(int prn);
 
 /**
- * @brief Convert frequency index to frequency number using obsdef table.
+ * @brief Convert frequency index (slot) to frequency number in a signal plan.
  * @param[in] sys       Satellite system (SYS_???)
  * @param[in] freq_idx  Frequency index (0,1,2,...)
- * @return Frequency number (1,2,5,...) (0: error)
+ * @param[in] plan      Signal plan (NULL: default layout)
+ * @return Frequency number (1,2,5,...) (0: error, or no band at the slot)
  */
-int freq_idx2freq_num(int sys, int freq_idx);
+int freq_idx2freq_num(int sys, int freq_idx, const mrtk_sigplan_t* plan);
 
 /**
- * @brief Convert frequency number to frequency index using obsdef table.
+ * @brief Convert frequency number to frequency index (slot) in a signal plan.
  * @param[in] sys       Satellite system (SYS_???)
  * @param[in] freq_num  Frequency number (1,2,5,...)
- * @return Frequency index (0,1,2,...) (-1: error)
+ * @param[in] plan      Signal plan (NULL: default layout)
+ * @return Frequency index (0,1,2,...) (-1: error, or band not in the plan)
  */
-int freq_num2freq_idx(int sys, int freq_num);
+int freq_num2freq_idx(int sys, int freq_num, const mrtk_sigplan_t* plan);
 
 /**
  * @brief Convert frequency number to frequency in Hz.
+ *
+ * A band without a slot in the plan has no frequency (0.0): decoders that
+ * place a code without consulting the plan rely on this to drop it.
+ *
  * @param[in] sys       Satellite system (SYS_???)
  * @param[in] freq_num  Frequency number (1,2,5,...)
  * @param[in] fcn       GLONASS frequency channel number (-7..6)
- * @return Frequency (Hz) (0.0: error)
+ * @param[in] plan      Signal plan (NULL: default layout, which has every band)
+ * @return Frequency (Hz) (0.0: error, or band not in the plan)
  */
-double freq_num2freq(int sys, int freq_num, int fcn);
+double freq_num2freq(int sys, int freq_num, int fcn, const mrtk_sigplan_t* plan);
 
 /**
  * @brief Convert frequency number to antenna PCV index.
@@ -591,38 +607,45 @@ double freq_num2freq(int sys, int freq_num, int fcn);
 int freq_num2ant_idx(int sys, int freq_num);
 
 /**
- * @brief Convert frequency index to antenna PCV index.
+ * @brief Convert frequency index (slot) to antenna PCV index.
  * @param[in] sys       Satellite system (SYS_???)
  * @param[in] freq_idx  Frequency index (0,1,2,...)
+ * @param[in] plan      Signal plan (NULL: default layout)
  * @return Antenna PCV index (0..NFREQPCV-1) (NFREQPCV: error)
  */
-int freq_idx2ant_idx(int sys, int freq_idx);
+int freq_idx2ant_idx(int sys, int freq_idx, const mrtk_sigplan_t* plan);
 
 /**
- * @brief Rearrange obsdef table for a satellite system by frequency numbers.
- * @param[in] sys        Satellite system (SYS_???)
- * @param[in] freq_nums  Array of frequency numbers [MAXFREQ] (0=unused)
+ * @brief Set a signal plan to the default layout (all bands, set = 1).
+ * @param[out] plan  Signal plan
  */
-void set_obsdef(int sys, const int* freq_nums);
+void mrtk_sigplan_default(mrtk_sigplan_t* plan);
 
 /**
- * @brief Reset all obsdef tables to their pristine default frequency layout.
- * @note #186: restores the full multi-band tables so a repeated/changed signal
- *       selection (e.g. an rtkrcv restart, or switching to correction=igs which
- *       skips apply_pppsig()) does not inherit a previously trimmed layout.
+ * @brief Select the bands of one system in a signal plan.
+ *
+ * Slot i of the system gets band freq_nums[i]; a band not listed has no slot.
+ * Starts from the default layout of the system, so selections do not stack.
+ *
+ * @param[in,out] plan       Signal plan
+ * @param[in]     sys        Satellite system (SYS_???)
+ * @param[in]     freq_nums  Array of frequency numbers [MAXFREQ] (0=unused)
  */
-void reset_obsdef(void);
+void set_obsdef(mrtk_sigplan_t* plan, int sys, const int* freq_nums);
 
 /**
- * @brief Apply PPP signal selection options to obsdef tables.
- * @param[in] pppsig  Signal selection array [5]: GPS,QZS,GAL,BDS2,BDS3
+ * @brief Apply PPP signal selection options to a signal plan.
+ * @param[in,out] plan    Signal plan
+ * @param[in]     pppsig  Signal selection array [5]: GPS,QZS,GAL,BDS2,BDS3
  */
-void apply_pppsig(const int* pppsig);
+void apply_pppsig(mrtk_sigplan_t* plan, const int* pppsig);
 
 /**
- * @brief Apply the upstream claslib PPP-RTK observation slot layout.
+ * @brief Apply the upstream claslib PPP-RTK observation slot layout and QZSS
+ *        L1 code order to a signal plan.
+ * @param[in,out] plan  Signal plan
  */
-void apply_claslib_ppprtk_obsdef(void);
+void apply_claslib_ppprtk_obsdef(mrtk_sigplan_t* plan);
 
 /*============================================================================
  * Navigation Data I/O Functions
@@ -657,6 +680,22 @@ int savenav(const char* file, const nav_t* nav);
  *                     0x08:peph, 0x10:pclk, 0x20:alm, 0x40:tec)
  */
 void freenav(nav_t* nav, int opt);
+
+/**
+ * @brief Store a decoded MADOCA-PPP L6D region in the PPP ionospheric corrections.
+ * @param[in,out] pppiono  PPP ionospheric corrections
+ * @param[in]     rid      Region ID (0 to MIONO_MAX_RID-1)
+ * @param[in]     re       Decoded region, copied
+ * @return Status (1: stored, 0: region ID out of range or memory allocation error)
+ * @note The region is allocated on its first call and overwritten afterwards.
+ */
+int pppiono_set_region(pppiono_t* pppiono, int rid, const miono_region_t* re);
+
+/**
+ * @brief Free PPP ionospheric corrections and their regions.
+ * @param[in] pppiono  PPP ionospheric corrections from calloc() (NULL: no operation)
+ */
+void pppiono_free(pppiono_t* pppiono);
 
 /*============================================================================
  * Ephemeris and Clock Functions (nav_t-dependent)

@@ -202,6 +202,15 @@ int decode_lcltrop(rtcm_t* rtcm, int type) {
             break;
         }
     }
+    /* the station list and the corrections must fit in the message */
+    if (p + 6 + tmpblkinf.n * (type == 2011 ? 36 : 12) > rtcm->len * 8) {
+        trace(NULL, 2, "decode_lcltrop: length error type=%d len=%d n=%d\n", type, rtcm->len, tmpblkinf.n);
+        return -1;
+    }
+    if (i >= MAXBLK) {
+        trace(NULL, 2, "decode_lcltrop: block table full bn=%d\n", tmpblkinf.bn);
+        return -1;
+    }
     ctnum = i;
     if (i == rtcm->lclblk->tnum) {
         rtcm->lclblk->tnum++;
@@ -332,13 +341,10 @@ int decode_lcliono(rtcm_t* rtcm, int type) {
             break;
         }
     }
-    if (i >= rtcm->lclblk->inum) {
-        rtcm->lclblk->inum++;
+    if (p + nsat > rtcm->len * 8) {
+        trace(NULL, 2, "decode_lcliono: length error type=%d len=%d\n", type, rtcm->len);
+        return -1;
     }
-    cinum = i;
-    memcpy(&rtcm->lclblk->iblkinf[cinum], &tmpblkinf, sizeof(blkinf_t));
-    blkinf = &rtcm->lclblk->iblkinf[cinum];
-
     if (nsat > 32) {
         smask[0] = getbitu(rtcm->buff, p, 32);
         p += 32;
@@ -359,6 +365,21 @@ int decode_lcliono(rtcm_t* rtcm, int type) {
             }
         }
     }
+    /* the station list and the corrections must fit in the message */
+    if (p + (2012 <= type && type <= 2016 ? 22 * tmpblkinf.n : 0) + ns * (8 + 12 * tmpblkinf.n) > rtcm->len * 8) {
+        trace(NULL, 2, "decode_lcliono: length error type=%d len=%d n=%d ns=%d\n", type, rtcm->len, tmpblkinf.n, ns);
+        return -1;
+    }
+    if (i >= MAXBLK) {
+        trace(NULL, 2, "decode_lcliono: block table full bn=%d\n", tmpblkinf.bn);
+        return -1;
+    }
+    if (i >= rtcm->lclblk->inum) {
+        rtcm->lclblk->inum++;
+    }
+    cinum = i;
+    memcpy(&rtcm->lclblk->iblkinf[cinum], &tmpblkinf, sizeof(blkinf_t));
+    blkinf = &rtcm->lclblk->iblkinf[cinum];
 
     /* latitude and longitude */
     if (2012 <= type && type <= 2016) {
@@ -414,7 +435,7 @@ int decode_lcliono(rtcm_t* rtcm, int type) {
             ionp->std = ION_STD_LSB * pow(2, ind);
             trace(NULL, 4,
                   "decode_lcliono : %s,sys=%d,prn=%d,bn=%5d,gn=%d,lat=%.3f,lon=%.3f,base=%lf,detail=%lf,std=%lf\n",
-                  time_str(rtcm->time, 0), msys, prn[j], blkinf->bn, tp, blkinf->grid[j][0] * R2D,
+                  time_str(rtcm->time, 0), msys, prn[i], blkinf->bn, tp, blkinf->grid[j][0] * R2D,
                   blkinf->grid[j][1] * R2D, base, ion, ionp->std);
         }
     }

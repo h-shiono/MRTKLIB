@@ -32,6 +32,8 @@
  *     a channel per satellite and, when the channels carry different
  *     facilities, resets the phase bias of a satellite that switches channel.
  *     With l6mrg off the engine runs on channel 0 only.
+ *   - The l6mrg fresh-satellite count in ddres() reads the code of slot 1 for
+ *     every frequency group, as upstream (#314).
  */
 #include "mrtklib/mrtk_ppp_rtk.h"
 
@@ -40,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_atmos.h"
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_const.h"
@@ -74,7 +77,6 @@
 
 /* compile-time defaults for missing prcopt fields */
 #define VARHOLDAMB 0.001         /* hold-ambiguity constraint variance */
-#define ALPHAAR_DEFAULT 3        /* F-test significance index (5%) */
 #define MINAMB_DEFAULT 2         /* minimum ambiguities for AR */
 #define MAXOBSLOSS_DEFAULT 300.0 /* max obs gap to reset states (s) */
 
@@ -83,7 +85,12 @@
 #define LAM_CARR_L2 (CLIGHT / FREQ2)
 #define LAM_CARR_L5 (CLIGHT / FREQ5)
 
-static const double lam_carr[3] = {LAM_CARR_L1, LAM_CARR_L2, LAM_CARR_L5};
+/* One wavelength per slot of the claslib layout, as upstream claslib
+ * (rtkcmn.c lam_carr[]): residual_test() reads it for every slot below nf,
+ * up to NFREQ (#697). */
+static const double lam_carr[] = {LAM_CARR_L1,    LAM_CARR_L2,    LAM_CARR_L5,
+                                  CLIGHT / FREQ6, CLIGHT / FREQ7, CLIGHT / FREQ8};
+_Static_assert(sizeof(lam_carr) / sizeof(lam_carr[0]) >= NFREQ, "lam_carr[] needs one entry per slot");
 
 /*============================================================================
  * State Index Macros (from upstream ppprtk.c)
@@ -270,19 +277,19 @@ static uint8_t obs_code_for_freq(int sat, int f) {
 /**
  * @brief Compute satellite-specific wavelength for frequency index.
  *
- * Uses direct obs code to frequency mapping, bypassing obsdef tables which
- * may be rearranged by apply_pppsig() for MADOCA PPP signal selection.
+ * The band of slot f comes from the signal plan of the solver (nav->sigplan),
+ * which apply_pppsig() or the claslib layout may have rearranged.
  *
  * @param[in] sat Satellite number
  * @param[in] f   Frequency index (0,1,2)
- * @param[in] nav Navigation data (unused, kept for API compatibility)
+ * @param[in] nav Navigation data: GLONASS channel and signal plan (NULL: default layout)
  * @return Wavelength in meters, or 0.0 if invalid
  */
 static double sat_lambda(int sat, int f, const nav_t* nav) {
     uint8_t code = obs_code_for_freq(sat, f);
     char* obs = code2obs(code);
     int prn = 0, sys = satsys(sat, &prn);
-    int freq_num = freq_idx2freq_num(sys, f);
+    int freq_num = freq_idx2freq_num(sys, f, nav ? &nav->sigplan : NULL);
     int fcn = 0;
     double freq = 0.0;
 
@@ -290,7 +297,7 @@ static double sat_lambda(int sat, int f, const nav_t* nav) {
         if (sys == SYS_GLO && nav && prn >= 1 && prn <= 32 && nav->glo_fcn[prn - 1] > 0) {
             fcn = nav->glo_fcn[prn - 1] - 8;
         }
-        freq = freq_num2freq(sys, freq_num, fcn);
+        freq = freq_num2freq(sys, freq_num, fcn, nav ? &nav->sigplan : NULL);
         if (freq > 0.0) {
             return CLIGHT / freq;
         }
@@ -754,13 +761,15 @@ static void udion(rtk_t* rtk, double tt, double bl, const obsd_t* obs, int ns) {
  * @param[in,out] rtk RTK control struct
  * @param[in]     obs Observation data
  * @param[in]     n   Number of observations
+ * @param[in]     nav Navigation data (signal plan)
  */
-static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
-    int i, j;
+static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    int i, j, e;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            if (obs[i].L[j] == 0.0 || !(obs[i].LLI[j] & 3)) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, j);
+            if (obsL(obs + i, e) == 0.0 || !(obsLLI(obs + i, e) & 3)) {
                 continue;
             }
             trace(NULL, 2, "detslp_ll: slip detected sat=%2d f=%d\n", obs[i].sat, j + 1);
@@ -779,10 +788,12 @@ static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
 static double gfmeas_L1L2(const obsd_t* obs, const nav_t* nav) {
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam1 = sat_lambda(obs->sat, 1, nav);
-    if (lam0 == 0.0 || lam1 == 0.0 || obs->L[0] == 0.0 || obs->L[1] == 0.0) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 0));
+    double L1 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 1));
+    if (lam0 == 0.0 || lam1 == 0.0 || L0 == 0.0 || L1 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam1 * obs->L[1];
+    return lam0 * L0 - lam1 * L1;
 }
 
 /**
@@ -791,10 +802,12 @@ static double gfmeas_L1L2(const obsd_t* obs, const nav_t* nav) {
 static double gfmeas_L1L5(const obsd_t* obs, const nav_t* nav) {
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam2 = sat_lambda(obs->sat, 2, nav);
-    if (lam0 == 0.0 || lam2 == 0.0 || obs->L[0] == 0.0 || obs->L[2] == 0.0) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 0));
+    double L2 = obsL(obs, mrtk_sigplan_resolve(&nav->sigplan, obs, 2));
+    if (lam0 == 0.0 || lam2 == 0.0 || L0 == 0.0 || L2 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam2 * obs->L[2];
+    return lam0 * L0 - lam2 * L2;
 }
 
 /*============================================================================
@@ -813,6 +826,10 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     int i;
 
     trace(NULL, 3, "detslp_gf_L1_L2\n");
+
+    if (rtk->opt.thresslip == 0.0) {
+        return; /* disabled */
+    }
 
     /* slip detection for L1-L2 GF */
     for (i = 0; i < n && i < MAXOBS; i++) {
@@ -863,7 +880,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const nav_t* nav) {
     double offset, lami, cp, pr, com_bias;
     double* bias;
-    int i, j, f, slip, nf = NF_RTK(&rtk->opt), reset, isat;
+    int i, j, f, e, slip, nf = NF_RTK(&rtk->opt), reset, isat;
 
     trace(NULL, 3, "udbias  : tt=%.1f n=%d\n", tt, n);
 
@@ -875,7 +892,7 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
     }
 
     /* detect cycle slip by LLI */
-    detslp_ll(rtk, obs, n);
+    detslp_ll(rtk, obs, n, nav);
 
     /* detect cycle slip by geometry-free phase jump */
     detslp_gf(rtk, obs, n, nav);
@@ -919,8 +936,9 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
 
         /* estimate approximate phase-bias by phase - code */
         for (i = j = 0, offset = 0.0; i < n; i++) {
-            cp = obs[i].L[f];
-            pr = obs[i].P[f];
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
+            cp = obsL(obs + i, e);
+            pr = obsP(obs + i, e);
             lami = sat_lambda(obs[i].sat, f, nav);
             if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
                 continue;
@@ -1275,7 +1293,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
     double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q;
-    int i, j, k, info = 0, *iv, nn[6];
+    int i, j, k, info = 0, *iv, nn[NFREQ * 2];
 
     Q = mat(m, m);
     F = mat(n, m);
@@ -1400,7 +1418,7 @@ static int filter2(rtk_t* rtk, double* x, double* P, const double* H, const doub
     xp_ = mat(k, 1);
     P_ = mat(k, k);
     Pp_ = mat(k, k);
-    Qp_ = mat(k, k);
+    Qp_ = zeros(k, k); /* stays 0 when every measurement is rejected */
     H_ = mat(k, m);
 
     for (i = 0; i < k; i++) {
@@ -1552,14 +1570,15 @@ static int valid_zd_sig(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, double*
  * @param[in]     satj Satellite to reset
  */
 static void set_init_pb(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, int f, int satj) {
-    int i, j, isat;
+    int i, j, e, isat;
     double offset, lami, cp, pr, com_bias;
     double* bias = zeros(n, 1);
 
     /* estimate approximate phase-bias by phase - code */
     for (i = j = 0, offset = 0.0; i < n; i++) {
-        cp = obs[i].L[f];
-        pr = obs[i].P[f];
+        e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
+        cp = obsL(obs + i, e);
+        pr = obsP(obs + i, e);
         lami = sat_lambda(obs[i].sat, f, nav);
         if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
             continue;
@@ -1631,15 +1650,16 @@ static int update_discnt(uint8_t* prev, uint8_t cur) {
  */
 static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, const obsd_t* obs, int n, int nch) {
     const ssr_t* ssr;
-    int i, f, ch, sat, smode, reset, nf = NF_RTK(&rtk->opt);
+    int i, f, e, ch, sat, smode, reset, nf = NF_RTK(&rtk->opt);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         sat = obs[i].sat;
         for (f = 0; f < nf && f < NFREQ; f++) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, f);
             for (ch = reset = 0; ch < nch; ch++) {
                 ssr = &nav->ssr_ch[ch][sat - 1];
-                if (!ssr->t0[5].time ||
-                    !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obs[i].code[f], ssr->pbias))) {
+                if (!ssr->t0[5].time || !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obscode(obs + i, e),
+                                                                      ssr->pbias, &nav->sigplan))) {
                     continue;
                 }
                 if (update_discnt(&prtk_ctx.discnt[ch][sat - 1][f], (uint8_t)ssr->discnt[smode - 1])) {
@@ -1651,7 +1671,7 @@ static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, 
             if (!reset) {
                 continue;
             }
-            if (obs[i].L[f] != 0.0 && obs[i].P[f] != 0.0 && sat_lambda(sat, f, nav) != 0.0) {
+            if (obsL(obs + i, e) != 0.0 && obsP(obs + i, e) != 0.0 && sat_lambda(sat, f, nav) != 0.0) {
                 set_init_pb(rtk, nav, obs, n, f, sat);
             } else {
                 /* the indicator is consumed now: clear the state so that
@@ -1754,9 +1774,6 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* x, double** pbslip, const
     /* system loop: 0=GPS/SBS, 1=GLO, 2=GAL, 3=BDS, 4=QZS, 5=GPS(L2C) */
     for (m = 0; m < 6; m++) {
         if (m == 1 && rtk->opt.glomodear == 0) {
-            continue;
-        }
-        if (m == 4 && rtk->opt.qzsmodear != 1) {
             continue;
         }
 
@@ -2015,7 +2032,8 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* x, double** pbslip, const
                     Ri[nv] = varerr(sati, sysi, azel[1 + i * 2], 0, opt);
                     Rj[nv] = varerr(satj, sysj, azel[1 + j * 2], 0, opt);
                     /* L2 scaling factor; MRTK sigcfg can place E5/L5 at slot 1. */
-                    if (f > 0 && (freq_idx2freq_num(sysi, f) == 2 || freq_idx2freq_num(sysj, f) == 2)) {
+                    if (f > 0 && (freq_idx2freq_num(sysi, f, &nav->sigplan) == 2 ||
+                                  freq_idx2freq_num(sysj, f, &nav->sigplan) == 2)) {
                         Ri[nv] *= SQR(2.55 / 1.55);
                         Rj[nv] *= SQR(2.55 / 1.55);
                     }
@@ -2381,7 +2399,7 @@ static double calpdop(const rtk_t* rtk, const double* H, const double* azel, con
  */
 static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
     int i, j, nb, nc, info, nx = rtk->nx, na = rtk->na;
-    int minamb, alpha = -1;
+    int minamb, alpha = rtk->opt.alphaar;
     int indI[MAXOBS * NFREQ], indJ[MAXOBS * NFREQ];
     double *D, *y, *b, *db, *Qb, *Qab, *QQ, s[2], thres = 0.0, ratio = 0.0;
     double* D_P;
@@ -2450,8 +2468,7 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
             rtk->sol.ratio = 999.9f;
         }
 
-        /* F-test threshold (significance level from config or default) */
-        alpha = rtk->opt.alphaar > 0 ? rtk->opt.alphaar : ALPHAAR_DEFAULT;
+        /* F-test threshold */
         thres = (alpha < 6 && nb - 1 < 60) ? qf[alpha][nb - 1] : 1.5;
         ratio = (s[0] == 0.0) ? 0.0 : s[1] / s[0];
 
@@ -2641,12 +2658,12 @@ static void check_clas_facility(nav_t* nav, const clas_ctx_t* clas, const clas_g
 #define CLAS_GAP_BRIDGE 5.0 /* max time since the last measurement update (s) */
 
 /* Undo this epoch's outage count for the observed carriers. */
-static void restore_outc(rtk_t* rtk, const obsd_t* obs, int n, const uint32_t (*outc0)[NFREQ]) {
+static void restore_outc(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, const uint32_t (*outc0)[NFREQ]) {
     int i, f, nf = NF_RTK(&rtk->opt);
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (f = 0; f < nf && f < NFREQ; f++) {
-            if (obs[i].L[f] != 0.0) {
+            if (obsL(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, f)) != 0.0) {
                 rtk->ssat[obs[i].sat - 1].outc[f] = outc0[obs[i].sat - 1][f];
             }
         }
@@ -2668,7 +2685,6 @@ static void restore_outc(rtk_t* rtk, const obsd_t* obs, int n, const uint32_t (*
  * @param[in,out] nav  Navigation data (includes SSR via nav->ssr_ch[][])
  */
 extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
-    static gtime_t regularly = {-1, 0.0};
     prcopt_t* opt = &rtk->opt;
     clas_ctx_t* clas;
     clas_grid_t* grid;
@@ -2676,7 +2692,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     double *y[SSR_CH_NUM] = {0}, *rs[SSR_CH_NUM] = {0}, *dts[SSR_CH_NUM] = {0}, *var[SSR_CH_NUM] = {0};
     double* pbslip[SSR_CH_NUM] = {0};
     double pos[3], pdop;
-    int i, j, k, f, l, nv, nvtmp[SSR_CH_NUM], nvsum, info, nf = rtk->opt.nf, sati;
+    int i, j, k = 0, f, l, nv, nvtmp[SSR_CH_NUM], nvsum, info, nf = rtk->opt.nf, sati;
     int ch, pch = 0, nch = opt->l6mrg ? SSR_CH_NUM : 1;
     int stat = (rtk->opt.mode <= PMODE_DGPS) ? SOLQ_DGPS : SOLQ_FLOAT;
     int vflg[MAXOBS * NFREQ * 4 + 1], nb, svh[SSR_CH_NUM][MAXOBS];
@@ -2732,14 +2748,16 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
      * (#264); mirrors the already-ported VRS path in relposvrs(). Returns
      * early to skip the epoch, so the buffers allocated above must be freed
      * here (unlike VRS, which allocates them after this check). */
-    regularly = (regularly.time == -1 ? obs[0].time : regularly);
-    if (opt->regularly != 0 && timediff(obs[0].time, regularly) >= (double)opt->regularly) {
+    if (rtk->treset.time == 0) {
+        rtk->treset = obs[0].time;
+    }
+    if (opt->regularly != 0 && fabs(timediff(obs[0].time, rtk->treset)) >= (double)opt->regularly) {
         trace(NULL, 1, "ppp_rtk_pos: regularly reset filter, tow=%.1f\n", time2gpst(obs[0].time, NULL));
         for (i = 0; i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
         rtk->sol.stat = SOLQ_SINGLE;
-        regularly = obs[0].time;
+        rtk->treset = obs[0].time;
         nav->filreset = 0;
         prtk_ctx.float_count = 0;
         prtk_ctx.tupd.time = 0;
@@ -2807,7 +2825,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
             trace(NULL, 2, "ppp_rtk_pos: no valid grid\n");
             if (bridge) {
-                restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+                restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
             }
             free(azel);
             free(e);
@@ -2828,8 +2846,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
      * OR semantics as in claslib get_close_cssr(): a channel that cannot supply
      * corrections is skipped and the epoch fails only if every channel fails. */
     {
-        int nch = opt->l6mrg ? SSR_CH_NUM : 1;
-        int ch, nok = 0;
+        int nok = 0;
         int chok[SSR_CH_NUM] = {0};
         for (ch = 0; ch < nch && !use_backup; ch++) {
             /* a merge channel whose L6 source has gone silent is no source: its
@@ -2870,7 +2887,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         if (!use_backup && nok == 0) {
             if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
                 if (bridge) {
-                    restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+                    restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
                 }
                 free(azel);
                 free(e);
@@ -3063,7 +3080,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     }
 
     if (corr_gap) {
-        restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+        restore_outc(rtk, nav, obs, n, (const uint32_t (*)[NFREQ])outc0);
     }
     if (stat != SOLQ_NONE) {
         /* update state and covariance matrix */
@@ -3123,7 +3140,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
 
         /* partial AR: exclude satellites to improve fix (posopt[6]=on) */
         if (nb <= 1 && rtk->opt.posopt[6]) {
-            int isat[MAXOBS], exsat = 0, sati, nf2 = NF_RTK(&rtk->opt);
+            int isat[MAXOBS], exsat = 0, nf2 = NF_RTK(&rtk->opt);
             double el[MAXOBS], ratio = 0.0;
             uint8_t vsat0[NFREQ];
             elsort(rtk, obs, isat, el, n);
@@ -3280,17 +3297,18 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     /* save carrier phase observations */
     for (i = 0; i < n; i++) {
         for (j = 0; j < nf; j++) {
-            if (obs[i].L[j] == 0.0) {
+            double L = obsL(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, j));
+            if (L == 0.0) {
                 continue;
             }
             rtk->ssat[obs[i].sat - 1].pt[obs[i].rcv - 1][j] = obs[i].time;
-            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = obs[i].L[j];
+            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = L;
         }
     }
     /* save SNR */
     for (i = 0; i < n; i++) {
         for (j = 0; j < nf; j++) {
-            rtk->ssat[obs[i].sat - 1].snr[j] = obs[i].SNR[j];
+            rtk->ssat[obs[i].sat - 1].snr[j] = obsSNR(obs + i, mrtk_sigplan_resolve(&nav->sigplan, obs + i, j));
         }
     }
     /* update fix/slip status */

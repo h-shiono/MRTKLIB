@@ -14,7 +14,7 @@ subsumed it, is kept in Appendix A for anyone who considers reviving it.
 
 **(a) True single-frequency (nf=1).** A signal set with one band per
 constellation (e.g. `signals = ["G1C", "E1C", "J1C"]`,
-[`conf/claslib/rnx2rtkp_sf.toml`](../../conf/claslib/rnx2rtkp_sf.toml)).
+[`conf/claslib/rnx2rtkp_sf.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/claslib/rnx2rtkp_sf.toml)).
 Low-cost L1-only receivers are the use case.
 
 **(b) Galileo E1/E5b band mismatch.** A dual-frequency receiver tracks Galileo

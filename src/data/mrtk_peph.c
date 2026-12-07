@@ -36,9 +36,6 @@
 
 /* forward declarations for functions in mrtk_nav.c */
 extern int satsys_bd2(int sat, int* prn);
-extern int freq_idx2freq_num(int sys, int freq_idx);
-extern double freq_num2freq(int sys, int freq_num, int fcn);
-extern int freq_idx2ant_idx(int sys, int freq_idx);
 #include <math.h>
 #include <string.h>
 
@@ -786,7 +783,7 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
     const pcv_t* pcv = nav->pcvs + sat - 1;
     double ex[3], ey[3], ez[3], es[3], r[3], rsun[3], gmst, erpv[5] = {0}, freq[2];
     double C1, C2, dant1, dant2;
-    int i, sys;
+    int i, sys, fn;
 
     trace(NULL, 4, "satantoff: time=%s sat=%2d\n", time_str(time, 3), sat);
 
@@ -816,12 +813,14 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
 
     /* iono-free LC coefficients */
     sys = satsys_bd2(sat, NULL);
-    freq[0] = freq_num2freq(sys, freq_idx2freq_num(sys, 0), 0);
-    freq[1] = freq_num2freq(sys, freq_idx2freq_num(sys, 1), 0);
+    freq[0] = freq_num2freq(sys, freq_idx2freq_num(sys, 0, &nav->sigplan), 0, &nav->sigplan);
+    freq[1] = freq_num2freq(sys, freq_idx2freq_num(sys, 1, &nav->sigplan), 0, &nav->sigplan);
 
-    if (sys == SYS_GLO) { /* GLONASS: use sat-dependent freq */
-        freq[0] = sat2freq(sat, CODE_L1C, nav);
-        freq[1] = sat2freq(sat, CODE_L2C, nav);
+    if (sys == SYS_GLO) { /* GLONASS: sat-dependent freq of the bands of slots 0 / 1 (P-20, #649) */
+        for (i = 0; i < 2; i++) {
+            fn = freq_idx2freq_num(sys, i, &nav->sigplan);
+            freq[i] = fn == 1 ? sat2freq(sat, CODE_L1C, nav) : fn == 2 ? sat2freq(sat, CODE_L2C, nav) : 0.0;
+        }
     }
     if (freq[0] == 0.0 || freq[1] == 0.0) {
         return;
@@ -832,8 +831,8 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
 
     /* antenna indices for each frequency */
     {
-        int a1 = freq_idx2ant_idx(sys, 0);
-        int a2 = freq_idx2ant_idx(sys, 1);
+        int a1 = freq_idx2ant_idx(sys, 0, &nav->sigplan);
+        int a2 = freq_idx2ant_idx(sys, 1, &nav->sigplan);
 
         /* iono-free LC */
         for (i = 0; i < 3; i++) {

@@ -51,6 +51,25 @@ static const double ssrudint[16] = {1, 2, 5, 10, 15, 30, 60, 120, 240, 300, 600,
  * Context Management
  *===========================================================================*/
 
+/* control fields of a bank whose ring buffers are all zero */
+static void bank_init_ctrl(clas_bank_ctrl_t* bank) {
+    bank->Facility = -1;
+    bank->separation = 0;
+    bank->NextOrbit = 0;
+    bank->NextClock = 0;
+    bank->NextBias = 0;
+    bank->NextTrop = 0;
+    bank->use = 1;
+
+    /* initialize fastfix=1 for all networks (matches upstream init_fastfix_flag):
+     * fastfix=1 → tropless=0 → accept trop entries regardless of future timestamp.
+     * This allows clas_bank_get_close() to find trop data that may be timestamped
+     * slightly ahead of the current observation time. */
+    for (int i = 1; i < CLAS_MAX_NETWORK; i++) {
+        bank->fastfix[i] = 1;
+    }
+}
+
 extern int clas_ctx_init(clas_ctx_t* ctx) {
     int i;
     if (!ctx) {
@@ -66,9 +85,10 @@ extern int clas_ctx_init(clas_ctx_t* ctx) {
             return -1;
         }
     }
-    /* initialize banks (sets bank->use = 1) */
+    /* The banks come zeroed from calloc(): only the control fields are set.
+     * Writing the zeros again would make all of a bank resident (#329). */
     for (i = 0; i < CLAS_CH_NUM; i++) {
-        clas_bank_init(ctx, i);
+        bank_init_ctrl(ctx->bank[i]);
     }
     clas_set_week_ref(ctx, 0);
     for (i = 0; i < CLAS_CH_NUM; i++) {
@@ -112,21 +132,7 @@ extern void clas_bank_init(clas_ctx_t* ctx, int ch) {
     memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
     memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
     memset(bank->TropBank, 0, sizeof(bank->TropBank));
-    bank->Facility = -1;
-    bank->separation = 0;
-    bank->NextOrbit = 0;
-    bank->NextClock = 0;
-    bank->NextBias = 0;
-    bank->NextTrop = 0;
-    bank->use = 1;
-
-    /* initialize fastfix=1 for all networks (matches upstream init_fastfix_flag):
-     * fastfix=1 → tropless=0 → accept trop entries regardless of future timestamp.
-     * This allows clas_bank_get_close() to find trop data that may be timestamped
-     * slightly ahead of the current observation time. */
-    for (int i = 1; i < CLAS_MAX_NETWORK; i++) {
-        bank->fastfix[i] = 1;
-    }
+    bank_init_ctrl(bank);
 }
 
 /*============================================================================
@@ -259,6 +265,25 @@ static int svmask2sat(uint64_t* svmask, int* sat) {
         }
     }
     return nsat;
+}
+
+/* A network satellite mask has one bit per satellite of the ST1 mask, up to
+ * CSSR_MAX_SV (64): getbitu() returns 32 bits and would drop the leading
+ * satellites of a longer mask (#545). */
+static uint64_t getbitu64(const uint8_t* buff, int pos, int len) {
+    if (len <= 32) {
+        return getbitu(buff, pos, len);
+    }
+    return ((uint64_t)getbitu(buff, pos, len - 32) << 32) | getbitu(buff, pos + len - 32, 32);
+}
+
+/* number of satellites selected by a network satellite mask */
+static int netmask2nsat(uint64_t netmask) {
+    int n = 0;
+    for (; netmask; netmask >>= 1) {
+        n += (int)(netmask & 1);
+    }
+    return n;
 }
 
 static float decode_cssr_quality_stec(int a, int b) {
@@ -644,12 +669,20 @@ static int get_bias_save_point(clas_bias_bank_t* bias, int prn, int mode) {
 static void check_cssr_changed_facility(clas_ctx_t* ctx, int ch, int facility) {
     clas_bank_ctrl_t* bank = ctx->bank[ch];
     if (bank->Facility != facility) {
-        trace(NULL, 4, "bank clear: facility changed %d->%d\n", bank->Facility + 1, facility + 1);
-        memset(&bank->LatestTrop, 0, sizeof(clas_latest_trop_t));
-        memset(bank->OrbitBank, 0, sizeof(bank->OrbitBank));
-        memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
-        memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
-        memset(bank->TropBank, 0, sizeof(bank->TropBank));
+        /* Facility is -1 only from the bank initialization to the first
+         * message, and nothing is stored before this check: the ring buffers
+         * are still all zero, and clearing them would only make the whole
+         * bank resident (#329) */
+        if (bank->Facility == -1) {
+            trace(NULL, 4, "bank: first facility %d\n", facility + 1);
+        } else {
+            trace(NULL, 4, "bank clear: facility changed %d->%d\n", bank->Facility + 1, facility + 1);
+            memset(&bank->LatestTrop, 0, sizeof(clas_latest_trop_t));
+            memset(bank->OrbitBank, 0, sizeof(bank->OrbitBank));
+            memset(bank->ClockBank, 0, sizeof(bank->ClockBank));
+            memset(bank->BiasBank, 0, sizeof(bank->BiasBank));
+            memset(bank->TropBank, 0, sizeof(bank->TropBank));
+        }
         bank->Facility = facility;
         bank->separation = 0;
         bank->NextOrbit = bank->NextClock = bank->NextBias = bank->NextTrop = 0;
@@ -858,6 +891,13 @@ static void set_cssr_bank_pbias(clas_ctx_t* ctx, int ch, gtime_t time, int netwo
 static void set_cssr_latest_trop(clas_bank_ctrl_t* bank, gtime_t time, ssrn_t* ssrn, int network) {
     int i, j, sat;
 
+    /* only networks 1-12 are read back (get_close_trop()) and have a row here;
+       IS-QZSS-L6-001 to -003 also defined 13-19, deleted in -004 (2021-07), and
+       2019 data carries 14-19 (upstream sizes these for 32 networks) */
+    if (network < 1 || network >= CLAS_MAX_NETWORK) {
+        return;
+    }
+
     for (i = 0; i < ssrn->ngp; i++) {
         for (j = 0; j < ssrn->nsat[i]; j++) {
             if (ssrn->stec[i][j] != CSSR_INVALID_VALUE) {
@@ -922,6 +962,11 @@ static void set_cssr_bank_trop(clas_ctx_t* ctx, int ch, gtime_t time, ssrn_t* ss
         memset(trop->gridnum, 0, sizeof(trop->gridnum));
         memset(trop->satnum, 0, sizeof(trop->satnum));
     }
+    /* after the slot is taken, so the ring advances as with upstream's 32
+       network rows; only networks 1-12 are read back (get_close_trop()) */
+    if (network < 1 || network >= CLAS_MAX_NETWORK) {
+        return;
+    }
 
     trop->gridnum[network - 1] = ssrn->ngp;
     for (i = 0; i < ssrn->ngp; i++) {
@@ -930,7 +975,10 @@ static void set_cssr_bank_trop(clas_ctx_t* ctx, int ch, gtime_t time, ssrn_t* ss
         trop->gridpos[network - 1][i][2] = ssrn->grid[i][2];
         trop->total[network - 1][i] = ssrn->trop_total[i];
         trop->wet[network - 1][i] = ssrn->trop_wet[i];
-        trop->satnum[network - 1][i] = ssrn->nsat[i];
+        /* The list of a network cannot be longer: ST9 and ST12 drop a message
+         * whose mask selects more satellites than ssrn_t holds (#545). The
+         * bound is for prn[] / iono[] of this entry only. */
+        trop->satnum[network - 1][i] = MIN(ssrn->nsat[i], CSSR_MAX_LOCAL_SV);
         /* use latest trop if current is invalid */
         if (trop->total[network - 1][i] == CSSR_INVALID_VALUE || trop->wet[network - 1][i] == CSSR_INVALID_VALUE) {
             get_cssr_latest_trop(bank, &trop->total[network - 1][i], &trop->wet[network - 1][i], time, network, i);
@@ -1694,7 +1742,8 @@ static int check_bit_width_pb(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
 }
 
 static int check_bit_width_bias(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
-    int j, k, nsat, slen = 0, cbflag, pbflag, netflag, netmask = 0;
+    int j, k, nsat, slen = 0, cbflag, pbflag, netflag;
+    uint64_t netmask = 0;
     int sat[CSSR_MAX_SV], nsig[CSSR_MAX_SV];
     nsat = svmask2sat(cssr->svmask, sat);
     sigmask2sig(nsat, sat, cssr->sigmask, cssr->cellmask, nsig, NULL);
@@ -1713,7 +1762,7 @@ static int check_bit_width_bias(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
             return 0;
         }
         i0 += 5;
-        netmask = getbitu(l6->buff, i0, nsat);
+        netmask = getbitu64(l6->buff, i0, nsat);
         i0 += nsat;
     }
     if (cbflag) {
@@ -1753,7 +1802,7 @@ static int check_bit_width_stec(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
     stec_type = getbitu(l6->buff, i0, 2);
     i0 += 2;
     i0 += 5;
-    net_svmask = getbitu(l6->buff, i0, nsat);
+    net_svmask = getbitu64(l6->buff, i0, nsat);
     i0 += nsat;
     for (j = 0; j < nsat; j++) {
         if ((net_svmask >> (nsat - 1 - j)) & 1) {
@@ -1776,7 +1825,7 @@ static int check_bit_width_grid(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
     sz_idx = getbitu(l6->buff, i0, 1);
     i0++;
     i0 += 5;
-    net_svmask = getbitu(l6->buff, i0, nsat);
+    net_svmask = getbitu64(l6->buff, i0, nsat);
     i0 += nsat;
     i0 += 6;
     ngp = getbitu(l6->buff, i0, 6);
@@ -1810,7 +1859,7 @@ static int check_bit_width_combo(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
             return 0;
         }
         i0 += 5;
-        net_svmask = getbitu(l6->buff, i0, nsat);
+        net_svmask = getbitu64(l6->buff, i0, nsat);
         i0 += nsat;
     }
     for (j = 0; j < nsat; j++) {
@@ -1837,7 +1886,7 @@ static int check_bit_width_atmos(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
     int trop_avail, stec_avail, trop_type, stec_type, ngp, sz_idx, sz, j, nsat;
     uint64_t net_svmask;
     static const int dstec_sz_t[4] = {4, 4, 5, 7};
-    static const int trop_sz_t[3] = {9, 23, 30};
+    static const int trop_sz_t[4] = {9, 23, 30, 30}; /* type 3 (reserved) is decoded as type 2 */
     static const int stec_sz_t[4] = {14, 38, 48, 64};
     nsat = svmask2sat(cssr->svmask, NULL);
     if (i0 + 36 > l6->havebit) {
@@ -1886,7 +1935,7 @@ static int check_bit_width_atmos(clas_l6buf_t* l6, cssr_t* cssr, int i0) {
         if (i0 + nsat > l6->havebit) {
             return 0;
         }
-        net_svmask = getbitu(l6->buff, i0, nsat);
+        net_svmask = getbitu64(l6->buff, i0, nsat);
         i0 += nsat;
         for (j = 0; j < nsat; j++) {
             if (!((net_svmask >> (nsat - 1 - j)) & 1)) {
@@ -2287,7 +2336,8 @@ static int decode_cssr_bias(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr_t* cssr = &ctx->cssr[ch];
     int i, j, k, iod, s, sync, tow, ngnss, sat[CSSR_MAX_SV], nsat;
     int nsig[CSSR_MAX_SV], sig[CSSR_MAX_SV * CSSR_MAX_SIG];
-    int cbflag, pbflag, netflag, network, netmask;
+    int cbflag, pbflag, netflag, network;
+    uint64_t netmask;
     double udint;
     clas_dec_ssr_t* ssr;
 
@@ -2306,7 +2356,7 @@ static int decode_cssr_bias(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
 
     nsat = svmask2sat(cssr->svmask, sat);
     sigmask2sig(nsat, sat, cssr->sigmask, cssr->cellmask, nsig, sig);
-    netmask = getbitu(l6->buff, i, netflag ? nsat : 0);
+    netmask = getbitu64(l6->buff, i, netflag ? nsat : 0);
     i += netflag ? nsat : 0;
 
     trace(NULL, 2, "decode_cssr_bias: facility=%d tow=%d iod=%d net=%d\n", ctx->l6facility[ch] + 1, tow, iod, network);
@@ -2443,6 +2493,7 @@ static int decode_cssr_ura(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
 static int decode_cssr_stec(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr_t* cssr = &ctx->cssr[ch];
     int i, j, k, iod, s, sync, tow, ngnss, sat[CSSR_MAX_SV], nsat, inet, a, b;
+    uint64_t net_svmask;
     double udint;
     ssrn_t* ssrn;
 
@@ -2467,9 +2518,15 @@ static int decode_cssr_stec(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
         return -1;
     }
 
-    ssrn = &cssr->ssrn[inet];
-    cssr->net_svmask[inet] = getbitu(l6->buff, i, nsat);
+    /* the per-network arrays hold CSSR_MAX_LOCAL_SV satellites */
+    net_svmask = getbitu64(l6->buff, i, nsat);
     i += nsat;
+    if (netmask2nsat(net_svmask) > CSSR_MAX_LOCAL_SV) {
+        trace(NULL, 1, "decode_cssr_stec: net=%d more than %d satellites, dropped\n", inet, CSSR_MAX_LOCAL_SV);
+        return -1;
+    }
+    ssrn = &cssr->ssrn[inet];
+    cssr->net_svmask[inet] = net_svmask;
 
     ssrn->t0[1] = l6->time;
     ssrn->udi[1] = udint;
@@ -2517,6 +2574,7 @@ static int decode_cssr_grid(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr_t* cssr = &ctx->cssr[ch];
     int i, j, k, s, ii, sync, iod, tow, ngnss, sat[CSSR_MAX_SV], nsat, sz;
     int trop_type, sz_idx, inet, a, b, hs, wet, valid;
+    uint64_t net_svmask;
     double udint, stec0, dlat, dlon, dstec;
     ssrn_t* ssrn;
 
@@ -2535,10 +2593,14 @@ static int decode_cssr_grid(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     if (inet >= CSSR_MAX_NET) {
         return -1;
     }
-    ssrn = &cssr->ssrn[inet];
-
-    cssr->net_svmask[inet] = getbitu(l6->buff, i, nsat);
+    net_svmask = getbitu64(l6->buff, i, nsat);
     i += nsat;
+    if (netmask2nsat(net_svmask) > CSSR_MAX_LOCAL_SV) {
+        trace(NULL, 1, "decode_cssr_grid: net=%d more than %d satellites, dropped\n", inet, CSSR_MAX_LOCAL_SV);
+        return -1;
+    }
+    ssrn = &cssr->ssrn[inet];
+    cssr->net_svmask[inet] = net_svmask;
     a = getbitu(l6->buff, i, 3);
     i += 3;
     b = getbitu(l6->buff, i, 3);
@@ -2562,7 +2624,9 @@ static int decode_cssr_grid(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
         ssrn->nsat[j] = 0;
     }
 
-    for (j = 0; j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13-19, deleted in
+       IS-QZSS-L6-004, keep the zeroed positions, as in upstream's 32 rows */
+    for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;
         ssrn->grid[j][2] = ctx->grid_pos[inet][j][2];
@@ -2644,7 +2708,11 @@ static int decode_cssr_si(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr->si_sz = getbitu(l6->buff, i, 2);
     i += 2;
 
-    for (j = 0; j < cssr->si_sz; j++) {
+    /* The data size is the number of 40-bit blocks minus one (IS-QZSS-L6
+     * Table 4.1.2-31), as check_bit_width_si() counts. Upstream claslib reads
+     * one block less, which leaves the cursor 40 bits short and loses the
+     * messages after an ST10 in the subframe. */
+    for (j = 0; j <= cssr->si_sz; j++) {
         cssr->si_data[j] = (uint64_t)getbitu(l6->buff, i, 8) << 32;
         i += 8;
         cssr->si_data[j] |= getbitu(l6->buff, i, 32);
@@ -2661,7 +2729,8 @@ static int decode_cssr_si(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
 static int decode_cssr_combo(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr_t* cssr = &ctx->cssr[ch];
     int i, j, k, sync, iod, tow, ngnss, sat[CSSR_MAX_SV], nsat, iode;
-    int flg_orbit, flg_clock, flg_net, net_svmask, netid;
+    int flg_orbit, flg_clock, flg_net, netid;
+    uint64_t net_svmask;
     double udint;
     clas_dec_ssr_t* ssr;
 
@@ -2678,7 +2747,7 @@ static int decode_cssr_combo(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
     i++;
     netid = getbitu(l6->buff, i, flg_net ? 5 : 0);
     i += flg_net ? 5 : 0;
-    net_svmask = getbitu(l6->buff, i, flg_net ? nsat : 0);
+    net_svmask = getbitu64(l6->buff, i, flg_net ? nsat : 0);
     i += flg_net ? nsat : 0;
 
     trace(NULL, 2, "decode_cssr_combo: facility=%d tow=%d iod=%d net=%d flag=%d %d %d\n", ctx->l6facility[ch] + 1, tow,
@@ -2756,7 +2825,7 @@ static int decode_cssr_combo(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
     }
 
     check_cssr_changed_facility(ctx, ch, cssr->l6facility);
-    if (flg_net) {
+    if (flg_net && netid > 0) { /* network 0 does not exist: no bit to set */
         ctx->bank[ch]->separation |= (1 << (netid - 1));
     }
     if (flg_orbit) {
@@ -2848,7 +2917,9 @@ static int decode_cssr_atmos(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
         }
     }
 
-    for (j = 0; j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
+    /* grid_pos holds networks 0-12 (grid definition: 1-12); 13-19, deleted in
+       IS-QZSS-L6-004, keep the zeroed positions, as in upstream's 32 rows */
+    for (j = 0; inet < CLAS_MAX_NETWORK && j < ssrn->ngp && j < CLAS_MAX_GP; j++) {
         ssrn->grid[j][0] = ctx->grid_pos[inet][j][0] * D2R;
         ssrn->grid[j][1] = ctx->grid_pos[inet][j][1] * D2R;
         ssrn->grid[j][2] = ctx->grid_pos[inet][j][2];
@@ -2885,8 +2956,13 @@ static int decode_cssr_atmos(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) 
     }
 
     if (stec_avail != 0) {
-        cssr->net_svmask[inet] = getbitu(l6->buff, i, nsat);
+        cssr->net_svmask[inet] = getbitu64(l6->buff, i, nsat);
         i += nsat;
+        /* stec[][] / sat[][] hold CSSR_MAX_LOCAL_SV satellites per grid point */
+        if (netmask2nsat(cssr->net_svmask[inet]) > CSSR_MAX_LOCAL_SV) {
+            trace(NULL, 1, "decode_cssr_atmos: net=%d more than %d satellites, dropped\n", inet, CSSR_MAX_LOCAL_SV);
+            return -1;
+        }
     }
     for (j = s = 0; j < nsat; j++) {
         if (stec_avail != 0) {

@@ -89,6 +89,7 @@ nav:
   - Home: index.md
   - Getting Started:
     - Installation: getting-started/install.md
+    - Running in the Browser: getting-started/browser.md
     - First Run: getting-started/first-run.md
   - User Guide:
     - CLI Reference: guide/cli.md
@@ -104,6 +105,7 @@ nav:
   - Hardware:
     - CLAS Positioning with mosaic-G5: hardware/cssr2rtcm3-mosaic-g5.md
     - CLAS Positioning with MA-10P: hardware/clas-ma10p.md
+    - MADOCA-PPP with Quectel LG290P: hardware/lg290p.md
   - Reference:
     - Correction Services: reference/correction-services.md
     - Configuration Options: reference/config-options.md
@@ -121,6 +123,7 @@ nav:
     - CLAS SSR Orbit / Clock Validity: design/clas-ssr-validity.md
   - Releases:
     - Changelog: releases/changelog.md
+    - v0.7.20: releases/release-notes-v0.7.20.md
     - v0.7.19: releases/release-notes-v0.7.19.md
     - v0.7.18: releases/release-notes-v0.7.18.md
     - v0.7.17: releases/release-notes-v0.7.17.md

@@ -112,12 +112,12 @@ static void writesol(rtksvr_t* svr, int index) {
         n = outsols(buff, &svr->rtk.sol, svr->rtk.rb, &solopt);
         strwrite(svr->moni, buff, n);
     }
-    /* save solution buffer */
+    /* save solution buffer (check nsol under the lock: readers reset it) */
+    rtksvrlock(svr);
     if (svr->nsol < MAXSOLBUF) {
-        rtksvrlock(svr);
         svr->solbuf[svr->nsol++] = svr->rtk.sol;
-        rtksvrunlock(svr);
     }
+    rtksvrunlock(svr);
 }
 /* update glonass frequency channel number in raw data struct ----------------*/
 static void update_glofcn(rtksvr_t* svr) {
@@ -405,7 +405,9 @@ static gtime_t rover_time(const rtksvr_t* svr) {
 /* receiver formats that deliver QZSS L6 frames in a container: input_raw()
  * returns 10 / 16 for a CLAS / MADOCA-PPP iono frame left in rtcm->buff, to be
  * redirected to the service decoder, not for decoded SSR */
-static int l6_container(int format) { return format == STRFMT_UBX || format == STRFMT_SEPT || format == STRFMT_DGS; }
+static int l6_container(int format) {
+    return format == STRFMT_UBX || format == STRFMT_SEPT || format == STRFMT_DGS || format == STRFMT_QGC;
+}
 /* decode receiver raw/rtcm data ---------------------------------------------*/
 static int decoderaw(rtksvr_t* svr, int index) {
     obs_t* obs = {0};
@@ -520,7 +522,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
                   time_str(obs->data[0].time,0),obs->n);
         }
 #endif
-        /* update rtk server (skip update_ssr for UBX/SBF/DGS L6 frame-ready
+        /* update rtk server (skip update_ssr for UBX/SBF/DGS/QGC L6 frame-ready
          * codes: ret=10 means "CLAS L6 frame ready for redirect" and ret=16
          * means "MADOCA-PPP iono L6 frame ready", neither is a decoded SSR) */
         if (ret > 0 && !((ret == 10 || ret == 16) && l6_container(svr->format[index]))) {
@@ -600,7 +602,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
         }
         /* route an L6D MADOCA-PPP ionospheric frame (SBF/UBX, ret==16) to the
          * per-PRN iono decoder; on a completed message copy the decoded region
-         * into nav.pppiono->re[rid], exactly as update_qzssl6d() does in
+         * into nav.pppiono (region rid), exactly as update_qzssl6d() does in
          * mrtk_postpos.c. The decoder slot comes from the L6 PRN table
          * (PRN 200/201); the L6 header PRN is at frame byte 4. */
         if (svr->mdciono && ret == 16 && l6_container(svr->format[index])) {
@@ -632,7 +634,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
                         if (input_qzssl6d(&svr->mdciono[j], svr->rtcm[index].buff[k]) == 10 &&
                             svr->mdciono[j].re.rvalid) {
                             int rid = svr->mdciono[j].rid;
-                            svr->nav.pppiono->re[rid] = svr->mdciono[j].re;
+                            pppiono_set_region(svr->nav.pppiono, rid, &svr->mdciono[j].re);
                             svr->mdciono[j].re.rvalid = 0;
                             for (a = 0; a < MIONO_MAX_ANUM; a++) {
                                 svr->mdciono[j].re.area[a].avalid = 0;
@@ -663,6 +665,28 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     svr->has->ssr[k].update = 0;
                 }
                 trace(NULL, 2, "HAS MT1 decoded: prn=%d index=%d\n", svr->raw[index].has_prn, index);
+            }
+        }
+        /* a HAS message the receiver recovered itself (QGC-RAW-HASE6, ret 18)
+         * skips the page collection; same gating as a completed page set */
+        if (svr->has && ret == 18) {
+            gtime_t htime = svr->raw[index].has_time;
+            const uint8_t* msg;
+            int nmsg;
+
+            if ((msg = qgc_has_msg(svr->raw + index, &nmsg)) &&
+                has_input_msg(svr->has, svr->raw[index].has_prn, msg, nmsg, htime) == 10) {
+                int k;
+                for (k = 0; k < MAXSAT; k++) {
+                    if (!svr->has->ssr[k].update || svr->has->ssr[k].iod[0] != svr->has->ssr[k].iod[1] ||
+                        timediff(htime, svr->has->ssr[k].t0[0]) < -1E-3) {
+                        continue;
+                    }
+                    svr->nav.ssr_ch[0][k] = svr->has->ssr[k];
+                    svr->has->ssr[k].update = 0;
+                }
+                trace(NULL, 2, "HAS MT1 decoded (receiver-recovered): prn=%d index=%d\n", svr->raw[index].has_prn,
+                      index);
             }
         }
         /* route a staged BeiDou PPP-B2b message (any SBF stream slot) to the
@@ -885,7 +909,7 @@ static void* rtksvrthread(void* arg) {
     uint32_t tick, ticknmea, tick1hz, tickreset;
     uint8_t *p, *q;
     char msg[128];
-    int i, j, n, fobs[3] = {0}, cycle, cputime;
+    int i, j, n, fobs[3] = {0}, cycle, cputime, outage;
 
     tracet(ctx, 3, "rtksvrthread:\n");
 
@@ -910,10 +934,10 @@ static void* rtksvrthread(void* arg) {
             }
             /* write receiver raw/rtcm data to log stream */
             strwrite(svr->stream + i + 5, p, n);
-            svr->nb[i] += n;
 
-            /* save peek buffer */
+            /* count input bytes (read by other threads) and save peek buffer */
             rtksvrlock(svr);
+            svr->nb[i] += n;
             n = n < svr->buffsize - svr->npb[i] ? n : svr->buffsize - svr->npb[i];
             memcpy(svr->pbuf[i] + svr->npb[i], p, n);
             svr->npb[i] += n;
@@ -930,8 +954,13 @@ static void* rtksvrthread(void* arg) {
         }
         /* averaging single base pos */
         if (fobs[1] > 0 && svr->rtk.opt.refpos == POSOPT_SINGLE) {
-            if ((svr->rtk.opt.maxaveep <= 0 || svr->nave < svr->rtk.opt.maxaveep) &&
-                pntpos(ctx, svr->obs[1][0].data, svr->obs[1][0].n, &svr->nav, &svr->rtk.opt, &sol, NULL, NULL, msg)) {
+            int ave =
+                (svr->rtk.opt.maxaveep <= 0 || svr->nave < svr->rtk.opt.maxaveep) &&
+                pntpos(ctx, svr->obs[1][0].data, svr->obs[1][0].n, &svr->nav, &svr->rtk.opt, &sol, NULL, NULL, msg);
+
+            /* update the average (read by other threads) */
+            rtksvrlock(svr);
+            if (ave) {
                 svr->nave++;
                 for (i = 0; i < 3; i++) {
                     svr->rb_ave[i] += (sol.rr[i] - svr->rb_ave[i]) / svr->nave;
@@ -940,7 +969,9 @@ static void* rtksvrthread(void* arg) {
             for (i = 0; i < 3; i++) {
                 svr->rtk.opt.rb[i] = svr->rb_ave[i];
             }
+            rtksvrunlock(svr);
         }
+        outage = 0;
         for (i = 0; i < fobs[0]; i++) { /* for each rover observation data */
             /* An empty rover epoch (e.g. SBF MeasEpoch with no satellites during
              * a signal blockage) has nothing to position: rtkpos() would read
@@ -977,7 +1008,7 @@ static void* rtksvrthread(void* arg) {
             }
             /* if cpu overload, inclement obs outage counter and break */
             if ((int)(tickget() - tick) >= svr->cycle) {
-                svr->prcout += fobs[0] - i - 1;
+                outage += fobs[0] - i - 1;
             }
         }
         /* send null solution if no solution (1hz) */
@@ -994,9 +1025,14 @@ static void* rtksvrthread(void* arg) {
             send_nmea(svr, &tickreset);
             ticknmea = tick;
         }
-        if ((cputime = (int)(tickget() - tick)) > 0) {
+        /* update cycle counters (read by other threads) */
+        rtksvrlock(svr);
+        cputime = (int)(tickget() - tick);
+        svr->prcout += outage;
+        if (cputime > 0) {
             svr->cputime = cputime;
         }
+        rtksvrunlock(svr);
 
         /* sleep until next cycle */
         sleepms(svr->cycle - cputime);
@@ -1004,8 +1040,16 @@ static void* rtksvrthread(void* arg) {
     for (i = 0; i < MAXSTRRTK; i++) {
         strclose(svr->stream + i);
     }
+    /* reset buffer counters under the lock before freeing buffers */
+    rtksvrlock(svr);
     for (i = 0; i < 3; i++) {
         svr->nb[i] = svr->npb[i] = 0;
+    }
+    for (i = 0; i < 2; i++) {
+        svr->nsb[i] = 0;
+    }
+    rtksvrunlock(svr);
+    for (i = 0; i < 3; i++) {
         free(svr->buff[i]);
         svr->buff[i] = NULL;
         free(svr->pbuf[i]);
@@ -1014,19 +1058,19 @@ static void* rtksvrthread(void* arg) {
         free_rtcm(svr->rtcm + i);
     }
     for (i = 0; i < 2; i++) {
-        svr->nsb[i] = 0;
         free(svr->sbuf[i]);
         svr->sbuf[i] = NULL;
     }
     free(data);
     return 0;
 }
-/* initialize rtk server -------------------------------------------------------
- * initialize rtk server
- * args   : rtksvr_t *svr    IO rtk server
- * return : status (0:error,1:ok)
+/* initialize rtk server whose memory is all zero -------------------------------
+ * The embedded nav_t, raw_t and rtcm_t (about 50 MB together) are not cleared
+ * here: init_raw() and init_rtcm() set only part of them and rely on the rest
+ * being zero, which the callers guarantee. A fresh calloc() block is left
+ * unwritten, so the pages a run never uses do not become resident (#698).
  *-----------------------------------------------------------------------------*/
-extern int rtksvrinit(rtksvr_t* svr) {
+static int svrinit(rtksvr_t* svr) {
     gtime_t time0 = {0};
     sol_t sol0 = {{0}};
     eph_t eph0 = {0, -1, -1};
@@ -1089,7 +1133,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
         svr->rb_ave[i] = 0.0;
     }
 
-    memset(&svr->nav, 0, sizeof(nav_t));
     if (!(svr->nav.eph = (eph_t*)malloc(sizeof(eph_t) * MAXSAT * 4)) ||
         !(svr->nav.geph = (geph_t*)malloc(sizeof(geph_t) * NSATGLO * 2)) ||
         !(svr->nav.seph = (seph_t*)malloc(sizeof(seph_t) * NSATSBS * 2))) {
@@ -1109,8 +1152,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
     svr->nav.ng = NSATGLO * 2;
     svr->nav.ns = NSATSBS * 2;
 
-    memset(&svr->nav.stat, 0, sizeof(stat_t));
-
     for (i = 0; i < 3; i++) {
         for (j = 0; j < MAXOBSBUF; j++) {
             if (!(svr->obs[i][j].data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS))) {
@@ -1118,10 +1159,6 @@ extern int rtksvrinit(rtksvr_t* svr) {
                 return 0;
             }
         }
-    }
-    for (i = 0; i < 3; i++) {
-        memset(svr->raw + i, 0, sizeof(raw_t));
-        memset(svr->rtcm + i, 0, sizeof(rtcm_t));
     }
     for (i = 0; i < MAXSTRRTK; i++) {
         strinit(svr->stream + i);
@@ -1140,6 +1177,35 @@ extern int rtksvrinit(rtksvr_t* svr) {
 
     return 1;
 }
+/* initialize rtk server -------------------------------------------------------
+ * initialize rtk server in memory of any content
+ * args   : rtksvr_t *svr    IO rtk server
+ * return : status (0:error,1:ok)
+ * notes  : writes the whole struct (about 51 MB); rtksvrnew() avoids that
+ *-----------------------------------------------------------------------------*/
+extern int rtksvrinit(rtksvr_t* svr) {
+    memset(svr, 0, sizeof(rtksvr_t));
+    return svrinit(svr);
+}
+/* new rtk server --------------------------------------------------------------
+ * allocate and initialize rtk server
+ * args   : none
+ * return : rtk server (NULL: error)
+ * notes  : release with rtksvrfree() and free()
+ *-----------------------------------------------------------------------------*/
+extern rtksvr_t* rtksvrnew(void) {
+    rtksvr_t* svr = (rtksvr_t*)calloc(1, sizeof(rtksvr_t));
+
+    if (!svr) {
+        return NULL;
+    }
+    if (!svrinit(svr)) {
+        rtksvrfree(svr);
+        free(svr);
+        return NULL;
+    }
+    return svr;
+}
 /* free rtk server -------------------------------------------------------------
  * free rtk server
  * args   : rtksvr_t *svr    IO rtk server
@@ -1151,6 +1217,15 @@ extern void rtksvrfree(rtksvr_t* svr) {
     free(svr->nav.eph);
     free(svr->nav.geph);
     free(svr->nav.seph);
+    free(svr->nav.peph);
+    free(svr->nav.pclk);
+    free(svr->nav.isb);
+    svr->nav.eph = NULL;
+    svr->nav.geph = NULL;
+    svr->nav.seph = NULL;
+    svr->nav.peph = NULL;
+    svr->nav.pclk = NULL;
+    svr->nav.isb = NULL;
     for (i = 0; i < 3; i++) {
         for (j = 0; j < MAXOBSBUF; j++) {
             free(svr->obs[i][j].data);
@@ -1176,7 +1251,7 @@ extern void rtksvrfree(rtksvr_t* svr) {
     }
     /* pppiono is allocated by rtksvrstart only for RT MADOCA-PPP PPP-AR/IONO;
      * rtksvrfree frees nav arrays individually (it does not call freenav). */
-    free(svr->nav.pppiono);
+    pppiono_free(svr->nav.pppiono);
     svr->nav.pppiono = NULL;
 }
 /* lock/unlock rtk server ------------------------------------------------------
@@ -1242,6 +1317,13 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
 
     tracet(NULL, 3, "rtksvrstart: cycle=%d buffsize=%d navsel=%d nmeacycle=%d nmeareq=%d\n", cycle, buffsize, navsel,
            nmeacycle, nmeareq);
+
+    /* Per-frequency arrays are NFREQ long. Reject the value before any processing. */
+    if (prcopt->nf < 1 || prcopt->nf > NFREQ) {
+        tracet(NULL, 1, "rtksvrstart: nf=%d outside 1..%d\n", prcopt->nf, NFREQ);
+        sprintf(errmsg, "number of frequencies %d is outside 1..%d", prcopt->nf, NFREQ);
+        return 0;
+    }
 
     if (svr->state) {
         sprintf(errmsg, "server already started");
@@ -1383,9 +1465,22 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         }
     }
     /* PPP-B2b orbit corrections reference the B-CNAV1 ephemeris (SBF BDSCNav1,
-     * ephemeris set 1), not the D1/D2 AODE; as postpos(). */
-    setseleph(SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
-    setseleph(SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+     * ephemeris set 1), not the D1/D2 AODE; as postpos(). The receiver
+     * decoders have their own nav (SBF BDSCNav1 is decoded only under the
+     * B-CNAV selection), so they get the same selection as the solver. */
+    setseleph(&svr->nav, SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
+    setseleph(&svr->nav, SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+    for (i = 0; i < 3; i++) {
+        setseleph(&svr->raw[i].nav, SYS_CMP, getseleph(&svr->nav, SYS_CMP));
+        setseleph(&svr->raw[i].nav, SYS_GAL, getseleph(&svr->nav, SYS_GAL));
+    }
+    /* the signal plan of the run (#600): the solver and every decoder place
+     * observations by it, so they all get the same one */
+    svr->nav.sigplan = prcopt->sigplan;
+    for (i = 0; i < 3; i++) {
+        svr->raw[i].nav.sigplan = prcopt->sigplan;
+        svr->rtcm[i].nav.sigplan = prcopt->sigplan;
+    }
 
     /* free any iono state left over from a previous run so an in-process restart
      * (the rtkrcv shell can `load` a new config and `restart` in the same
@@ -1398,7 +1493,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
         free(svr->mdciono);
         svr->mdciono = NULL;
     }
-    free(svr->nav.pppiono);
+    pppiono_free(svr->nav.pppiono);
     svr->nav.pppiono = NULL;
 
     /* initialize MADOCA-PPP L6D ionospheric augmentation contexts for real-time
@@ -1463,7 +1558,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
     }
     /* write solution header to solution streams */
     for (i = 3; i < 5; i++) {
-        writesolhead(svr->stream + i, svr->solopt + i - 3);
+        writesolhead(svr->stream + i, &svr->solopt[i - 3]);
     }
     /* create rtk server thread */
     {

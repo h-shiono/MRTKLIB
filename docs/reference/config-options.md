@@ -39,7 +39,7 @@ TOML section: `[positioning]`
 | `excluded_sats` | string[] | All | Satellites to exclude, as a PRN list (e.g. `["G01", "G02"]`). Prefix a PRN with `+` to force inclusion instead, overriding the health and URA checks (a satellite with no ephemeris is still dropped). The legacy space-separated string form (`"G01 G02"`) is also accepted. |
 | `bds2_sats` | string[] | All | BeiDou satellites in PRN 1-18 that are **BDS-2** (e.g. `["C09", "C10"]`; ranges such as `"C01-C18"` are accepted). Since the BeiDou PRN reassignment of 2026-04-10 to 04-21, BDS-3 satellites also use PRN 1-18, so the generation can no longer be inferred from the PRN. An unlisted PRN 1-18 is treated as BDS-3; PRN 19 and above are always BDS-3. Default: no BDS-2 (as MADOCALIB 2.2). When BeiDou is enabled and this key is absent, `mrtk post` and `mrtk run` print a warning; set `[]` explicitly to silence it. Use `["C09", "C10"]` for data after 2026-04-21 and `["C01-C18"]` for data before 2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
 | `bds_geo_sats` | string[] | PPP | BeiDou-3 GEO satellites, the PPP-B2b transmitters (`correction = "bds-b2b"`). Only B2b-I frames from these PRNs are decoded as PPP-B2b; the IGSO/MEO B2b-I signal carries B-CNAV3 navigation frames that pass the same CRC. Default (empty or absent): `C01-C04`, the GEO PRNs since 2026-04-21. Use `["C59-C62"]` for data before 2026-04-17. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
-| `signals` | string[] | All | Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. `["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J2L"]`). When set it is the **authoritative** signal selection: it overrides `frequency` / the `[signals]` presets, derives the number of frequencies, **and** selects which observation code occupies each band's slot during real-time raw decoding (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). List **every** band you want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 (single-frequency). A constellation you omit entirely keeps its default signal selection. |
+| `signals` | string[] | All | Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. `["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J2L"]`). When set it is the **authoritative** signal selection: it overrides `frequency` / the `[signals]` presets, derives the number of frequencies, **and**, when `mrtk run` decodes Septentrio SBF, selects which observation code occupies each band's slot (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF decoder keeps **only** the listed code on a configured band and drops the others, so list the code the receiver outputs: Septentrio outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 ([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do not filter by the listed code. List **every** band you want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 (single-frequency). A constellation you omit entirely keeps its default signal selection. |
 | `robust` | enum | SPP | Robust estimation strategy for single-point positioning (down-weights outliers via M-estimation). `off` · `igg3` |
 | `robust_k0` | float | SPP | IGG-III robust weighting lower threshold k0 (standardized residual). Residuals below k0 keep full weight. |
 | `robust_k1` | float | SPP | IGG-III robust weighting upper threshold k1 (standardized residual). Residuals above k1 are rejected; between k0 and k1 the weight is tapered. |
@@ -104,7 +104,6 @@ TOML section: `[positioning.corrections]`
 | `iono_compensation` | enum | PPP-RTK, VRS, SSR2OSR | Ionospheric compensation method for SSR-based processing. `off` · `ssr` · `meas` |
 | `partial_ar` | boolean | PPP-RTK, VRS | Enable partial ambiguity resolution (fix a satellite subset). |
 | `shapiro_delay` | boolean | PPP-RTK, VRS | Apply relativistic Shapiro time delay correction. |
-| `exclude_qzs_ref` | boolean | PPP-RTK, VRS | Exclude QZS satellites from reference satellite selection in DD processing. |
 | `no_phase_bias_adj` | boolean | PPP-RTK, VRS | Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections. |
 | `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `snr_fixed` | integer | SSR2OSR | Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model. |
@@ -147,7 +146,7 @@ TOML section: `[positioning.ppp]`
 
 TOML section: `[signals]`
 
-> **Legacy preset form.** These per-constellation presets are the older, coarser signal-selection surface (no per-code control, no GLONASS entry). Prefer [`[positioning].signals`](#positioning) for new configurations; when `signals` is set it overrides this section. GLONASS L2 code selection (e.g. L2C/A vs L2P) can only be expressed via `[positioning].signals`.
+> **Legacy preset form.** These per-constellation presets are the older, coarser signal-selection surface (no per-code control, no GLONASS entry). Prefer [`[positioning].signals`](#positioning) for new configurations; when `signals` is set it overrides this section. GLONASS L2 code selection (e.g. L2C/A vs L2P) can only be expressed via `[positioning].signals`. Without it, GLONASS L2 is L2C/A first, L2P otherwise, in the RINEX reader (per file, from the header), RTCM3 MSM (per message) and the SBF / NovAtel / Javad / BINEX decoders (per satellite and epoch; a GLONASS L2 code listed in `signals` takes precedence) ([#665](https://github.com/h-shiono/MRTKLIB/issues/665)). `mrtk run` has no key for receiver options, so the legacy `-RL2P` (L2P first) applies to `mrtk convert -ro` and `mrtk relay -opt` only; in real time, list `R2P` in a full `signals` list instead.
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
@@ -218,7 +217,7 @@ TOML section: `[ambiguity_resolution]`
 | `gps_ar` | boolean | RTK | GPS AR mode for GLONASS fix-and-hold second pass. |
 | `glonass_ar` | enum | RTK | GLONASS ambiguity resolution mode. `off` · `on` |
 | `bds_ar` | boolean | RTK, PPP-RTK | BDS ambiguity resolution enable/disable. |
-| `qzs_ar` | boolean | PPP-RTK, VRS | QZS ambiguity resolution mode. |
+| `qzs_ar` | boolean | PPP-RTK, VRS | Fix QZS ambiguities. When off, they stay float and the QZS observations are still used. |
 | `bds3_igso_sats` | string[] | PPP | BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first in partial AR (ranges such as `"C06-C08"` are accepted). Default (empty or absent): `C06-C08`, the IGSO PRNs since the 2026-04 PRN reassignment. Use `["C38-C40"]` for data before 2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
 | `systems` | integer | PPP | Constellation bitmask for AR. Limits which systems participate in integer ambiguity resolution. |
 
@@ -232,7 +231,7 @@ TOML section: `[ambiguity_resolution.thresholds]`
 | `ratio1` | float | RTK, PPP, PPP-RTK | Secondary AR threshold. In MADOCA-PPP: max 3D position std-dev to start narrow-lane AR. |
 | `ratio5` | float | RTK | Adaptive lower clamp for the AR ratio threshold. |
 | `ratio6` | float | RTK | Adaptive upper clamp for the AR ratio threshold. |
-| `alpha` | enum | PPP-RTK, VRS | AR significance level (ILS success rate). `0.1%` · `0.5%` · `1%` · `5%` · `10%` · `20%` |
+| `alpha` | enum | PPP-RTK, VRS | Significance level of the AR ratio test. A lower level needs a higher ratio to fix. Default: `5%`. `0.1%` · `0.5%` · `1%` · `5%` · `10%` · `20%` |
 | `elevation_mask` | float | RTK, PPP-RTK, VRS | Minimum satellite elevation for AR participation (degrees). |
 | `hold_elevation` | float | RTK, PPP-RTK, VRS | Minimum satellite elevation for fix-and-hold constraint application (degrees). |
 | `max_pdop_ar` | float | PPP-RTK, VRS | Maximum PDOP for attempting ambiguity resolution. 0 = no limit. |
@@ -296,7 +295,7 @@ TOML section: `[slip_detection]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `threshold` | float | RTK, PPP, PPP-RTK, VRS | Geometry-free (LG) cycle slip detection threshold (m). |
+| `threshold` | float | RTK, PPP, PPP-RTK, VRS | Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled. |
 | `doppler` | float | RTK, PPP, PPP-RTK | Doppler-phase rate cycle slip detection threshold (cyc/s). 0 = disabled. |
 
 ## Kalman Filter
@@ -436,7 +435,7 @@ TOML section: `[output]`
 | `nmea_interval_1` | float | All | NMEA GGA/RMC output interval (s). |
 | `nmea_interval_2` | float | All | NMEA GSA/GSV output interval (s). |
 | `clas_nmea_source_id` | boolean | PPP-RTK | Write the CLAS L6 source as the NMEA GGA station id: P1*100 + P2*10 + F, P1/P2 = L6 PRN - 192 of channel 1/2 (0: none), F = facility + 1 (9: channels differ). On by default. |
-| `solution_status` | enum | PP | Solution status output level. `off` · `state` · `residual` |
+| `solution_status` | enum | PP | Solution status output level (`residual` adds the `$SAT` records; their last field is the observation code used, where the engine records it). `mrtk run` takes the level as `-r LEVEL`. `off` · `state` · `residual` |
 
 ## Files
 
@@ -510,7 +509,7 @@ path = "rover.log"
 |:----|:-----|:------------|
 | `type` | string | Stream type: `serial` · `file` · `tcpsvr` · `tcpcli` · `ntrip` · `off` |
 | `path` | string | Stream path (serial device, file path, or URL) |
-| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |
+| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` · `qgc` |
 | `nmeareq` | boolean | Send NMEA position request to stream |
 | `nmealat` | float | NMEA request latitude (degrees) |
 | `nmealon` | float | NMEA request longitude (degrees) |

@@ -10,7 +10,21 @@ name: Formatter Check
 # deliberate change that reformats the codebase — do it in its own PR, and
 # update the taplo checksum below.
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  # Pull requests run on the pull_request event only; a push runs CI on the
+  # integration branches alone, so a PR branch is not built twice per commit.
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a PR cancels its older run. Every other run has a group of its
+# own: a shared group would drop a waiting develop / main run when the next
+# merge queues (every merge must keep its result), and a waiting manual run
+# when the same commit is dispatched again.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -97,3 +111,65 @@ jobs:
             echo "Run: python scripts/docs/gen_config_ref.py > docs/reference/config-options.md"
             exit 1
           fi
+
+  # scripts/tools/setup_worktree.sh --install on a bare Linux machine: the
+  # path a container or a cloud session takes. The script pins the formatter
+  # versions a second time (the `format` job above is the first), so the first
+  # step compares the two, and CLAUDE.md, which states them for people.
+  # Run once with uv and once without, since the script has a branch for each.
+  dev-setup:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        uv: [with-uv, without-uv]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pinned versions agree (script, format job, CLAUDE.md)
+        run: |
+          pins="$(scripts/tools/setup_worktree.sh --print-pins)"
+          echo "$pins"
+          cf="$(echo "$pins" | awk '$1 == "clang-format" {print $2}')"
+          rf="$(echo "$pins" | awk '$1 == "ruff" {print $2}')"
+          tp="$(echo "$pins" | awk '$1 == "taplo" {print $2}')"
+          sha="$(echo "$pins" | awk '$1 == "taplo" {print $3}')"
+          fail=0
+          need() { grep -qF -- "$2" "$1" || { echo "::error file=$1::$1 does not pin '$2' (scripts/tools/setup_worktree.sh does)"; fail=1; }; }
+          need .github/workflows/format.yaml "clang-format==$cf"
+          need .github/workflows/format.yaml "ruff==$rf"
+          need .github/workflows/format.yaml "taplo/releases/download/$tp/"
+          need .github/workflows/format.yaml "TAPLO_SHA256: $sha"
+          need CLAUDE.md "clang-format **$cf**"
+          need CLAUDE.md "taplo **$tp**"
+          need CLAUDE.md "ruff **$rf**"
+          exit "$fail"
+
+      - name: Install uv
+        if: matrix.uv == 'with-uv'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Without this the entry would silently take the uv branch on an image
+      # that ships uv, and the fallback would go untested.
+      - name: There is no uv on this machine
+        if: matrix.uv == 'without-uv'
+        run: |
+          if command -v uv || command -v uvx; then
+            echo "::error::uv is present on the runner: the without-uv entry does not test the fallback"
+            exit 1
+          fi
+
+      - name: Set up the tree and install the pinned formatters
+        run: scripts/tools/setup_worktree.sh --install --no-configure
+
+      - name: The installed formatters are the pinned ones and pass on the tree
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          scripts/tools/setup_worktree.sh --check
+          clang-format --version
+          ruff --version
+          taplo --version
+          taplo fmt --check
+          ruff format --check .

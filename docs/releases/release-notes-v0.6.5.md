@@ -32,7 +32,7 @@ Real-time converter from QZSS CLAS L6D (Compact SSR) to RTCM3 MSM7, designed to 
 - **Same-frequency fallback** in `clas_osr_corrmeas()` so CLAS bias matching does not strand satellites that broadcast a different code on the same frequency.
 - **PVT-time-based RTCM3 pacing** (1 s grid) for stable downstream RTK consumption.
 - **Selectable SNR model** (fixed 50 dBHz or elevation-dependent).
-- **Default config** in [`conf/cssr2rtcm3.toml`](../../conf/cssr2rtcm3.toml).
+- **Default config** in [`conf/cssr2rtcm3.toml`](https://github.com/h-shiono/MRTKLIB/blob/main/conf/cssr2rtcm3.toml).
 
 #### `mrtk l6extract` — L6D / L6E frame extractor
 

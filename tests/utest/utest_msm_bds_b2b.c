@@ -132,7 +132,7 @@ static const obsd_t* find_sat(const obs_t* obs, int sat) {
 /* check one expected (sat,code) in the decoded epoch */
 static void check_sig(const obs_t* obs, const msig_t* s) {
     const obsd_t* d = find_sat(obs, s->sat);
-    double lambda = CLIGHT / code2freq(SYS_CMP, s->code, 0);
+    double lambda = CLIGHT / code2freq(SYS_CMP, s->code, 0, NULL);
     char msg[128];
     int k, slot = -1;
 
@@ -162,7 +162,7 @@ static void test_msm7_bds_roundtrip(void) {
     rtcm_t* enc = (rtcm_t*)calloc(1, sizeof(rtcm_t)); /* never stack-allocate rtcm_t (~7.5 MB) */
     rtcm_t* dec = (rtcm_t*)calloc(1, sizeof(rtcm_t));
     gtime_t t0 = test_epoch();
-    double f2 = code2freq(SYS_CMP, CODE_L2I, 0), f7 = code2freq(SYS_CMP, CODE_L7I, 0);
+    double f2 = code2freq(SYS_CMP, CODE_L2I, 0, NULL), f7 = code2freq(SYS_CMP, CODE_L7I, 0, NULL);
     int c21 = satno(SYS_CMP, 21), c06 = satno(SYS_CMP, 6);
     /* P: ~2.2e7 m, a few metres apart; L: P*f/c minus a few cycles (iono-like) */
     const msig_t sigs[] = {
@@ -190,7 +190,8 @@ static void test_msm7_bds_roundtrip(void) {
         goto cleanup;
     }
     CHECK(c21 > 0 && c06 > 0, "satno(SYS_CMP,21/6) valid");
-    CHECK(fabs(code2freq(SYS_CMP, CODE_L7D, 0) - 1207.14E6) < 1.0, "code2freq(SYS_CMP,CODE_L7D) is B2b 1207.14 MHz");
+    CHECK(fabs(code2freq(SYS_CMP, CODE_L7D, 0, NULL) - 1207.14E6) < 1.0,
+          "code2freq(SYS_CMP,CODE_L7D) is B2b 1207.14 MHz");
 
     for (i = 0; i < 6; i++) {
         double f = (i == 0 || i == 4) ? f2 : f7;
@@ -297,7 +298,7 @@ static void test_msm7_bds_wire_ids(void) {
     for (i = 0; i < NWIRE; i++) {
         obsd_t* d = &enc->obs.data[0];
         msig_t s = {c21, wire_ids[i].code, 22000000.0, 0.0, 40.0, wire_ids[i].name};
-        s.L = s.P * code2freq(SYS_CMP, s.code, 0) / CLIGHT - 3.0;
+        s.L = s.P * code2freq(SYS_CMP, s.code, 0, NULL) / CLIGHT - 3.0;
 
         memset(d, 0, sizeof(*d));
         enc->time = d->time = t0;

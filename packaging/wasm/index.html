@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mrtk in the browser</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; max-width: 60rem; }
+  textarea { width: 100%; font-family: ui-monospace, monospace; }
+  pre { background: #f4f4f4; padding: .5rem; max-height: 20rem; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>mrtk in the browser (experimental)</h1>
+<p>Pick the input files and the configuration file. They are available to mrtk as
+<code>/in/&lt;file name&gt;</code>, so paths inside the configuration file must use
+<code>/in/</code> too. Nothing leaves this computer. See README.txt for the limits.</p>
+<p><input type="file" id="files" multiple></p>
+<p><textarea id="args" rows="3">post -k /in/rnx2rtkp.toml -o out.pos /in/rover.obs /in/nav.rnx /in/corrections.l6</textarea></p>
+<p><label><input type="checkbox" id="large"> large files (read in place, slower)</label>
+<button id="run">Run</button> <span id="status"></span></p>
+<div id="links"></div>
+<pre id="log"></pre>
+<script>
+const $ = (id) => document.getElementById(id);
+// Split the command line like a shell: '...' and "..." keep spaces.
+const splitArgs = (line) => {
+  const out = [];
+  let cur = null, quote = null;
+  for (const c of line) {
+    if (quote) {
+      if (c === quote) quote = null;
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      cur ??= '';
+    } else if (/\s/.test(c)) {
+      if (cur !== null) out.push(cur);
+      cur = null;
+    } else {
+      cur = (cur ?? '') + c;
+    }
+  }
+  if (cur !== null) out.push(cur);
+  return out;
+};
+let urls = [];
+$('run').onclick = () => {
+  const files = Array.from($('files').files);
+  const args = splitArgs($('args').value);
+  const log = [];
+  urls.forEach((u) => URL.revokeObjectURL(u));
+  urls = [];
+  $('run').disabled = true;
+  $('status').textContent = 'running...';
+  $('links').innerHTML = '';
+  $('log').textContent = '';
+  const t0 = performance.now();
+  const w = new Worker('worker.js');
+  const finish = (status) => {
+    w.terminate();
+    $('run').disabled = false;
+    $('status').textContent = `${status}, ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    $('log').textContent = log.join('\n');
+  };
+  // Raised when worker.js or mrtk.js fails to load, before any message.
+  w.onerror = (e) => {
+    log.push(`worker error: ${e.message || 'could not load worker.js or mrtk.js'}`);
+    finish('failed');
+  };
+  w.onmessage = (e) => {
+    if (e.data.type === 'log') {
+      if (!e.data.s.startsWith('processing')) log.push(e.data.s);
+      return;
+    }
+    finish(`exit status ${e.data.rc}`);
+    for (const [path, data] of Object.entries(e.data.outputs)) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([data]));
+      urls.push(a.href);
+      a.download = path.replaceAll('/', '_');
+      a.textContent = `${path} (${data.length} bytes)`;
+      $('links').append(a, document.createElement('br'));
+    }
+  };
+  w.postMessage({ files, args, mode: $('large').checked ? 'workerfs' : 'memfs' });
+};
+</script>
+</body>
+</html>

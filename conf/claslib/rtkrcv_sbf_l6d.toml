@@ -2,8 +2,10 @@
 # Converted from: rtkrcv_sbf_l6d.conf
 
 [positioning]
+# signals: the SBF decoder keeps only the listed code per band, and Septentrio
+# receivers output QZSS L2C as 2L (J2L, not J2X).
 mode = "ppp-rtk"                                                   # (9:ppp-rtk)
-signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2X"]
+signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2L"]
 solution_type = "forward"                                          # (0:forward)
 elevation_mask = 15.0                                              # (deg)
 dynamics = true                                                    # kinematic
@@ -31,7 +33,6 @@ raim_fde = true            # raim fde
 iono_compensation = "meas" # compensate iono time variation (2:meas)
 partial_ar = true          # partial ambiguity resolution
 shapiro_delay = true       # shapiro time delay
-exclude_qzs_ref = true     # exclude QZS as reference satellite
 no_phase_bias_adj = false
 # gps_frequency     = "l1+l2"  # gps/qzs freq (2:l1+l2)
 tidal_correction = "solid+otl-clasgrid+pole" # (3:solid+otl-clasgrid+pole)

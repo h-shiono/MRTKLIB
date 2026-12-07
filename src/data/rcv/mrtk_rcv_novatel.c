@@ -384,7 +384,7 @@ static int sig2code(int sys, int sigtype) {
  * notes  : refer [1][3]
  *-----------------------------------------------------------------------------*/
 static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int* plock, int* clock, int* parity,
-                             int* halfc) {
+                             int* halfc, const mrtk_sigplan_t* plan) {
     int satsys, sigtype, idx = -1;
 
     *code = CODE_NONE;
@@ -422,14 +422,15 @@ static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int
             trace(NULL, 2, "oem4 unknown system: sys=%d\n", satsys);
             return -1;
     }
-    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(*sys, *code)) < 0) {
+    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(*sys, *code, plan)) < 0) {
         trace(NULL, 2, "oem4 signal type error: sys=%d sigtype=%d\n", *sys, sigtype);
         return -1;
     }
     return idx;
 }
 /* check code priority and return freq-index ---------------------------------*/
-static int checkpri(const char* opt, int sys, int code, int idx) {
+static int checkpri(const raw_t* raw, int sys, int code, int idx) {
+    const char* opt = raw->opt;
     int nex = NEXOBS;
 
     if (sys == SYS_GPS) {
@@ -452,7 +453,8 @@ static int checkpri(const char* opt, int sys, int code, int idx) {
             return (nex < 3) ? -1 : NFREQ + 2;
         }
     } else if (sys == SYS_GLO) {
-        if (strstr(opt, "-RL2C") && idx == 1) {
+        /* a GLONASS L2 code listed in signals wins over -RL2C (#665) */
+        if (strstr(opt, "-RL2C") && idx == 1 && !mrtk_raw_glol2code(raw)) {
             return (code == CODE_L2C) ? 1 : -1;
         }
         if (code == CODE_L2C) {
@@ -506,7 +508,7 @@ static int decode_rangecmpb(raw_t* raw) {
     }
 
     nobs = U4(p);
-    if (raw->len < OEM4HLEN + 4 + nobs * 24) {
+    if (raw->len < OEM4HLEN + 4 || nobs < 0 || nobs > (raw->len - OEM4HLEN - 4) / 24) {
         trace(NULL, 2, "oem4 rangecmpb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
@@ -514,7 +516,8 @@ static int decode_rangecmpb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 24) {
-        if ((idx = decode_track_stat(U4(p), &sys, &code, &track, &plock, &clock, &parity, &halfc)) < 0) {
+        if ((idx = decode_track_stat(U4(p), &sys, &code, &track, &plock, &clock, &parity, &halfc, &raw->nav.sigplan)) <
+            0) {
             continue;
         }
         prn = U1(p + 17);
@@ -535,7 +538,7 @@ static int decode_rangecmpb(raw_t* raw) {
             continue; /* invalid if GLO parity unknown */
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 
@@ -590,6 +593,7 @@ static int decode_rangecmpb(raw_t* raw) {
             raw->obs.data[index].code[idx] = (uint8_t)code;
         }
     }
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode RANGEB -------------------------------------------------------------*/
@@ -605,7 +609,7 @@ static int decode_rangeb(raw_t* raw) {
     }
 
     nobs = U4(p);
-    if (raw->len < OEM4HLEN + 4 + nobs * 44) {
+    if (raw->len < OEM4HLEN + 4 || nobs < 0 || nobs > (raw->len - OEM4HLEN - 4) / 44) {
         trace(NULL, 2, "oem4 rangeb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
@@ -613,7 +617,8 @@ static int decode_rangeb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 44) {
-        if ((idx = decode_track_stat(U4(p + 40), &sys, &code, &track, &plock, &clock, &parity, &halfc)) < 0) {
+        if ((idx = decode_track_stat(U4(p + 40), &sys, &code, &track, &plock, &clock, &parity, &halfc,
+                                     &raw->nav.sigplan)) < 0) {
             continue;
         }
         prn = U2(p);
@@ -634,7 +639,7 @@ static int decode_rangeb(raw_t* raw) {
             continue;
         }
 
-        if ((idx = checkpri(raw->opt, sys, code, idx)) < 0) {
+        if ((idx = checkpri(raw, sys, code, idx)) < 0) {
             continue;
         }
 
@@ -687,6 +692,7 @@ static int decode_rangeb(raw_t* raw) {
             raw->obs.data[index].code[idx] = (uint8_t)code;
         }
     }
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
     return 1;
 }
 /* decode RAWEPHEMB ----------------------------------------------------------*/
@@ -921,7 +927,8 @@ static int decode_gloephemerisb(raw_t* raw) {
     geph.sva = U4(p + 132); /* F_T */
     geph.age = U4(p + 136);
     flags = U4(p + 140); /* P3(1)+P2(1)+P1(2) */
-    geph.flags = (((type >= 1) ? 1 : 0) << 7) + (flags << 2) + P;
+    /* unsigned: the flags of a damaged message can have any of the 32 bits */
+    geph.flags = (int)((((type >= 1) ? 1u : 0u) << 7) + ((uint32_t)flags << 2) + (uint32_t)P);
     geph.toe = gpst2time(week, tow);
     tof += floor(tow / 86400.0) * 86400;
     if (tof < tow - 43200.0) {
@@ -1689,14 +1696,15 @@ static int decode_navicephemerisb(raw_t* raw) {
 static int decode_rgeb(raw_t* raw) {
     uint8_t* p = raw->buff + OEM3HLEN;
     double tow, psr, adr, tt, lockt, dop, snr;
-    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq;
+    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, f;
+    uint8_t code;
 
     week = adjgpsweek(U4(p));
     tow = R8(p + 4);
     nobs = U4(p + 12);
     raw->time = gpst2time(week, tow);
 
-    if (raw->len != OEM3HLEN + 20 + nobs * 44) {
+    if (nobs < 0 || nobs > MAXRAWLEN / 44 || raw->len != OEM3HLEN + 20 + nobs * 44) {
         trace(NULL, 2, "oem3 regb length error: len=%d nobs=%d\n", raw->len, nobs);
         return -1;
     }
@@ -1731,13 +1739,16 @@ static int decode_rgeb(raw_t* raw) {
         if (fabs(timediff(raw->obs.data[0].time, raw->time)) > 1E-9) {
             raw->obs.n = 0;
         }
-        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0) {
-            raw->obs.data[index].L[freq] = -adr; /* flip sign */
-            raw->obs.data[index].P[freq] = psr;
-            raw->obs.data[index].D[freq] = (float)dop;
-            raw->obs.data[index].SNR[freq] = 0.0 <= snr && snr < 255.0 ? (uint16_t)(snr / SNR_UNIT + 0.5) : 0;
-            raw->obs.data[index].LLI[freq] = (uint8_t)lli;
-            raw->obs.data[index].code[freq] = freq == 0 ? CODE_L1C : CODE_L2P;
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        code = freq == 0 ? CODE_L1C : CODE_L2P;
+        f = code2freq_idx(satsys(sat, NULL), code, &raw->nav.sigplan);
+        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0 && f >= 0) {
+            raw->obs.data[index].L[f] = -adr; /* flip sign */
+            raw->obs.data[index].P[f] = psr;
+            raw->obs.data[index].D[f] = (float)dop;
+            raw->obs.data[index].SNR[f] = 0.0 <= snr && snr < 255.0 ? (uint16_t)(snr / SNR_UNIT + 0.5) : 0;
+            raw->obs.data[index].LLI[f] = (uint8_t)lli;
+            raw->obs.data[index].code[f] = code;
         }
     }
     return 1;
@@ -1747,7 +1758,8 @@ static int decode_rged(raw_t* raw) {
     uint32_t word;
     uint8_t* p = raw->buff + OEM3HLEN;
     double tow, psrh, psrl, psr, adr, adr_rolls, tt, lockt, dop;
-    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, snr;
+    int i, week, nobs, prn, sat, stat, sys, parity, lli, index, freq, f, snr;
+    uint8_t code;
 
     nobs = U2(p);
     week = adjgpsweek(U2(p + 2));
@@ -1795,13 +1807,16 @@ static int decode_rged(raw_t* raw) {
         if (fabs(timediff(raw->obs.data[0].time, raw->time)) > 1E-9) {
             raw->obs.n = 0;
         }
-        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0) {
-            raw->obs.data[index].L[freq] = adr;
-            raw->obs.data[index].P[freq] = psr;
-            raw->obs.data[index].D[freq] = (float)dop;
-            raw->obs.data[index].SNR[freq] = (uint16_t)(snr / SNR_UNIT + 0.5);
-            raw->obs.data[index].LLI[freq] = (uint8_t)lli;
-            raw->obs.data[index].code[freq] = freq == 0 ? CODE_L1C : CODE_L2P;
+        /* the band at its slot in the signal plan, dropped without one (P-20, #649) */
+        code = freq == 0 ? CODE_L1C : CODE_L2P;
+        f = code2freq_idx(satsys(sat, NULL), code, &raw->nav.sigplan);
+        if ((index = obsindex(&raw->obs, raw->time, sat)) >= 0 && f >= 0) {
+            raw->obs.data[index].L[f] = adr;
+            raw->obs.data[index].P[f] = psr;
+            raw->obs.data[index].D[f] = (float)dop;
+            raw->obs.data[index].SNR[f] = (uint16_t)(snr / SNR_UNIT + 0.5);
+            raw->obs.data[index].LLI[f] = (uint8_t)lli;
+            raw->obs.data[index].code[f] = code;
         }
     }
     return 1;
@@ -2023,7 +2038,8 @@ static int sync_oem3(uint8_t* buff, uint8_t data) {
  *          -GL1L   : select 1L for GPS L1 (default 1C)
  *          -GL2S   : select 2S for GPS L2 (default 2W)
  *          -GL2P   : select 2P for GPS L2 (default 2W)
- *          -RL2C   : select 2C for GLO G2 (default 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -EL6B   : select 6B for GAL E6 (default 6C)
  *          -JL1L   : select 1L for QZS L1 (default 1C)
  *          -JL1Z   : select 1Z for QZS L1 (default 1C)

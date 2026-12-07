@@ -272,7 +272,8 @@ static int decode_sbstype6(const sbsmsg_t* msg, sbssat_t* sbssat) {
     for (i = 0; i < 4; i++) {
         iodf[i] = getbitu(msg->msg, 14 + i * 2, 2);
     }
-    for (i = 0; i < sbssat->nsat && i < MAXSAT; i++) {
+    /* the message has 51 UDREI; a PRN mask with more satellites is invalid */
+    for (i = 0; i < sbssat->nsat && i < 51; i++) {
         if (sbssat->sat[i].fcorr.iodf != iodf[i / 13]) {
             continue;
         }
@@ -294,7 +295,7 @@ static int decode_sbstype7(const sbsmsg_t* msg, sbssat_t* sbssat) {
 
     sbssat->tlat = getbitu(msg->msg, 14, 4);
 
-    for (i = 0; i < sbssat->nsat && i < MAXSAT; i++) {
+    for (i = 0; i < sbssat->nsat && i < 51; i++) {
         sbssat->sat[i].fcorr.ai = getbitu(msg->msg, 22 + i * 4, 4);
     }
     return 1;
@@ -722,6 +723,7 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
                 free(sbs->msgs);
                 sbs->msgs = NULL;
                 sbs->n = sbs->nmax = 0;
+                fclose(fp);
                 return;
             }
             sbs->msgs = sbs_msgs;

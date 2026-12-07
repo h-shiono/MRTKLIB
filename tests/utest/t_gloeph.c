@@ -6,6 +6,21 @@
 
 #include "mrtklib/rtklib.h"
 
+/* The plot data files go to the directory given as the first argument
+ * (default: current directory). ctest passes one under the build tree, so a
+ * run does not write into the source tree (#723). */
+static const char* outdir = ".";
+
+static FILE* outopen(const char* name, const char* mode) {
+    char path[1024];
+    FILE* fp;
+
+    snprintf(path, sizeof(path), "%s/%s", outdir, name);
+    fp = fopen(path, mode);
+    assert(fp);
+    return fp;
+}
+
 static void dumpgeph(geph_t* geph, int n) {
     char s1[64], s2[64];
     int i;
@@ -33,6 +48,7 @@ void utest1(void) {
     assert(nav.ng > 0);
     dumpgeph(nav.geph, nav.ng);
 
+    freenav(&nav, 0xFF);
     printf("%s utest1 : OK\n", __FILE__);
 }
 /* readsp3() */
@@ -58,6 +74,7 @@ void utest2(void) {
     }
     printf("\n");
 
+    freenav(&nav, 0xFF);
     printf("%s utest2 : OK\n", __FILE__);
 }
 /* broadcast ephemeris */
@@ -86,6 +103,7 @@ void utest3(void) {
         assert(dts[1] != 0.0);
     }
     printf("\n");
+    freenav(&nav, 0xFF);
 
     printf("%s utest3 : OK\n", __FILE__);
 }
@@ -115,6 +133,7 @@ void utest4(void) {
     }
     printf("\n");
 
+    freenav(&nav, 0xFF);
     printf("%s utest4 : OK\n", __FILE__);
 }
 /* readsap() */
@@ -168,7 +187,7 @@ void utest6(void) {
     */
     sat = satno(SYS_GLO, 22);
 
-    fp = fopen(outfile, "w");
+    fp = outopen(outfile, "w");
 
     for (i = 0; i < tspan / tint; i++) {
         time = timeadd(epoch2time(ep), tint * i);
@@ -186,12 +205,14 @@ void utest6(void) {
     }
     fclose(fp);
 
-    printf("output to: %s\n", outfile);
+    printf("output to: %s/%s\n", outdir, outfile);
 
+    freenav(&nav, 0xFF);
     printf("%s utest6 : OK\n", __FILE__);
 }
 /* unit test main */
 int main(int argc, char** argv) {
+    if (argc > 1) outdir = argv[1];
     utest1();
     utest2();
     utest3();

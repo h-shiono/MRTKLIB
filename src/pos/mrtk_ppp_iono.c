@@ -110,8 +110,8 @@ static miono_area_t* miono_sel_area(pppiono_t* pppiono, const double* rr, const 
     trace(NULL, 2, "miono_sel_area: lat=%.2f,lon=%.2f\n", ll[0], ll[1]);
 
     for (i = 0; i < MIONO_MAX_RID; i++) {
-        re = &pppiono->re[i];
-        if (!re->rvalid) {
+        re = pppiono->re[i];
+        if (!re || !re->rvalid) {
             continue;
         }
         trace(NULL, 5, "miono_sel_area: region i=%d,ralert=%d\n", i, re->ralert);
@@ -162,7 +162,7 @@ static miono_area_t* miono_sel_area(pppiono_t* pppiono, const double* rr, const 
     }
     pppiono->rid = min_i;
     pppiono->anum = min_j;
-    return &pppiono->re[min_i].area[min_j];
+    return &pppiono->re[min_i]->area[min_j];
 }
 
 /* get MADOCA-PPP ionospheric correction data --------------------------------

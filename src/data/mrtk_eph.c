@@ -459,9 +459,6 @@ extern void seph2pos(gtime_t time, const seph_t* seph, double* rs, double* dts, 
  * (absorbed from ephemeris.c — pure cut-and-paste)
  *===========================================================================*/
 
-/* ephemeris selections ------------------------------------------------------*/
-static int eph_sel[] = {/* GPS,GLO,GAL,QZS,BDS,IRN,SBS */
-                        0, 0, 0, 0, 0, 0, 0};
 /* variance by ura ssr (ref [10] table 3.3-1 DF389) --------------------------*/
 static double var_urassr(int ura) {
     double std;
@@ -474,10 +471,26 @@ static double var_urassr(int ura) {
     std = (pow(3.0, (ura >> 3) & 7) * (1.0 + (ura & 7) / 4.0) - 1.0) * 1E-3;
     return SQR(std);
 }
+/* navigation message an SSR IODE refers to (#547) ------------------------------
+ * CLAS (IS-QZSS-L6-008 Table 4.1.2-13), MADOCA-PPP with anme = 0 (IS-QZSS-MDC
+ * Tables 4.2.1-3, 4.2.2-12) and the other SSR services refer GPS/QZSS to LNAV
+ * and BDS to D1/D2. RINEX 4 CNAV/CNV2 (pseudo-IODE) and BDS CNV1-3 (same toe
+ * as D1) must not match such an IODE. BDS with sel == 1 (PPP-B2b) matches the
+ * B-CNAV records in seleph() itself. No fallback to another message type.
+ *-----------------------------------------------------------------------------*/
+static int ssr_navtype(int sys, int sel, int type) {
+    if (sys == SYS_GPS || sys == SYS_QZS) {
+        return type == 0;
+    }
+    if (sys == SYS_CMP && sel != 1) {
+        return type < 2;
+    }
+    return 1;
+}
 /* select ephemeris ----------------------------------------------------------*/
 eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
     double t, tmax, tmin;
-    int i, j = -1, sys, sel;
+    int i, j = -1, sys, sel = 0;
 
     trace(NULL, 4, "seleph  : time=%s sat=%2d iode=%d\n", time_str(time, 3), sat, iode);
 
@@ -485,23 +498,23 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
     switch (sys) {
         case SYS_GPS:
             tmax = MAXDTOE + 1.0;
-            sel = eph_sel[0];
+            sel = nav->eph_sel[0];
             break;
         case SYS_GAL:
             tmax = MAXDTOE_GAL;
-            sel = eph_sel[2];
+            sel = nav->eph_sel[2];
             break;
         case SYS_QZS:
             tmax = MAXDTOE_QZS + 1.0;
-            sel = eph_sel[3];
+            sel = nav->eph_sel[3];
             break;
         case SYS_CMP:
             tmax = MAXDTOE_CMP + 1.0;
-            sel = eph_sel[4];
+            sel = nav->eph_sel[4];
             break;
         case SYS_IRN:
             tmax = MAXDTOE_IRN + 1.0;
-            sel = eph_sel[5];
+            sel = nav->eph_sel[5];
             break;
         default:
             tmax = MAXDTOE + 1.0;
@@ -511,6 +524,9 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
 
     for (i = 0; i < nav->n; i++) {
         if (nav->eph[i].sat != sat) {
+            continue;
+        }
+        if (iode >= 0 && !ssr_navtype(sys, sel, nav->eph[i].type)) {
             continue;
         }
         if (sys == SYS_CMP) {
@@ -534,7 +550,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
             }
         }
         if (sys == SYS_GAL) {
-            sel = getseleph(SYS_GAL);
+            sel = getseleph(nav, SYS_GAL);
             if (sel == 0 && !(nav->eph[i].code & (1 << 9))) {
                 continue; /* I/NAV */
             }
@@ -569,7 +585,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
         for (k = 0; k < slot_count; k++) {
             int slot = (sat - 1) + MAXSAT * k;
             const eph_t* e = &nav->eph_prev[slot];
-            if (e->sat != sat) {
+            if (e->sat != sat || !ssr_navtype(sys, sel, e->type)) {
                 continue;
             }
             if (sys == SYS_CMP) {
@@ -584,7 +600,7 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
                 continue;
             }
             if (sys == SYS_GAL) {
-                int gsel = getseleph(SYS_GAL);
+                int gsel = getseleph(nav, SYS_GAL);
                 if (gsel == 0 && !(e->code & (1 << 9))) {
                     continue; /* I/NAV */
                 }
@@ -755,7 +771,7 @@ int ephpos(gtime_t time, gtime_t teph, int sat, const nav_t* nav, int iode, doub
 /* satellite position and clock with sbas correction -------------------------*/
 static int satpos_sbas(gtime_t time, gtime_t teph, int sat, const nav_t* nav, double* rs, double* dts, double* var,
                        int* svh) {
-    const sbssatp_t* sbs;
+    const sbssatp_t* sbs = NULL;
     int i;
 
     trace(NULL, 4, "satpos_sbas: time=%s sat=%2d\n", time_str(time, 3), sat);
@@ -996,8 +1012,8 @@ extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const n
     }
     pcv = nav->pcvs + sat - 1;
     sys = satsys_bd2(sat, NULL);
-    a1 = freq_idx2ant_idx(sys, 0);
-    a2 = freq_idx2ant_idx(sys, 1);
+    a1 = freq_idx2ant_idx(sys, 0, &nav->sigplan);
+    a2 = freq_idx2ant_idx(sys, 1, &nav->sigplan);
     /* ANTEX currently has no per-slot presence flag. Do not guess a missing
      * reference or frequency from a zero placeholder or a neighboring slot. */
     if (pcv->sat != sat || a1 < 0 || a1 >= NFREQPCV - 1 || a2 < 0 || a2 >= NFREQPCV - 1 || a1 == a2 ||
@@ -1046,7 +1062,8 @@ extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const n
         }
         signal = code2obs(obs->code[j]);
         slot = freq_num2ant_idx(sys, signal[0] >= '1' && signal[0] <= '9' ? signal[0] - '0' : 0);
-        if (slot < 0 || slot >= NFREQPCV - 1 || slot != freq_idx2ant_idx(sys, j) || !norm(pcv->off[slot], 3)) {
+        if (slot < 0 || slot >= NFREQPCV - 1 || slot != freq_idx2ant_idx(sys, j, &nav->sigplan) ||
+            !norm(pcv->off[slot], 3)) {
             trace(NULL, 3, "satantpco: missing or mismatched ANTEX PCO sat=%d signal=%s slot=%d\n", sat, signal, slot);
             continue;
         }
@@ -1141,61 +1158,64 @@ extern void satposs(gtime_t teph, const obsd_t* obs, int n, const nav_t* nav, in
 /* set selected satellite ephemeris --------------------------------------------
  * Set selected satellite ephemeris for multiple ones like LNAV - CNAV, I/NAV -
  * F/NAV. Call it before calling satpos(),satposs() to use unselected one.
- * args   : int    sys       I   satellite system (SYS_???)
+ * args   : nav_t  *nav      IO  navigation data
+ *          int    sys       I   satellite system (SYS_???)
  *          int    sel       I   selection of ephemeris
  *                                 GPS,QZS : 0:LNAV ,1:CNAV  (default: LNAV)
  *                                 GAL     : 0:I/NAV,1:F/NAV (default: I/NAV)
+ *                                 BDS     : 0:D1/D2,1:B-CNAV1/B-CNAV2 (default: D1/D2)
  *                                 others  : undefined
  * return : none
- * notes  : default ephemeris selection for galileo is any.
+ * notes  : the selection is per nav_t, i.e. per solver (#469).
  *-----------------------------------------------------------------------------*/
-extern void setseleph(int sys, int sel) {
+extern void setseleph(nav_t* nav, int sys, int sel) {
     switch (sys) {
         case SYS_GPS:
-            eph_sel[0] = sel;
+            nav->eph_sel[0] = sel;
             break;
         case SYS_GLO:
-            eph_sel[1] = sel;
+            nav->eph_sel[1] = sel;
             break;
         case SYS_GAL:
-            eph_sel[2] = sel;
+            nav->eph_sel[2] = sel;
             break;
         case SYS_QZS:
-            eph_sel[3] = sel;
+            nav->eph_sel[3] = sel;
             break;
         case SYS_CMP:
-            eph_sel[4] = sel;
+            nav->eph_sel[4] = sel;
             break;
         case SYS_IRN:
-            eph_sel[5] = sel;
+            nav->eph_sel[5] = sel;
             break;
         case SYS_SBS:
-            eph_sel[6] = sel;
+            nav->eph_sel[6] = sel;
             break;
     }
 }
 /* get selected satellite ephemeris -------------------------------------------
  * Get the selected satellite ephemeris.
- * args   : int    sys       I   satellite system (SYS_???)
+ * args   : nav_t  *nav      I   navigation data
+ *          int    sys       I   satellite system (SYS_???)
  * return : selected ephemeris
  *            refer setseleph()
  *-----------------------------------------------------------------------------*/
-extern int getseleph(int sys) {
+extern int getseleph(const nav_t* nav, int sys) {
     switch (sys) {
         case SYS_GPS:
-            return eph_sel[0];
+            return nav->eph_sel[0];
         case SYS_GLO:
-            return eph_sel[1];
+            return nav->eph_sel[1];
         case SYS_GAL:
-            return eph_sel[2];
+            return nav->eph_sel[2];
         case SYS_QZS:
-            return eph_sel[3];
+            return nav->eph_sel[3];
         case SYS_CMP:
-            return eph_sel[4];
+            return nav->eph_sel[4];
         case SYS_IRN:
-            return eph_sel[5];
+            return nav->eph_sel[5];
         case SYS_SBS:
-            return eph_sel[6];
+            return nav->eph_sel[6];
     }
     return 0;
 }

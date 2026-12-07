@@ -309,6 +309,10 @@ void readtec(const char* file, nav_t* nav, int opt) {
 
     /* clear of tec grid data option */
     if (!opt) {
+        for (i = 0; i < nav->nt; i++) {
+            free(nav->tec[i].data);
+            free(nav->tec[i].rms);
+        }
         free(nav->tec);
         nav->tec = NULL;
         nav->nt = nav->ntmax = 0;
@@ -332,6 +336,7 @@ void readtec(const char* file, nav_t* nav, int opt) {
         /* read ionex header */
         if (readionexh(fp, lats, lons, hgts, &rb, &nexp, dcb, rms) <= 0.0) {
             trace(NULL, 2, "ionex file format error %s\n", efiles[i]);
+            fclose(fp);
             continue;
         }
         /* read ionex body */

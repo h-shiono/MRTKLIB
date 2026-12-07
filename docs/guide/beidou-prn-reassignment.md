@@ -163,6 +163,7 @@ day. Two options:
 | `conf/madocalib/rnx2rtkp_pppar.toml`, `rnx2rtkp_pppar_iono.toml` | MADOCALIB 2.0 sample (2025) | `C01-C18` | `C38-C40` |
 | `conf/madocalib/rnx2rtkp_pppar_mdc005.toml` | MADOCALIB 2.2 sample | `C09, C10` | default |
 | `conf/madocalib/rtkrcv_madoca_pppar_iono.toml` | live (`mrtk run`) | `C09, C10` | default |
+| `conf/madocalib/rtkrcv_lg290p_madoca.toml` | live (`mrtk run`, Quectel LG290P) | `C09, C10` | default |
 | `conf/igs/rnx2rtkp_iflc_fallback.toml` | IGS test data, 2026-05-01 | `C09, C10` | default |
 | `conf/benchmark/rtk.toml`, `single.toml` | PPC / GSDC (2020–2023) | `C01-C18` | — |
 

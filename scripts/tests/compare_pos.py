@@ -141,6 +141,7 @@ def compute_metrics(ref_data, test_data, skip_epochs=0, fix_q=(1, 6)):
     return {
         "n_common": n,
         "n_missing": n_missing,
+        "n_ref": len(ref_keys),
         "n_ref_total": len(ref_data),
         "n_test_total": len(test_data),
         "rms_3d": rms_3d,
@@ -243,7 +244,8 @@ def main():
         "--max-missing",
         type=int,
         default=None,
-        help="Maximum allowed number of reference epochs missing from test (default: no limit)",
+        help="Maximum allowed number of reference epochs missing from test "
+        "(default: 1 %% of the reference epochs)",
     )
     parser.add_argument(
         "--plot", action="store_true", help="Generate comparison plot (compare_result.png)"
@@ -330,15 +332,18 @@ def main():
     # Criterion 3: the RMS covers common epochs only, so a shortened run would
     # pass criterion 1; for float PPP (no Q=1 in the reference) criterion 2
     # does not see the loss either
-    if args.max_missing is not None:
-        if metrics["n_missing"] > args.max_missing:
-            print(
-                f"FAIL: {metrics['n_missing']} reference epochs missing from test "
-                f"(threshold: {args.max_missing})"
-            )
-            passed = False
-        else:
-            print(f"PASS: {metrics['n_missing']} reference epochs missing from test")
+    max_missing = args.max_missing if args.max_missing is not None else metrics["n_ref"] // 100
+    if metrics["n_missing"] > max_missing:
+        print(
+            f"FAIL: {metrics['n_missing']} reference epochs missing from test "
+            f"(threshold: {max_missing})"
+        )
+        passed = False
+    else:
+        print(
+            f"PASS: {metrics['n_missing']} reference epochs missing from test "
+            f"(threshold: {max_missing})"
+        )
 
     if passed:
         print("\nRESULT: PASS")

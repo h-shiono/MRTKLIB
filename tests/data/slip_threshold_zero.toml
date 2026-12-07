@@ -1,0 +1,3 @@
+# Override for the *_slip0 tests (#679): 0 turns the geometry-free slip test off
+[slip_detection]
+threshold = 0.0

@@ -16,6 +16,7 @@
 #include "mrtklib/mrtk_rcvraw.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -91,7 +92,7 @@ static uint32_t getbitu2(const uint8_t* buff, int p1, int l1, int p2, int l2) {
 }
 static int32_t getbits2(const uint8_t* buff, int p1, int l1, int p2, int l2) {
     if (getbitu(buff, p1, 1)) {
-        return (int32_t)((getbits(buff, p1, l1) << l2) + getbitu(buff, p2, l2));
+        return (int32_t)(((uint32_t)getbits(buff, p1, l1) << l2) + getbitu(buff, p2, l2));
     } else {
         return (int32_t)getbitu2(buff, p1, l1, p2, l2);
     }
@@ -102,14 +103,15 @@ static uint32_t getbitu3(const uint8_t* buff, int p1, int l1, int p2, int l2, in
 }
 static int32_t getbits3(const uint8_t* buff, int p1, int l1, int p2, int l2, int p3, int l3) {
     if (getbitu(buff, p1, 1)) {
-        return (int32_t)((getbits(buff, p1, l1) << (l2 + l3)) + (getbitu(buff, p2, l2) << l3) + getbitu(buff, p3, l3));
+        return (int32_t)(((uint32_t)getbits(buff, p1, l1) << (l2 + l3)) + (getbitu(buff, p2, l2) << l3) +
+                         getbitu(buff, p3, l3));
     } else {
         return (int32_t)getbitu3(buff, p1, l1, p2, l2, p3, l3);
     }
 }
 /* merge two components ------------------------------------------------------*/
 static uint32_t merge_two_u(uint32_t a, uint32_t b, int n) { return (a << n) + b; }
-static int32_t merge_two_s(int32_t a, uint32_t b, int n) { return (int32_t)((a << n) + b); }
+static int32_t merge_two_s(int32_t a, uint32_t b, int n) { return (int32_t)(((uint32_t)a << n) + b); }
 /* get sign-magnitude bits ---------------------------------------------------*/
 static double getbitg(const uint8_t* buff, int pos, int len) {
     double value = getbitu(buff, pos + 1, len - 1);
@@ -1062,7 +1064,7 @@ extern int test_glostr(const uint8_t* buff) {
                                                {0x00, 0x00, 0x0F, 0xFF, 0xFF, 0xFF, 0xE0, 0x00, 0x00, 0x01, 0x00},
                                                {0xFF, 0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00},
                                                {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8}};
-    uint8_t cs;
+    uint8_t cs = 0;
     int i, j, n = 0;
 
     for (i = 0; i < 8; i++) {
@@ -1694,6 +1696,43 @@ extern int decode_qzss_l6frame(rtcm_t* rtcm, int is_l6d, double tag) {
             return 0;
     }
 }
+/* GLONASS L2 code listed in [positioning].signals (#665) --------------------
+ * args   : raw_t  *raw      I   receiver raw data
+ * return : code (CODE_???), CODE_NONE: none listed
+ *-----------------------------------------------------------------------------*/
+extern int mrtk_raw_glol2code(const raw_t* raw) {
+    int i;
+
+    if (!raw->sigcfg_set) {
+        return CODE_NONE;
+    }
+    for (i = 0; i < raw->sigcfg[1].nsig; i++) { /* sigcfg[1]: GLONASS */
+        if (raw->sigcfg[1].sig[i].band == MRTK_BAND_GLO_G2) {
+            return raw->sigcfg[1].sig[i].preferred_code;
+        }
+    }
+    return CODE_NONE;
+}
+/* GLONASS L2 code of the second-frequency slot (#665) -----------------------
+ * L2C/A first, L2P when the satellite has no L2C/A (getcodepri() order), for
+ * decoders that place L2P in the slot and L2C/A in an extended slot (SBF,
+ * NovAtel, Javad). A GLONASS L2 code listed in [positioning].signals takes
+ * precedence over the receiver options -RL2C / -RL2P. A slot whose code
+ * changed gets LLI_SLIP (raw->selcode).
+ * args   : raw_t  *raw      IO  receiver raw data (obs of the epoch)
+ * return : none
+ *-----------------------------------------------------------------------------*/
+extern void mrtk_raw_selglol2(raw_t* raw) {
+    char opt[sizeof(raw->opt) + 16] = "";
+    const char* obs;
+    int code = mrtk_raw_glol2code(raw), slot = code2freq_idx(SYS_GLO, CODE_L2C, &raw->nav.sigplan);
+
+    if (code && *(obs = code2obs((uint8_t)code))) {
+        snprintf(opt, sizeof(opt), "-RL%s ", obs);
+    }
+    strcat(opt, raw->opt);
+    mrtk_obs_selcode(raw->obs.data, raw->obs.n, SYS_GLO, slot, opt, &raw->nav.sigplan, raw->selcode);
+}
 /* initialize receiver raw data control ----------------------------------------
  * initialize receiver raw data control struct and reallocate observation and
  * epheris buffer
@@ -1741,6 +1780,7 @@ extern int init_raw(raw_t* raw, int format) {
     raw->opt[0] = '\0';
     memset(raw->sigcfg, 0, sizeof(raw->sigcfg)); /* #189: default = no sigcfg (legacy -R/-G path) */
     raw->sigcfg_set = 0;
+    memset(raw->selcode, 0, sizeof(raw->selcode));
     raw->format = -1;
 
     raw->obs.data = NULL;
@@ -1749,6 +1789,8 @@ extern int init_raw(raw_t* raw, int format) {
     raw->nav.alm = NULL;
     raw->nav.geph = NULL;
     raw->nav.seph = NULL;
+    memset(raw->nav.eph_sel, 0, sizeof(raw->nav.eph_sel));  /* default selection (#469) */
+    memset(&raw->nav.sigplan, 0, sizeof(raw->nav.sigplan)); /* default layout (#600) */
     raw->rcv_data = NULL;
 
     if (!(raw->obs.data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS)) ||
@@ -1799,6 +1841,9 @@ extern int init_raw(raw_t* raw, int format) {
         case STRFMT_RT17:
             ret = init_rt17(raw);
             break;
+        case STRFMT_QGC:
+            ret = init_qgc(raw);
+            break;
     }
     if (!ret) {
         free_raw(raw);
@@ -1837,6 +1882,9 @@ extern void free_raw(raw_t* raw) {
     switch (raw->format) {
         case STRFMT_RT17:
             free_rt17(raw);
+            break;
+        case STRFMT_QGC:
+            free_qgc(raw);
             break;
     }
     raw->rcv_data = NULL;
@@ -1879,6 +1927,8 @@ extern int input_raw(raw_t* raw, rtcm_t* rtcm, int format, uint8_t data) {
             return input_sbf(raw, rtcm, data);
         case STRFMT_DGS:
             return input_dgs(raw, rtcm, data);
+        case STRFMT_QGC:
+            return input_qgc(raw, rtcm, data);
     }
     return 0;
 }
@@ -1916,6 +1966,8 @@ extern int input_rawf(raw_t* raw, rtcm_t* rtcm, int format, FILE* fp) {
             return input_rt17f(raw, fp);
         case STRFMT_SEPT:
             return input_sbff(raw, rtcm, fp);
+        case STRFMT_QGC:
+            return input_qgcf(raw, rtcm, fp);
     }
     return -2;
 }

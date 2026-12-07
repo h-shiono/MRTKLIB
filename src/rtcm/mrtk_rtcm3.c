@@ -339,7 +339,7 @@ static int decode_type1001(rtcm_t* rtcm) {
 /* decode type 1002: extended L1-only GPS RTK observables --------------------*/
 static int decode_type1002(rtcm_t* rtcm) {
     double pr1, cnr1, tt, cp1, freq = FREQ1;
-    int i = 24 + 64, j, index, nsat, sync, prn, code, sat, ppr1, lock1, amb, sys;
+    int i = 24 + 64, j, index, nsat, sync, prn, code, sat, ppr1, lock1, amb, sys, f1;
 
     if ((nsat = decode_head1001(rtcm, &sync)) < 0) {
         return -1;
@@ -377,16 +377,20 @@ static int decode_type1002(rtcm_t* rtcm) {
         if ((index = obsindex(&rtcm->obs, rtcm->time, sat)) < 0) {
             continue;
         }
+        /* L1 at its slot in the signal plan, dropped without one (P-20, #649) */
+        if ((f1 = code2freq_idx(sys, CODE_L1C, &rtcm->nav.sigplan)) < 0) {
+            continue;
+        }
         pr1 = pr1 * 0.02 + amb * PRUNIT_GPS;
-        rtcm->obs.data[index].P[0] = pr1;
+        rtcm->obs.data[index].P[f1] = pr1;
 
         if (ppr1 != (int)0xFFF80000) {
-            cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq / CLIGHT);
-            rtcm->obs.data[index].L[0] = pr1 * freq / CLIGHT + cp1;
+            cp1 = adjcp(rtcm, sat, f1, ppr1 * 0.0005 * freq / CLIGHT);
+            rtcm->obs.data[index].L[f1] = pr1 * freq / CLIGHT + cp1;
         }
-        rtcm->obs.data[index].LLI[0] = lossoflock(rtcm, sat, 0, lock1);
-        rtcm->obs.data[index].SNR[0] = snratio(cnr1 * 0.25);
-        rtcm->obs.data[index].code[0] = code ? CODE_L1P : CODE_L1C;
+        rtcm->obs.data[index].LLI[f1] = lossoflock(rtcm, sat, f1, lock1);
+        rtcm->obs.data[index].SNR[f1] = snratio(cnr1 * 0.25);
+        rtcm->obs.data[index].code[f1] = code ? CODE_L1P : CODE_L1C;
     }
     return sync ? 0 : 1;
 }
@@ -404,7 +408,7 @@ static int decode_type1004(rtcm_t* rtcm) {
     const int L2codes[] = {CODE_L2X, CODE_L2P, CODE_L2D, CODE_L2W};
     double pr1, cnr1, cnr2, tt, cp1, cp2, freq[2] = {FREQ1, FREQ2};
     int i = 24 + 64, j, index, nsat, sync, prn, sat, code1, code2, pr21, ppr1, ppr2;
-    int lock1, lock2, amb, sys;
+    int lock1, lock2, amb, sys, f1, f2;
 
     if ((nsat = decode_head1001(rtcm, &sync)) < 0) {
         return -1;
@@ -453,26 +457,32 @@ static int decode_type1004(rtcm_t* rtcm) {
             continue;
         }
         pr1 = pr1 * 0.02 + amb * PRUNIT_GPS;
-        rtcm->obs.data[index].P[0] = pr1;
+        /* each band at its slot in the signal plan, dropped without one (P-20, #649) */
+        f1 = code2freq_idx(sys, CODE_L1C, &rtcm->nav.sigplan);
+        f2 = code2freq_idx(sys, CODE_L2C, &rtcm->nav.sigplan);
 
-        if (ppr1 != (int)0xFFF80000) {
-            cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq[0] / CLIGHT);
-            rtcm->obs.data[index].L[0] = pr1 * freq[0] / CLIGHT + cp1;
+        if (f1 >= 0) {
+            rtcm->obs.data[index].P[f1] = pr1;
+            if (ppr1 != (int)0xFFF80000) {
+                cp1 = adjcp(rtcm, sat, f1, ppr1 * 0.0005 * freq[0] / CLIGHT);
+                rtcm->obs.data[index].L[f1] = pr1 * freq[0] / CLIGHT + cp1;
+            }
+            rtcm->obs.data[index].LLI[f1] = lossoflock(rtcm, sat, f1, lock1);
+            rtcm->obs.data[index].SNR[f1] = snratio(cnr1 * 0.25);
+            rtcm->obs.data[index].code[f1] = code1 ? CODE_L1P : CODE_L1C;
         }
-        rtcm->obs.data[index].LLI[0] = lossoflock(rtcm, sat, 0, lock1);
-        rtcm->obs.data[index].SNR[0] = snratio(cnr1 * 0.25);
-        rtcm->obs.data[index].code[0] = code1 ? CODE_L1P : CODE_L1C;
-
-        if (pr21 != (int)0xFFFFE000) {
-            rtcm->obs.data[index].P[1] = pr1 + pr21 * 0.02;
+        if (f2 >= 0) {
+            if (pr21 != (int)0xFFFFE000) {
+                rtcm->obs.data[index].P[f2] = pr1 + pr21 * 0.02;
+            }
+            if (ppr2 != (int)0xFFF80000) {
+                cp2 = adjcp(rtcm, sat, f2, ppr2 * 0.0005 * freq[1] / CLIGHT);
+                rtcm->obs.data[index].L[f2] = pr1 * freq[1] / CLIGHT + cp2;
+            }
+            rtcm->obs.data[index].LLI[f2] = lossoflock(rtcm, sat, f2, lock2);
+            rtcm->obs.data[index].SNR[f2] = snratio(cnr2 * 0.25);
+            rtcm->obs.data[index].code[f2] = L2codes[code2];
         }
-        if (ppr2 != (int)0xFFF80000) {
-            cp2 = adjcp(rtcm, sat, 1, ppr2 * 0.0005 * freq[1] / CLIGHT);
-            rtcm->obs.data[index].L[1] = pr1 * freq[1] / CLIGHT + cp2;
-        }
-        rtcm->obs.data[index].LLI[1] = lossoflock(rtcm, sat, 1, lock2);
-        rtcm->obs.data[index].SNR[1] = snratio(cnr2 * 0.25);
-        rtcm->obs.data[index].code[1] = L2codes[code2];
     }
     rtcm->obsflag = !sync;
     return sync ? 0 : 1;
@@ -600,8 +610,7 @@ static int decode_type1007(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
     rtcm->sta.antsno[0] = '\0';
     return 5;
@@ -642,11 +651,9 @@ static int decode_type1008(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
-    strncpy(rtcm->sta.antsno, sno, m);
-    rtcm->sta.antsno[m] = '\0';
+    strcpy(rtcm->sta.antsno, sno);
     return 5;
 }
 /* decode type 1009-1012 message header --------------------------------------*/
@@ -698,7 +705,7 @@ static int decode_type1009(rtcm_t* rtcm) {
 /* decode type 1010: extended L1-only glonass rtk observables ----------------*/
 static int decode_type1010(rtcm_t* rtcm) {
     double pr1, cnr1, tt, cp1, freq1;
-    int i = 24 + 61, j, index, nsat, sync, prn, sat, code, fcn, ppr1, lock1, amb, sys = SYS_GLO;
+    int i = 24 + 61, j, index, nsat, sync, prn, sat, code, fcn, ppr1, lock1, amb, sys = SYS_GLO, f1;
 
     if ((nsat = decode_head1009(rtcm, &sync)) < 0) {
         return -1;
@@ -735,17 +742,21 @@ static int decode_type1010(rtcm_t* rtcm) {
         if ((index = obsindex(&rtcm->obs, rtcm->time, sat)) < 0) {
             continue;
         }
+        /* G1 at its slot in the signal plan, dropped without one (P-20, #649) */
+        if ((f1 = code2freq_idx(sys, CODE_L1C, &rtcm->nav.sigplan)) < 0) {
+            continue;
+        }
         pr1 = pr1 * 0.02 + amb * PRUNIT_GLO;
-        rtcm->obs.data[index].P[0] = pr1;
+        rtcm->obs.data[index].P[f1] = pr1;
 
         if (ppr1 != (int)0xFFF80000) {
-            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7);
-            cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq1 / CLIGHT);
-            rtcm->obs.data[index].L[0] = pr1 * freq1 / CLIGHT + cp1;
+            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7, &rtcm->nav.sigplan);
+            cp1 = adjcp(rtcm, sat, f1, ppr1 * 0.0005 * freq1 / CLIGHT);
+            rtcm->obs.data[index].L[f1] = pr1 * freq1 / CLIGHT + cp1;
         }
-        rtcm->obs.data[index].LLI[0] = lossoflock(rtcm, sat, 0, lock1);
-        rtcm->obs.data[index].SNR[0] = snratio(cnr1 * 0.25);
-        rtcm->obs.data[index].code[0] = code ? CODE_L1P : CODE_L1C;
+        rtcm->obs.data[index].LLI[f1] = lossoflock(rtcm, sat, f1, lock1);
+        rtcm->obs.data[index].SNR[f1] = snratio(cnr1 * 0.25);
+        rtcm->obs.data[index].code[f1] = code ? CODE_L1P : CODE_L1C;
     }
     return sync ? 0 : 1;
 }
@@ -762,7 +773,7 @@ static int decode_type1011(rtcm_t* rtcm) {
 static int decode_type1012(rtcm_t* rtcm) {
     double pr1, cnr1, cnr2, tt, cp1, cp2, freq1, freq2;
     int i = 24 + 61, j, index, nsat, sync, prn, sat, fcn, code1, code2, pr21, ppr1, ppr2;
-    int lock1, lock2, amb, sys = SYS_GLO;
+    int lock1, lock2, amb, sys = SYS_GLO, f1, f2;
 
     if ((nsat = decode_head1009(rtcm, &sync)) < 0) {
         return -1;
@@ -810,28 +821,34 @@ static int decode_type1012(rtcm_t* rtcm) {
             continue;
         }
         pr1 = pr1 * 0.02 + amb * PRUNIT_GLO;
-        rtcm->obs.data[index].P[0] = pr1;
+        /* each band at its slot in the signal plan, dropped without one (P-20, #649) */
+        f1 = code2freq_idx(sys, CODE_L1C, &rtcm->nav.sigplan);
+        f2 = code2freq_idx(sys, CODE_L2C, &rtcm->nav.sigplan);
 
-        if (ppr1 != (int)0xFFF80000) {
-            freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7);
-            cp1 = adjcp(rtcm, sat, 0, ppr1 * 0.0005 * freq1 / CLIGHT);
-            rtcm->obs.data[index].L[0] = pr1 * freq1 / CLIGHT + cp1;
+        if (f1 >= 0) {
+            rtcm->obs.data[index].P[f1] = pr1;
+            if (ppr1 != (int)0xFFF80000) {
+                freq1 = code2freq(SYS_GLO, CODE_L1C, fcn - 7, &rtcm->nav.sigplan);
+                cp1 = adjcp(rtcm, sat, f1, ppr1 * 0.0005 * freq1 / CLIGHT);
+                rtcm->obs.data[index].L[f1] = pr1 * freq1 / CLIGHT + cp1;
+            }
+            rtcm->obs.data[index].LLI[f1] = lossoflock(rtcm, sat, f1, lock1);
+            rtcm->obs.data[index].SNR[f1] = snratio(cnr1 * 0.25);
+            rtcm->obs.data[index].code[f1] = code1 ? CODE_L1P : CODE_L1C;
         }
-        rtcm->obs.data[index].LLI[0] = lossoflock(rtcm, sat, 0, lock1);
-        rtcm->obs.data[index].SNR[0] = snratio(cnr1 * 0.25);
-        rtcm->obs.data[index].code[0] = code1 ? CODE_L1P : CODE_L1C;
-
-        if (pr21 != (int)0xFFFFE000) {
-            rtcm->obs.data[index].P[1] = pr1 + pr21 * 0.02;
+        if (f2 >= 0) {
+            if (pr21 != (int)0xFFFFE000) {
+                rtcm->obs.data[index].P[f2] = pr1 + pr21 * 0.02;
+            }
+            if (ppr2 != (int)0xFFF80000) {
+                freq2 = code2freq(SYS_GLO, CODE_L2C, fcn - 7, &rtcm->nav.sigplan);
+                cp2 = adjcp(rtcm, sat, f2, ppr2 * 0.0005 * freq2 / CLIGHT);
+                rtcm->obs.data[index].L[f2] = pr1 * freq2 / CLIGHT + cp2;
+            }
+            rtcm->obs.data[index].LLI[f2] = lossoflock(rtcm, sat, f2, lock2);
+            rtcm->obs.data[index].SNR[f2] = snratio(cnr2 * 0.25);
+            rtcm->obs.data[index].code[f2] = code2 ? CODE_L2P : CODE_L2C;
         }
-        if (ppr2 != (int)0xFFF80000) {
-            freq2 = code2freq(SYS_GLO, CODE_L2C, fcn - 7);
-            cp2 = adjcp(rtcm, sat, 1, ppr2 * 0.0005 * freq2 / CLIGHT);
-            rtcm->obs.data[index].L[1] = pr1 * freq2 / CLIGHT + cp2;
-        }
-        rtcm->obs.data[index].LLI[1] = lossoflock(rtcm, sat, 1, lock2);
-        rtcm->obs.data[index].SNR[1] = snratio(cnr2 * 0.25);
-        rtcm->obs.data[index].code[1] = code2 ? CODE_L2P : CODE_L2C;
     }
     rtcm->obsflag = !sync;
     return sync ? 0 : 1;
@@ -1206,17 +1223,12 @@ static int decode_type1033(rtcm_t* rtcm) {
     }
 
     sprintf(rtcm->sta.name, "%04d", staid);
-    strncpy(rtcm->sta.antdes, des, n);
-    rtcm->sta.antdes[n] = '\0';
+    strcpy(rtcm->sta.antdes, des);
     rtcm->sta.antsetup = setup;
-    strncpy(rtcm->sta.antsno, sno, m);
-    rtcm->sta.antsno[m] = '\0';
-    strncpy(rtcm->sta.rectype, rec, n1);
-    rtcm->sta.rectype[n1] = '\0';
-    strncpy(rtcm->sta.recver, ver, n2);
-    rtcm->sta.recver[n2] = '\0';
-    strncpy(rtcm->sta.recsno, rsn, n3);
-    rtcm->sta.recsno[n3] = '\0';
+    strcpy(rtcm->sta.antsno, sno);
+    strcpy(rtcm->sta.rectype, rec);
+    strcpy(rtcm->sta.recver, ver);
+    strcpy(rtcm->sta.recsno, rsn);
 
     trace(NULL, 3, "rtcm3 1033: ant=%s:%s rec=%s:%s:%s\n", des, sno, rec, ver, rsn);
     return 5;
@@ -2585,7 +2597,7 @@ static int decode_ssr7(rtcm_t* rtcm, int sys, int subtype) {
     return sync ? 0 : 10;
 }
 /* get signal index ----------------------------------------------------------*/
-static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* idx) {
+static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* idx, const mrtk_sigplan_t* plan) {
     int i, nex, pri, pri_h[8] = {0}, index[8] = {0}, ex[32] = {0};
 
     /* test code priority */
@@ -2602,7 +2614,7 @@ static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* 
             continue;
         }
         /* code priority */
-        pri = getcodepri(sys, code[i], opt);
+        pri = getcodepri(sys, code[i], opt, plan);
 
         /* select highest priority signal */
         if (pri > pri_h[idx[i]]) {
@@ -2695,7 +2707,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
         }
         /* signal to rinex obs type */
         code[i] = obs2code(sig[i]);
-        idx[i] = code2freq_idx(sys, code[i]);
+        idx[i] = code2freq_idx(sys, code[i], &rtcm->nav.sigplan);
 
         if (code[i] != CODE_NONE) {
             if (q) {
@@ -2712,7 +2724,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
     trace(NULL, 3, "rtcm3 %d: signals=%s\n", type, msm_type);
 
     /* get signal index */
-    sigindex(sys, code, h->nsig, rtcm->opt, idx);
+    sigindex(sys, code, h->nsig, rtcm->opt, idx, &rtcm->nav.sigplan);
 
     for (i = j = 0; i < h->nsat; i++) {
         prn = h->sats[i];
@@ -2732,7 +2744,9 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
             trace(NULL, 2, "rtcm3 %d satellite error: prn=%d\n", type, prn);
         }
         fcn = 0;
-        if (sys == SYS_GLO) {
+        /* only for a valid slot: an MSM satellite ID above the GLONASS slots
+         * would index past glo_fcn[] and geph[] */
+        if (sys == SYS_GLO && sat) {
             fcn = -8; /* no glonass fcn info */
             if (ex && ex[i] <= 13) {
                 fcn = ex[i] - 7;
@@ -2751,7 +2765,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
             }
 
             if (sat && index >= 0 && idx[k] >= 0) {
-                freq = fcn < -7 ? 0.0 : code2freq(sys, code[k], fcn);
+                freq = fcn < -7 ? 0.0 : code2freq(sys, code[k], fcn, &rtcm->nav.sigplan);
 
                 /* pseudorange (m) */
                 if (r[i] != 0.0 && pr[j] > -1E12) {

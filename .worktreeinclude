@@ -1,0 +1,3 @@
+# Local, gitignored files that a new worktree should get from the main checkout.
+# Read by `claude --worktree` and by scripts/tools/setup_worktree.sh.
+CLAUDE.local.md

@@ -90,7 +90,7 @@ to:
     ephemeris) → `decode_bdscnav1()`, ephemeris set 1, type 2 (§6.6).
     `BDSRawB1C` (4218) was the original plan, but its NAVBits are raw
     B-CNAV1 symbols that would need an LDPC decoder on our side.
-  - `getseleph(SYS_CMP)` gains meaning: 0 = D1/D2 (default, CSSR matching),
+  - `getseleph(nav, SYS_CMP)` gains meaning: 0 = D1/D2 (default, CSSR matching),
     1 = CNAV1 (selected automatically when `correction == bds-b2b`).
 
 ## 5. Architecture — mirror `src/has/`
@@ -190,10 +190,12 @@ data first (HAS lesson: thresholds set loose, then tightened).
   BRD400DLR: M0 / e / i0 / a0 agree to the last bit on 13 satellites, and
   IODC 0 at t_oe 504000 matches the B2b IODN (the counter wraps 27 → 0).
   The record goes to ephemeris set 1, type 2, so it does not replace the
-  D1/D2 record of `BDSNav` (4081) in set 0. It is decoded only while
-  `getseleph(SYS_CMP) == 1`. `rtksvrstart()` sets that for
-  `correction = bds-b2b`, as `postpos()` does. `BDSCNav1` is output only
-  when the ephemeris changes, so a replay waits for the next hourly update.
+  D1/D2 record of `BDSNav` (4081) in set 0. It is decoded only while the
+  decoder's own selection is `getseleph(&raw->nav, SYS_CMP) == 1`.
+  `rtksvrstart()` sets that on the solver nav and on each receiver nav for
+  `correction = bds-b2b`, as `postpos()` does on its nav (per solver since
+  #469). `BDSCNav1` is output only when the ephemeris changes, so a replay
+  waits for the next hourly update.
 - **Live broadcast content (2026-10-23).** MT1/2/3/4/63 with the same mask
   (IODP 14, 62 satellites) on all four GEOs, but **two streams**: C01–C03
   send IOD SSR 1 and C04 IOD SSR 2. doy2025-233 has the same split (C59/C60:

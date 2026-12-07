@@ -502,7 +502,7 @@ static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
 
         /* update QZSS L6D MADOCA-PPP ionospheric corrections */
         if (mdcl6d[n].re.rvalid) {
-            navs.pppiono->re[mdcl6d[n].rid] = mdcl6d[n].re;
+            pppiono_set_region(navs.pppiono, mdcl6d[n].rid, &mdcl6d[n].re);
             mdcl6d[n].re.rvalid = 0;
             for (i = 0; i < MIONO_MAX_ANUM; i++) {
                 mdcl6d[n].re.area[i].avalid = 0;
@@ -931,7 +931,7 @@ static void procpos(mrtk_ctx_t* ctx, FILE* fp, const prcopt_t* popt, const solop
     rtkfree(&rtk);
 }
 /* validation of combined solutions ------------------------------------------*/
-static int valcomb(const sol_t* solf, const sol_t* solb) {
+static int valcomb(const sol_t* sf, const sol_t* sb) {
     double dr[3], var[3];
     int i;
     char tstr[32];
@@ -940,15 +940,15 @@ static int valcomb(const sol_t* solf, const sol_t* solb) {
 
     /* compare forward and backward solution */
     for (i = 0; i < 3; i++) {
-        dr[i] = solf->rr[i] - solb->rr[i];
-        var[i] = solf->qr[i] + solb->qr[i];
+        dr[i] = sf->rr[i] - sb->rr[i];
+        var[i] = sf->qr[i] + sb->qr[i];
     }
     for (i = 0; i < 3; i++) {
         if (dr[i] * dr[i] <= 16.0 * var[i]) {
             continue; /* ok if in 4-sigma */
         }
 
-        time2str(solf->time, tstr, 2);
+        time2str(sf->time, tstr, 2);
         trace(NULL, 2, "degrade fix to float: %s dr=%.3f %.3f %.3f std=%.3f %.3f %.3f\n", tstr + 11, dr[0], dr[1],
               dr[2], SQRT(var[0]), SQRT(var[1]), SQRT(var[2]));
         return 0;
@@ -1219,6 +1219,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
                 break;
             }
             strcpy(rtcm->opt, prcopt->rtcmopt);
+            rtcm->nav.sigplan = prcopt->sigplan; /* MSM cells, if any, by the run's plan (#600) */
             break;
         }
     }
@@ -1255,9 +1256,11 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
     }
     /* PPP-B2b orbit/clock corrections reference the B-CNAV1 (B1C) ephemeris,
      * not the D1/D2 AODE; switch the BDS ephemeris selection accordingly. */
-    setseleph(SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
+    setseleph(nav, SYS_CMP, prcopt->correction == CORR_BDS_B2B ? 1 : 0);
     /* SouthPAN PVS corrects the Galileo F/NAV ephemeris (E1/E5a clock) */
-    setseleph(SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+    setseleph(nav, SYS_GAL, prcopt->correction == CORR_SOUTHPAN_PVS ? 1 : 0);
+    /* the signal plan of the run, before any observation is read (#600) */
+    nav->sigplan = prcopt->sigplan;
 
     /* QZSS L6 files (.l6 / .l6d / .l6e): MADOCA-PPP iono L6D, CLAS L6D, MADOCA-PPP L6E.
      * Legacy .l6: *.200.l6 / *.201.l6 are iono, others CLAS in CLAS mode, else L6E.
@@ -1327,6 +1330,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
                     continue;
                 }
                 strcpy(l6e->opt, prcopt->rtcmopt);
+                l6e->nav.sigplan = prcopt->sigplan;
             }
         }
 
@@ -1476,6 +1480,9 @@ static int readobsnav(gtime_t ts, gtime_t te, double ti, char** infile, const in
     nav->n = nav->nmax = 0;
     nav->geph = NULL;
     nav->ng = nav->ngmax = 0;
+    /* readpreceph() allocated SBAS ephemeris slots; they are replaced by
+       the SBAS ephemerides of the navigation files */
+    free(nav->seph);
     nav->seph = NULL;
     nav->ns = nav->nsmax = 0;
     nepoch = 0;
@@ -2227,6 +2234,13 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
     char *ifile[MAXINFILE], ofile[1024], *ext;
 
     trace(ctx, 3, "postpos : ti=%.0f tu=%.0f n=%d outfile=%s\n", ti, tu, n, outfile);
+
+    /* Per-frequency arrays are NFREQ long. Reject the value before any processing. */
+    if (popt->nf < 1 || popt->nf > NFREQ) {
+        showmsg("error : number of frequencies %d is outside 1..%d", popt->nf, NFREQ);
+        trace(ctx, 1, "postpos: nf=%d outside 1..%d\n", popt->nf, NFREQ);
+        return -1;
+    }
 
     /* a SouthPAN PVS correction is valid for 100 s from its reception: the
      * backward pass would apply corrections received after the observation */

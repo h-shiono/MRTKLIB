@@ -86,7 +86,7 @@ static const char* help_lines[] = {
     "  -sys S[,S...]              Nav systems                           [G,R]",
     "                               (G:GPS,R:GLO,E:GAL,J:QZS,C:BDS,I:IRN)",
     "  -f,  --freq N              Number of frequencies (relative)      [2]",
-    "                               (1:L1, 2:L1+L2, 3:L1+L2+L5)",
+    "                               (1..NFREQ; 1:L1, 2:L1+L2, 3:L1+L2+L5)",
     "  -v   THRES                 AR validation threshold (0.0: no AR)  [3.0]",
     "  -b                         Backward solutions                    [off]",
     "  -c                         Forward/backward combined solutions   [off]",
@@ -137,7 +137,7 @@ int mrtk_post(int argc, char** argv) {
     filopt_t filopt = {""};
     gtime_t ts = {0}, te = {0};
     double tint = 0.0, es[] = {2000, 1, 1, 0, 0, 0}, ee[] = {2000, 12, 31, 23, 59, 59}, pos[3];
-    int i, j, n, ret, obsdef_flags = MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS;
+    int i, j, n, ret, obsdef_flags = MRTK_OBSDEF_PPPSIG;
     char *infile[MAXFILE], *outfile = "", *p;
     mrtk_ctx_t* ctx;
 
@@ -197,6 +197,14 @@ int mrtk_post(int argc, char** argv) {
             prcopt.mode = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
             prcopt.nf = atoi(argv[++i]);
+            /* Per-frequency arrays are NFREQ long. -f 0 and -f -1 used to walk off them. */
+            if (prcopt.nf < 1 || prcopt.nf > NFREQ) {
+                fprintf(stderr, "error : number of frequencies %d is outside 1..%d\n", prcopt.nf, NFREQ);
+                mrtk_context_free(g_mrtk_legacy_ctx);
+                g_mrtk_ctx = NULL;
+                mrtk_ctx_destroy(ctx);
+                return -1;
+            }
             obsdef_flags |= MRTK_OBSDEF_NF_SET;
         } else if (!strcmp(argv[i], "-sys") && i + 1 < argc) {
             for (p = argv[++i]; *p; p++) {
@@ -306,8 +314,10 @@ int mrtk_post(int argc, char** argv) {
             return -2;
         }
     }
-    /* observation slot tables: signals list or pppsig (not for igs, #135), the
-     * claslib slot layout for qzs-clas (#535) */
+    /* signal plan (observation slot layout): signals list or pppsig (not for
+     * igs, #135), the claslib slot layout for the CLAS engines (#535, chosen
+     * from the mode, #606); postpos() hands it to the solver and its readers
+     * (#600) */
     mrtk_apply_obsdef(&prcopt, obsdef_flags);
     ret = postpos(ctx, ts, te, tint, 0.0, &prcopt, &solopt, &filopt, infile, n, outfile, "", "");
 

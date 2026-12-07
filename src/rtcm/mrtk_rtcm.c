@@ -44,6 +44,9 @@ int init_rtcm(rtcm_t* rtcm) {
 
     trace(NULL, 3, "init_rtcm:\n");
 
+    memset(rtcm->nav.eph_sel, 0, sizeof(rtcm->nav.eph_sel));  /* default selection (#469) */
+    memset(&rtcm->nav.sigplan, 0, sizeof(rtcm->nav.sigplan)); /* default layout (#600) */
+
     rtcm->staid = rtcm->stah = rtcm->seqno = rtcm->outtype = 0;
     rtcm->time = rtcm->time_s = time0;
     rtcm->sta.name[0] = rtcm->sta.marker[0] = '\0';

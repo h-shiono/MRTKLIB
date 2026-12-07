@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../data/mrtk_obs_entry.h"
 #include "mrtklib/mrtk_antenna.h"
 #include "mrtklib/mrtk_atmos.h"
 #include "mrtklib/mrtk_clas.h"
@@ -77,7 +78,12 @@
 #define LAM_CARR_L2 (CLIGHT / FREQ2)
 #define LAM_CARR_L5 (CLIGHT / FREQ5)
 
-static const double lam_carr[3] = {LAM_CARR_L1, LAM_CARR_L2, LAM_CARR_L5};
+/* One wavelength per slot of the claslib layout, as upstream claslib
+ * (rtkcmn.c lam_carr[]): residual_test() reads it for every slot below nf,
+ * up to NFREQ (#697). */
+static const double lam_carr[] = {LAM_CARR_L1,    LAM_CARR_L2,    LAM_CARR_L5,
+                                  CLIGHT / FREQ6, CLIGHT / FREQ7, CLIGHT / FREQ8};
+_Static_assert(sizeof(lam_carr) / sizeof(lam_carr[0]) >= NFREQ, "lam_carr[] needs one entry per slot");
 
 /* number of parameters (pos,ionos,tropos,hw-bias,phase-bias,real,estimated) */
 #define NF(opt) ((opt)->ionoopt == IONOOPT_IFLC ? 1 : (opt)->nf)
@@ -353,7 +359,7 @@ static void udpos(rtk_t* rtk, const obsd_t* obs, double tt) {
         na = NP(&rtk->opt);
         ni = MAXSAT;
         nb = nx - na - ni;
-        ki = rtk->opt.beta > 0.0 ? exp(-tt / rtk->opt.beta) : 1.0;
+        ki = rtk->opt.beta > 0.0 ? exp(-fabs(tt) / rtk->opt.beta) : 1.0;
         Fx = mat(na, na);
         xp = mat(na, 1);
         xp_ = mat(na, 1);
@@ -633,37 +639,57 @@ static void udrcvbias(rtk_t* rtk, double tt) {
     }
 }
 /* L1/L2 geometry-free phase measurement -------------------------------------*/
-static double gfmeasL1L2(const obsd_t* obs, const nav_t* nav) {
+static double gfmeasL1L2(const prcopt_t* opt, const obsd_t* obs, const nav_t* nav) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 0));
+    double L1 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 1));
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam1 = sat_lambda(obs->sat, 1, nav);
-    if (lam0 == 0.0 || lam1 == 0.0 || obs->L[0] == 0.0 || obs->L[1] == 0.0) {
+    if (lam0 == 0.0 || lam1 == 0.0 || L0 == 0.0 || L1 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam1 * obs->L[1];
+    return lam0 * L0 - lam1 * L1;
 }
 /* L1/L5 geometry-free phase measurement -------------------------------------*/
-static double gfmeasL1L5(const obsd_t* obs, const nav_t* nav) {
+static double gfmeasL1L5(const prcopt_t* opt, const obsd_t* obs, const nav_t* nav) {
+    double L0 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 0));
+    double L2 = obsL(obs, mrtk_sigplan_resolve(&opt->sigplan, obs, 2));
     double lam0 = sat_lambda(obs->sat, 0, nav);
     double lam2 = sat_lambda(obs->sat, 2, nav);
-    if (lam0 == 0.0 || lam2 == 0.0 || obs->L[0] == 0.0 || obs->L[2] == 0.0) {
+    if (lam0 == 0.0 || lam2 == 0.0 || L0 == 0.0 || L2 == 0.0) {
         return 0.0;
     }
-    return lam0 * obs->L[0] - lam2 * obs->L[2];
+    return lam0 * L0 - lam2 * L2;
 }
 
-/* detect cycle slip by LLI --------------------------------------------------*/
+/* detect cycle slip by LLI ----------------------------------------------------
+ * A loss-of-lock flag marks a jump since the preceding epoch in time. A backward
+ * run crosses that jump one epoch later, so it uses the flag of the epoch it
+ * processed before, kept in the upper two bits of slip[] as in RTK.
+ *-----------------------------------------------------------------------------*/
 static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n) {
-    int i, j;
+    uint8_t* slip;
+    uint32_t lli;
+    int i, j, e;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            if (obs[i].L[j] == 0.0 || !(obs[i].LLI[j] & 3)) {
+            e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, j);
+            if (obsL(obs + i, e) == 0.0) {
+                continue;
+            }
+            slip = &rtk->ssat[obs[i].sat - 1].slip[j];
+            lli = obsLLI(obs + i, e) & (LLI_SLIP | LLI_HALFC);
+            if (rtk->tt < 0.0) { /* backward */
+                lli = (getbitu(slip, 0, 2) & LLI_SLIP) | (lli & LLI_HALFC);
+            }
+            setbitu(slip, 0, 2, obsLLI(obs + i, e) & (LLI_SLIP | LLI_HALFC));
+            if (!lli) {
                 continue;
             }
 
             trace(NULL, 2, "detslp_ll: slip detected sat=%2d f=%d\n", obs[i].sat, j + 1);
 
-            rtk->ssat[obs[i].sat - 1].slip[j] = 1;
+            *slip |= 1;
         }
     }
 }
@@ -675,9 +701,13 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
     trace(NULL, 3, "detslip_gf_L1_L2\n");
 
+    if (rtk->opt.thresslip == 0.0) {
+        return; /* disabled */
+    }
+
     /* slip detection for L1-L2 gf  */
     for (i = 0; i < n && i < MAXOBS; i++) {
-        if ((g1 = gfmeasL1L2(obs + i, nav)) == 0.0) {
+        if ((g1 = gfmeasL1L2(&rtk->opt, obs + i, nav)) == 0.0) {
             continue;
         }
         g0 = rtk->ssat[obs[i].sat - 1].gf[0];
@@ -696,7 +726,7 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         return;
     }
     for (i = 0; i < n && i < MAXOBS; i++) {
-        if ((g1 = gfmeasL1L5(obs + i, nav)) == 0.0) {
+        if ((g1 = gfmeasL1L5(&rtk->opt, obs + i, nav)) == 0.0) {
             continue;
         }
         g0 = rtk->ssat[obs[i].sat - 1].gf[1];
@@ -711,13 +741,13 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const nav_t* nav) {
     double offset, lami, cp, pr;
     double* bias;
-    int i, j, f, slip, nf = NF(&rtk->opt), reset, isat;
+    int i, j, f, e, slip, nf = NF(&rtk->opt), reset, isat;
 
     trace(NULL, 3, "udbias  : tt=%.1f n=%d\n", tt, n);
 
     for (i = 0; i < MAXSAT; i++) {
         for (j = 0; j < rtk->opt.nf; j++) {
-            rtk->ssat[i].slip[j] = 0;
+            rtk->ssat[i].slip[j] &= 0xFC; /* keep the LLI saved by detslp_ll() */
             rtk->ssat[i].pbreset[j] = 0;
         }
     }
@@ -767,8 +797,9 @@ static void udbias_ppp(rtk_t* rtk, double tt, const obsd_t* obs, int n, const na
 
         /* estimate approximate phase-bias by phase - code */
         for (i = j = 0, offset = 0.0; i < n; i++) {
-            cp = obs[i].L[f];
-            pr = obs[i].P[f];
+            e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, f);
+            cp = obsL(obs + i, e);
+            pr = obsP(obs + i, e);
             lami = sat_lambda(obs[i].sat, f, nav);
             if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
                 continue;
@@ -807,8 +838,9 @@ static void udstate(rtk_t* rtk, const obsd_t* obs, int nu, const nav_t* nav) {
 
     trace(NULL, 3, "udstate : nu=%d\n", nu);
 
-    /* temporal update of position/velocity/acceleration */
-    udpos(rtk, obs, tt);
+    /* temporal update of position/velocity/acceleration (signed time step:
+     * negative in a backward run) */
+    udpos(rtk, obs, rtk->tt);
 
     /* temporal update of tropospheric parameters */
     if (rtk->opt.tropopt >= TROPOPT_EST) {
@@ -832,17 +864,18 @@ static void udstate(rtk_t* rtk, const obsd_t* obs, int nu, const nav_t* nav) {
 static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, const double* azel, const double* dant,
                       const prcopt_t* opt, double* y) {
     double lam_arr[NFREQ];
-    int i, nf = NF(opt), qj;
+    int i, e, nf = NF(opt), qj;
     for (i = 0; i < NFREQ; i++) {
         lam_arr[i] = sat_lambda(obs->sat, i, nav);
     }
 
+    e = mrtk_sigplan_resolve(&opt->sigplan, obs, 1);
     qj = clas_osr_selfreqpair(obs->sat, opt, obs);
 
     /* Galileo: the selection above only looks at slot 2 (E5a in the claslib
      * layout, which mrtk post applies). mrtk run keeps the layout of the
      * signal list, with E5a in slot 1 */
-    if (qj == 0 && satsys(obs->sat, NULL) == SYS_GAL && (obs->L[1] != 0.0 || obs->P[1] != 0.0)) {
+    if (qj == 0 && satsys(obs->sat, NULL) == SYS_GAL && (obsL(obs, e) != 0.0 || obsP(obs, e) != 0.0)) {
         qj = 1;
     }
 
@@ -851,19 +884,21 @@ static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, c
             continue;
         }
 
+        e = mrtk_sigplan_resolve(&opt->sigplan, obs, i);
+
         /* check snr mask (SNR in SNR_UNIT, not claslib's 0.25 dBHz, #479) */
-        if (testsnr(base, i, azel[1], obs->SNR[i] * SNR_UNIT, &opt->snrmask)) {
+        if (testsnr(base, i, azel[1], obsSNR(obs, e) * SNR_UNIT, &opt->snrmask)) {
             continue;
         }
         if (i > 0 && !(i & qj)) {
             continue;
         }
         /* residuals = observable - pseudorange */
-        if (obs->L[i] != 0.0) {
-            y[i] = obs->L[i] * lam_arr[i] - r - dant[i];
+        if (obsL(obs, e) != 0.0) {
+            y[i] = obsL(obs, e) * lam_arr[i] - r - dant[i];
         }
-        if (obs->P[i] != 0.0) {
-            y[i + nf] = obs->P[i] - r - dant[i];
+        if (obsP(obs, e) != 0.0) {
+            y[i + nf] = obsP(obs, e) - r - dant[i];
         }
     }
 }
@@ -926,7 +961,7 @@ static int zdres(rtk_t* rtk, int base, const obsd_t* obs, int n, const double* r
         zdres_sat(base, r, obs + i, nav, azel + i * 2, dant, opt, y + i * nf * 2);
 
         /* 1/4 cycle phase shift correction in case of L2C */
-        if (opt->phasshft == ISBOPT_TABLE && isL2C(obs[i].code[1])) {
+        if (opt->phasshft == ISBOPT_TABLE && isL2C(obscode(obs + i, mrtk_sigplan_resolve(&opt->sigplan, obs + i, 1)))) {
             for (j = 0; j < nav->sfts.n; j++) {
                 if (strcmp(nav->sfts.rectyp[j], opt->rectype[0]) == 0) {
                     ydif = nav->sfts.bias[j];
@@ -1035,6 +1070,9 @@ static int test_sys(int sys, int m, int qzsmodear, int code) {
 }
 
 static int check_same_fac(const obsd_t* obs, int ir[][MAXSAT]) {
+    if (ir[0][0] < 0 || ir[1][0] < 0) {
+        return 0; /* a channel without common satellites has no facility */
+    }
     return (obs[ir[0][0]].facility == obs[ir[1][0]].facility);
 }
 
@@ -1083,15 +1121,16 @@ static int valid_zd_sig(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, double*
 
 /* set_init_pb() is created by copying the second half of the udbias_ppp() */
 static void set_init_pb(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, int f, int satj) {
-    int i, j, isat;
+    int i, j, e, isat;
     double offset, lami, cp, pr;
     double* bias;
     bias = zeros(n, 1);
 
     /* estimate approximate phase-bias by phase - code */
     for (i = j = 0, offset = 0.0; i < n; i++) {
-        cp = obs[i].L[f];
-        pr = obs[i].P[f];
+        e = mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, f);
+        cp = obsL(obs + i, e);
+        pr = obsP(obs + i, e);
         lami = sat_lambda(obs[i].sat, f, nav);
         if (cp == 0.0 || pr == 0.0 || lami == 0.0) {
             continue;
@@ -1137,7 +1176,7 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
     int flg = 0, code, ch, sch, pch = 0, samefac = 0, refchgflg, ns_, sati, satj, refsatch, rch;
     int v0, v1, j0, j1, jj, vidx;
     double azeli = 0.0;
-    static int use_ch[NFREQ][MAXSAT], pre_use_ch[NFREQ][MAXSAT];
+    static int use_ch[NFREQ][MAXSAT + 1], pre_use_ch[NFREQ][MAXSAT + 1]; /* indexed by sat (1..MAXSAT) */
     double tow = time2gpst(obs[0].time, NULL);
 
     ns_ = opt->l6mrg ? ns[0] + ns[1] : ns[0];
@@ -1148,7 +1187,7 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
     ecef2pos(rtk->rb, posr);
     memcpy(pre_use_ch, use_ch, sizeof(use_ch));
     for (f = 0; f < NFREQ; f++) {
-        for (i = 0; i < MAXSAT; i++) {
+        for (i = 0; i <= MAXSAT; i++) {
             use_ch[f][i] = -1;
         }
     }
@@ -1195,7 +1234,8 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                 azeli = 0.0;
                 j0 = -1;
                 j1 = -1;
-                for (i = -1, j = 0, flg = 0; j < n; j++) {
+                for (i = -1, j = 0; j < n; j++) {
+                    flg = 0;
                     sati = obs[j].sat;
                     sysi = rtk->ssat[sati - 1].sys;
                     code = rtk->ssat[obs[j].sat - 1].code[f % nf];
@@ -1240,9 +1280,6 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                         }
                         ch = (!v0) ? 1 : 0;
                     }
-                    if (opt->qzsmodear == 2 && opt->posopt[8] && sysi == SYS_QZS) {
-                        continue;
-                    }
 
                     vidx = v0 ? j0 : j1;
                     if (i < 0 || azel[1 + iu[ch][vidx] * 2] >= azeli) {
@@ -1268,14 +1305,13 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
             if (f < nf) {
                 use_ch[f][sati] = 2; /* use_ch=2 means ref sat */
             }
-            if (f < nf && refsat2[NFREQ * 2 * m + NFREQ * 2 + f] != sati &&
-                refsat2[NFREQ * 2 * m + NFREQ * 2 + f] != 0) {
+            if (f < nf && refsat2[NFREQ * 2 * m + f] != sati && refsat2[NFREQ * 2 * m + f] != 0) {
                 trace(NULL, 2, "refsat changed2 %s L%d sat=%2d -> %2d\n", time_str(rtk->sol.time, 0), f % nf + 1,
-                      refsat2[NFREQ * 2 * m + NFREQ * 2 + f], sati);
+                      refsat2[NFREQ * 2 * m + f], sati);
                 refchgflg = 1;
             }
             refsat[NFREQ * 2 * MAXREF * m + NFREQ * 2 * niter + f] = sati;
-            refsat2[NFREQ * 2 * m + NFREQ * 2 + f] = sati;
+            refsat2[NFREQ * 2 * m + f] = sati;
             if (niter > 0) {
                 trace(NULL, 2, "refsat changed %s L%d sat=%2d -> %2d\n", time_str(rtk->sol.time, 0), f % nf + 1,
                       refsat[NFREQ * MAXREF * 2 * m + NFREQ * 2 * (niter - 1) + f],
@@ -1338,6 +1374,9 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
 
                 if (H) {
                     Hi = H + nv * rtk->nx;
+                    for (k = 0; k < rtk->nx; k++) {
+                        Hi[k] = 0.0;
+                    }
                 }
 
                 /* double-differenced residual */
@@ -1422,6 +1461,9 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* dt, const double* x, cons
                 /* set valid data flags */
                 if (f < nf) {
                     rtk->ssat[sati - 1].vsat[f] = rtk->ssat[satj - 1].vsat[f] = 1;
+                    /* the SPP seed can omit satellites that the filter uses; the
+                     * status output lists only those with vs set */
+                    rtk->ssat[sati - 1].vs = rtk->ssat[satj - 1].vs = 1;
                 }
 
                 trace(NULL, 4, "sat=%3d-%3d %s%d v=%13.3f R=%8.6f %8.6f\n", sati, satj, f < nf ? "L" : "P", f % nf + 1,
@@ -1757,6 +1799,7 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
         }
     } else {
         errmsg(rtk, "lambda error (info=%d)\n", info);
+        nb = 0;
     }
     free(D);
     free(y);
@@ -1932,10 +1975,10 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
         for (k = 1; k < nf; k++) {
             qi = 0;
             qj = k;
-            gamma = SQR(lam_carr[qj]) / SQR(lam_carr[qi]);
             if (resp[i * nf + qi] == 0.0 || resp[i * nf + qj] == 0.0) {
                 continue;
             }
+            gamma = SQR(lam_carr[qj]) / SQR(lam_carr[qi]);
             vvf_ = FREQ1 / FREQ2 * (resc[i * nf + qi] - resc[i * nf + qj]) / (1.0 - gamma);
             vv0_ = (gamma * resc[i * nf + qi] - resc[i * nf + qj]) / (gamma - 1.0);
             sig2 = resp[i * nf + qi] > resp[i * nf + qj] ? resp[i * nf + qi] : resp[i * nf + qj];
@@ -2021,12 +2064,11 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
     double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q, *vd;
-    int i, j, k, info = 0, *iv, nn[3 * 2];
+    int i, j, k, info = 0, *iv, nn[NFREQ * 2] = {0};
 
     Q = mat(m, m);
     F = mat(n, m);
     iv = imat(m, 1);
-    nn[0] = nn[1] = nn[2] = nn[3] = 0;
     matcpy(Q, R, m, m);
     matcpy(xp, x, n, 1);
     matmul("NN", n, m, n, 1.0, P, H, 0.0, F); /* Q=H'*P*H+R */
@@ -2120,7 +2162,7 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
     P_ = mat(k, k);
     Pp_ = mat(k, k);
     H_ = mat(k, m);
-    Qp_ = mat(k, k);
+    Qp_ = zeros(k, k); /* stays 0 when every measurement is rejected */
     for (i = 0; i < k; i++) {
         x_[i] = x[ix[i]];
         for (j = 0; j < k; j++) {
@@ -2158,7 +2200,6 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
 }
 /* relative positioning ------------------------------------------------------*/
 extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav) {
-    static gtime_t regularly = {-1, 0.0};
     prcopt_t* opt = &rtk->opt;
     gtime_t time = obs[0].time;
     double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
@@ -2181,14 +2222,16 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
 
     check_vrs_facility(nav, obs, nu, nr, opt->l6mrg);
 
-    regularly = (regularly.time == -1 ? obs[0].time : regularly);
-    if (opt->regularly != 0 && timediff(obs[0].time, regularly) >= (double)opt->regularly) {
+    if (rtk->treset.time == 0) {
+        rtk->treset = obs[0].time;
+    }
+    if (opt->regularly != 0 && fabs(timediff(obs[0].time, rtk->treset)) >= (double)opt->regularly) {
         trace(NULL, 1, "relposvrs(): regularly reset filter, tow=%.1f\n", tow);
         for (i = 0; i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
         rtk->sol.stat = SOLQ_SINGLE;
-        regularly = obs[0].time;
+        rtk->treset = obs[0].time;
         resetfilterflag(nav);
         resetcnt = 0;
         return 0;
@@ -2199,7 +2242,6 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         for (i = NP(opt); i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
-        rtk->sol.stat = SOLQ_FLOAT;
         resetfilterflag(nav);
         stat = SOLQ_FLOAT;
         resetcnt = 0;
@@ -2308,6 +2350,9 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
             matcpy(Pp, rtk->P, rtk->nx, rtk->nx);
             if ((info = filter2(rtk, xp, Pp, Qp, H, v, R, rtk->nx, nv, vflg, 0)) != 0) {
                 trace(NULL, 2, "ppp-rtk filter error %s info=%d\n", time_str(rtk->sol.time, 0), info);
+                if (i == (rtk->opt.niter - 1) && k == (MAXREF - 1)) {
+                    stat = SOLQ_NONE;
+                }
                 continue;
             }
             /* postfit residuals of float solution */
@@ -2504,17 +2549,19 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
             continue;
         }
         for (j = 0; j < nf; j++) {
-            if (obs[i].L[j] == 0.0) {
+            double L = obsL(obs + i, mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + i, j));
+            if (L == 0.0) {
                 continue;
             }
             rtk->ssat[obs[i].sat - 1].pt[obs[i].rcv - 1][j] = obs[i].time;
-            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = obs[i].L[j];
+            rtk->ssat[obs[i].sat - 1].ph[obs[i].rcv - 1][j] = L;
         }
     }
     for (i = 0; i < ns[ch]; i++) {
         for (j = 0; j < nf; j++) {
             /* output snr of rover receiver */
-            rtk->ssat[sat[ch][i] - 1].snr[j] = obs[iu[ch][i]].SNR[j];
+            rtk->ssat[sat[ch][i] - 1].snr[j] =
+                obsSNR(obs + iu[ch][i], mrtk_sigplan_resolve(&rtk->opt.sigplan, obs + iu[ch][i], j));
         }
     }
     for (i = 0; i < MAXSAT; i++) {

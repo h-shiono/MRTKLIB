@@ -6,12 +6,12 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * description : Extracts L6D (CLAS) and/or L6E (MADOCA) raw 250-byte frames
- *               from Septentrio SBF, u-blox UBX or DATAGNSS DGS (QZS-6C /
- *               MA-10P) binary files, writing per-PRN {prefix}.{PRN}.l6d /
- *               .l6e files that mrtk post reads. The signal (L6D/L6E) and PRN
- *               come from the L6 frame header, not from the receiver
- *               container (SBF block ID / Source / SVID, UBX svId / message
- *               type, DGS SVN), see IS-QZSS-L6-008 4.1.2.
+ *               from Septentrio SBF, u-blox UBX, DATAGNSS DGS (QZS-6C / MA-10P)
+ *               or Quectel QGC (LG290P) binary files, writing per-PRN
+ *               {prefix}.{PRN}.l6d / .l6e files that mrtk post reads. The signal
+ *               (L6D/L6E) and PRN come from the L6 frame header, not from the
+ *               receiver container (SBF block ID / Source / SVID, UBX svId /
+ *               message type, DGS SVN), see IS-QZSS-L6-008 4.1.2.
  *
  *               For SBF input it also extracts Galileo HAS pages from
  *               GALRawCNAV blocks (block ID 4024) into a single .has file in
@@ -31,6 +31,7 @@
 #include "mrtklib/mrtk_l6.h"
 #include "mrtklib/mrtk_nav.h"
 #include "mrtklib/mrtk_rcvraw.h"
+#include "mrtklib/mrtk_time.h"
 
 /* byte extraction macros (little-endian, matching RTKLIB convention) */
 #define U1(p) ((uint8_t)(p)[0])
@@ -71,7 +72,7 @@
 #define B2B_MSG_START_BIT 12 /* message offset in NAVBits: PRN(6)+reserved(6) */
 
 /* format type */
-enum { FMT_UNKNOWN = 0, FMT_SBF, FMT_UBX, FMT_DGS };
+enum { FMT_UNKNOWN = 0, FMT_SBF, FMT_UBX, FMT_DGS, FMT_QGC };
 
 /* L6 type */
 enum { L6_D = 0, L6_E = 1 };
@@ -111,6 +112,8 @@ static int b2b_blocks = 0;             /* BDSRawB2b blocks seen */
 static int b2b_crc_fail = 0;           /* CRCPassed == 0 */
 static int b2b_nav_skipped = 0;        /* non-GEO B-CNAV3 nav frames skipped */
 static int b2b_prn_count[MAX_BDS_PRN]; /* per-PRN valid record count */
+static int qgc_has_msgs = 0;           /* QGC HAS messages seen (not written, see process_qgc) */
+static int qgc_b2b_dropped = 0;        /* QGC B2b: no synchronized NAV-TIME yet or service abnormal */
 
 /* ---- output file management ---- */
 
@@ -238,8 +241,12 @@ static void print_b2b_stats(void) {
                 "  (no PPP-B2b corrections found: the GEO satellites that broadcast\n"
                 "   PPP-B2b were not tracked/output in this capture, or are not in -b2b-geo)\n");
     }
-    fprintf(stderr, "  BDSRawB2b blocks: %d, %d CRC-failed, %d B-CNAV3 nav skipped, %d GEO correction records\n",
+    fprintf(stderr, "  PPP-B2b messages read: %d, %d CRC-failed, %d B-CNAV3 nav skipped, %d GEO correction records\n",
             b2b_blocks, b2b_crc_fail, b2b_nav_skipped, b2b_records);
+    if (qgc_b2b_dropped > 0) {
+        fprintf(stderr, "  %d QGC PPP-B2b messages dropped: no synchronized NAV-TIME or service abnormal\n",
+                qgc_b2b_dropped);
+    }
 }
 
 /* ---- SBF L6 extraction ---- */
@@ -366,6 +373,38 @@ static void sbf_extract_has_page(const uint8_t* block) {
 
 /* ---- SBF BeiDou PPP-B2b extraction ---- */
 
+/* write one 72-byte .b2b record (docs/design/bds-b2b.md §5) */
+static void write_b2b_record(int prn, uint32_t tow, uint16_t wnc, const uint8_t* msg) {
+    uint8_t rec[B2B_RECORD_LEN];
+
+    /* open output on first valid message */
+    if (!b2b_fp) {
+        b2b_fp = fopen(b2b_path, "wb");
+        if (!b2b_fp) {
+            fprintf(stderr, "Error: cannot open %s\n", b2b_path);
+            return;
+        }
+    }
+
+    memset(rec, 0, sizeof(rec));
+    rec[0] = tow & 0xFF;
+    rec[1] = (tow >> 8) & 0xFF;
+    rec[2] = (tow >> 16) & 0xFF;
+    rec[3] = (tow >> 24) & 0xFF;
+    rec[4] = wnc & 0xFF;
+    rec[5] = (wnc >> 8) & 0xFF;
+    rec[6] = (uint8_t)prn;
+    rec[7] = 0x01; /* flags bit0 = receiver CRC pass */
+    memcpy(rec + 8, msg, B2B_MSG_LEN);
+
+    if (fwrite(rec, 1, B2B_RECORD_LEN, b2b_fp) != B2B_RECORD_LEN) {
+        fprintf(stderr, "Error: write failed to %s\n", b2b_path);
+        return;
+    }
+    b2b_records++;
+    b2b_prn_count[prn - 1]++;
+}
+
 /**
  * @brief Extract one 72-byte .b2b record from an SBF BDSRawB2b block (4242).
  *
@@ -381,7 +420,6 @@ static void sbf_extract_has_page(const uint8_t* block) {
 static void sbf_extract_b2b_msg(const uint8_t* block) {
     uint8_t bits[64]; /* 512 bits, MSB-first */
     uint8_t msg[B2B_MSG_LEN];
-    uint8_t rec[B2B_RECORD_LEN];
     uint32_t tow;
     uint16_t wnc;
     uint8_t svid, crc_ok;
@@ -434,32 +472,7 @@ static void sbf_extract_b2b_msg(const uint8_t* block) {
         if (b) msg[i >> 3] |= (uint8_t)(1 << (7 - (i & 7)));
     }
 
-    /* open output on first valid message */
-    if (!b2b_fp) {
-        b2b_fp = fopen(b2b_path, "wb");
-        if (!b2b_fp) {
-            fprintf(stderr, "Error: cannot open %s\n", b2b_path);
-            return;
-        }
-    }
-
-    memset(rec, 0, sizeof(rec));
-    rec[0] = tow & 0xFF;
-    rec[1] = (tow >> 8) & 0xFF;
-    rec[2] = (tow >> 16) & 0xFF;
-    rec[3] = (tow >> 24) & 0xFF;
-    rec[4] = wnc & 0xFF;
-    rec[5] = (wnc >> 8) & 0xFF;
-    rec[6] = (uint8_t)prn;
-    rec[7] = 0x01; /* flags bit0 = receiver CRC pass */
-    memcpy(rec + 8, msg, B2B_MSG_LEN);
-
-    if (fwrite(rec, 1, B2B_RECORD_LEN, b2b_fp) != B2B_RECORD_LEN) {
-        fprintf(stderr, "Error: write failed to %s\n", b2b_path);
-        return;
-    }
-    b2b_records++;
-    b2b_prn_count[prn - 1]++;
+    write_b2b_record(prn, tow, wnc, msg);
 }
 
 static int process_sbf(FILE* fp) {
@@ -640,6 +653,88 @@ static int process_dgs(FILE* fp) {
     return 0;
 }
 
+/* ---- Quectel QGC (LG290P) ---- */
+
+/*
+ * The LG290P port mixes NMEA, RTCM3 and QGC frames. A QGC candidate that fails
+ * the header or checksum check is dropped one byte at a time, so a frame
+ * starting inside it is still found. The raw messages carry no time; PPP-B2b
+ * records take the latest synchronized NAV-TIME. HAS arrives as an already
+ * Reed-Solomon decoded message, which the page records of .has cannot hold,
+ * so it is only counted.
+ */
+static int process_qgc(FILE* fp) {
+    static uint8_t buf[4096];
+    gtime_t t = {0};
+    uint32_t tow = 0;
+    int n = 0, len, c, week = 0, time_ok = 0, eof = 0;
+
+    while (!eof || n > 0) {
+        while (!eof && n < (int)sizeof(buf)) {
+            if ((c = fgetc(fp)) == EOF) {
+                eof = 1;
+                break;
+            }
+            buf[n++] = (uint8_t)c;
+            if ((len = qgc_frame_len(buf, n)) < 0 || (len > 0 && n >= len)) {
+                break;
+            }
+        }
+        if (n == 0) {
+            break;
+        }
+        len = qgc_frame_len(buf, n);
+        if (len == 0 || len > n) {
+            if (!eof) {
+                continue;
+            }
+            len = -1; /* truncated frame at the end of the file */
+        }
+        if (len < 0 || !qgc_frame_ok(buf, len)) {
+            memmove(buf, buf + 1, --n);
+            continue;
+        }
+        if (buf[2] == 0x08 && buf[3] == 0x21) { /* NAV-TIME */
+            if ((time_ok = qgc_navtime(buf + QGC_HDR_LEN, &t))) {
+                tow = (uint32_t)(time2gpst(t, &week) * 1000.0 + 0.5);
+            }
+        } else if (buf[2] == 0x0A && buf[3] == 0xB6) { /* QZSS L6 */
+            int rs = buf[QGC_HDR_LEN + 6] & 3;
+            if (rs == 1 || rs == 2) {
+                write_frame(buf + QGC_HDR_LEN + 24);
+            } else {
+                total_skipped++;
+            }
+        } else if (buf[2] == 0x0A && buf[3] == 0xB2) { /* PPP-B2b */
+            int prn = buf[QGC_HDR_LEN + 5];
+            b2b_blocks++;
+            if (b2b_enable && prn >= 1 && prn <= MAX_BDS_PRN) {
+                if (!is_bdsgeo(prn)) {
+                    b2b_nav_skipped++;
+                } else if (!time_ok || (buf[QGC_HDR_LEN + 6] & 0x20)) { /* as the stream decoder */
+                    qgc_b2b_dropped++;
+                } else {
+                    uint8_t msg[B2B_MSG_LEN];
+                    memcpy(msg, buf + QGC_HDR_LEN + 24, B2B_MSG_LEN);
+                    msg[B2B_MSG_LEN - 1] &= 0xFC;
+                    write_b2b_record(prn, tow, (uint16_t)week, msg);
+                }
+            }
+        } else if (buf[2] == 0x0A && buf[3] == 0xE6) { /* Galileo HAS */
+            qgc_has_msgs++;
+        }
+        memmove(buf, buf + len, n - len);
+        n -= len;
+    }
+    if (qgc_has_msgs > 0) {
+        fprintf(stderr,
+                "\nGalileo HAS: %d decoded messages in the QGC stream, not written\n"
+                "  (.has holds encoded pages; use mrtk run with format = \"qgc\")\n",
+                qgc_has_msgs);
+    }
+    return 0;
+}
+
 /* ---- format detection ---- */
 
 static int detect_format(const char* path) {
@@ -648,6 +743,7 @@ static int detect_format(const char* path) {
     if (!strcasecmp(ext, ".sbf")) return FMT_SBF;
     if (!strcasecmp(ext, ".ubx")) return FMT_UBX;
     if (!strcasecmp(ext, ".dgs")) return FMT_DGS;
+    if (!strcasecmp(ext, ".qgc")) return FMT_QGC;
     return FMT_UNKNOWN;
 }
 
@@ -663,14 +759,14 @@ static const mrtk_optmap_t opt_aliases[] = {
 
 static void print_usage(void) {
     static const char* lines[] = {
-        "mrtk l6extract: extract QZSS L6 / Galileo HAS / BeiDou PPP-B2b from SBF/UBX/DGS files",
+        "mrtk l6extract: extract QZSS L6 / Galileo HAS / BeiDou PPP-B2b from SBF/UBX/DGS/QGC files",
         "",
         "Usage: mrtk l6extract [OPTIONS] [FILE]",
         "",
         "Options:",
-        "  -in, --input  FILE     Input SBF, UBX or DGS binary file (required)",
-        "  -r   FORMAT            Receiver format: sbf, ubx, dgs (auto-detect",
-        "                         from the extension .sbf / .ubx / .dgs)",
+        "  -in, --input  FILE     Input SBF, UBX, DGS or QGC binary file (required)",
+        "  -r   FORMAT            Receiver format: sbf, ubx, dgs, qgc (auto-detect",
+        "                         from the extension .sbf / .ubx / .dgs / .qgc)",
         "  -o,  --output PREFIX   Output file prefix                  [\"l6\"]",
         "  -l6d                   Extract L6D frames only (CLAS, MADOCA iono)",
         "  -l6e                   Extract L6E frames only (MADOCA, QZNMA)",
@@ -694,7 +790,12 @@ static void print_usage(void) {
         "  {input-basename}.b2b          BeiDou PPP-B2b messages from SBF BDSRawB2b",
         "                                (block 4242), 72-byte records per",
         "                                docs/design/bds-b2b.md §5, all GEO PRNs",
-        "                                in one file. SBF input only; on by default.",
+        "                                in one file. SBF (block 4242) or QGC",
+        "                                (QGC-RAW-PPPB2B, time from NAV-TIME)",
+        "                                input; on by default.",
+        "",
+        "QGC (Quectel LG290P) input: the port may mix NMEA, RTCM3 and QGC; only",
+        "  the QGC frames are read. Enable NAV-TIME (0x08 0x21) for the .b2b times.",
         "",
         "Examples:",
         "  mrtk l6extract --input rover.sbf --output session1",
@@ -729,6 +830,8 @@ int mrtk_l6extract(int argc, char** argv) {
                 fmt = FMT_UBX;
             else if (!strcasecmp(argv[i], "dgs"))
                 fmt = FMT_DGS;
+            else if (!strcasecmp(argv[i], "qgc"))
+                fmt = FMT_QGC;
             else {
                 fprintf(stderr, "Error: unknown format '%s'\n", argv[i]);
                 return 1;
@@ -778,7 +881,7 @@ int mrtk_l6extract(int argc, char** argv) {
     if (fmt == FMT_UNKNOWN) {
         fmt = detect_format(infile);
         if (fmt == FMT_UNKNOWN) {
-            fprintf(stderr, "Error: cannot determine format from '%s'. Use -r sbf|ubx|dgs\n", infile);
+            fprintf(stderr, "Error: cannot determine format from '%s'. Use -r sbf|ubx|dgs|qgc\n", infile);
             return 1;
         }
     }
@@ -789,7 +892,11 @@ int mrtk_l6extract(int argc, char** argv) {
         return 1;
     }
 
-    fprintf(stderr, "l6extract: %s (%s)\n", infile, fmt == FMT_SBF ? "SBF" : fmt == FMT_UBX ? "UBX" : "DGS");
+    fprintf(stderr, "l6extract: %s (%s)\n", infile,
+            fmt == FMT_SBF   ? "SBF"
+            : fmt == FMT_UBX ? "UBX"
+            : fmt == FMT_DGS ? "DGS"
+                             : "QGC");
 
     /* HAS output path: <input-basename>.has (only SBF carries GALRawCNAV) */
     if (has_enable && fmt == FMT_SBF) {
@@ -805,8 +912,8 @@ int mrtk_l6extract(int argc, char** argv) {
         has_enable = 0;
     }
 
-    /* PPP-B2b output path: <input-basename>.b2b (only SBF carries BDSRawB2b) */
-    if (b2b_enable && fmt == FMT_SBF) {
+    /* PPP-B2b output path: <input-basename>.b2b (only SBF and QGC carry PPP-B2b) */
+    if (b2b_enable && (fmt == FMT_SBF || fmt == FMT_QGC)) {
         const char* base = strrchr(infile, '/');
         const char* dot;
         base = base ? base + 1 : infile;
@@ -821,6 +928,8 @@ int mrtk_l6extract(int argc, char** argv) {
 
     if (fmt == FMT_SBF) {
         process_sbf(fp);
+    } else if (fmt == FMT_QGC) {
+        process_qgc(fp);
     } else if (fmt == FMT_UBX) {
         process_ubx(fp);
     } else {

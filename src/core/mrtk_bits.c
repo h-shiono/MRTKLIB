@@ -134,12 +134,14 @@ extern void setbitu(uint8_t* buff, int pos, int len, uint32_t data) {
     }
 }
 extern void setbits(uint8_t* buff, int pos, int len, int32_t data) {
+    uint32_t u = (uint32_t)data;
+
     if (data < 0) {
-        data |= 1 << (len - 1);
+        u |= 1u << (len - 1);
     } else {
-        data &= ~(1 << (len - 1)); /* set sign bit */
+        u &= ~(1u << (len - 1)); /* set sign bit */
     }
-    setbitu(buff, pos, len, (uint32_t)data);
+    setbitu(buff, pos, len, u);
 }
 
 /*============================================================================

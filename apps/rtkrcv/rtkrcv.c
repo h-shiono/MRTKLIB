@@ -68,6 +68,7 @@
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -238,7 +239,7 @@ static const char* pathopts[] = {/* path options help */
 #define OSTOPT "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,5:ntripsvr,9:ntripcas,10:udpsvr,11:udpcli"
 #define FMTOPT                                                                                                     \
     "0:rtcm2,1:rtcm3,2:oem4,3:oem3,4:ubx,5:ss2,6:hemis,7:skytraq,8:javad,9:nvs,10:binex,11:rt17,12:sbf,14:sp3,20:" \
-    "stat,21:l6e,22:clas,23:dgs"
+    "stat,21:l6e,22:clas,23:dgs,24:qgc"
 #define NMEOPT "0:off,1:latlon,2:single"
 #define SOLOPT "0:llh,1:xyz,2:enu,3:nmea,4:stat"
 #define MSGOPT "0:all,1:rover,2:base,3:corr"
@@ -518,8 +519,8 @@ static int startsvr(vt_t* vt) {
 
     trace(NULL, 3, "startsvr:\n");
 
-    /* rtksvrstart() refuses a running server, but only after the slot tables,
-     * antennas and DCBs below are replaced under the running decoders */
+    /* rtksvrstart() refuses a running server, but only after the antennas and
+     * DCBs below are replaced under the running decoders */
     if (svr->state) {
         trace(NULL, 2, "rtk server start error (server already started)\n");
         vt_printf(vt, "rtk server start error (server already started)\n");
@@ -572,16 +573,17 @@ static int startsvr(vt_t* vt) {
     pos[2] = nmeapos[2];
     pos2ecef(pos, npos);
 
-    /* observation slot tables, as in mrtk post: the signals list or pppsig
-     * (#184; not for igs, #135), rebuilt from the defaults on every start
-     * (#186), and for qzs-clas the claslib slot layout the CLAS engines
-     * address (#535). Before the antenna / DCB files and the decoders. The nf
-     * and frequency pair it derives go to the server only; the shell options
-     * keep what the configuration says (save, restart). */
+    /* signal plan (observation slot layout), as in mrtk post: the signals list
+     * or pppsig (#184; not for igs, #135), built from the defaults on every
+     * start (#186), and for ppp-rtk / vrs-rtk the claslib slot layout the CLAS
+     * engines address (#535, chosen from the mode, #606). rtksvrstart() hands
+     * it to the solver and the decoders (#600). The nf and frequency pair it
+     * derives go to the server only; the shell options keep what the
+     * configuration says (save, restart). */
     nf0 = prcopt.nf;
     frq0[0] = prcopt.posopt[10];
     frq0[1] = prcopt.posopt[12];
-    mrtk_apply_obsdef(&prcopt, MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS);
+    mrtk_apply_obsdef(&prcopt, MRTK_OBSDEF_PPPSIG);
 
     /* read antenna file */
     readant(vt, &prcopt, &svr->nav);
@@ -1277,9 +1279,9 @@ static void prstream(vt_t* vt) {
     const char* ch[] = {"input1", "input2", "input3", "output1", "output2", "log1", "log2", "log3", "monitor"};
     const char* type[] = {"-",   "serial", "file",     "tcpsvr", "tcpcli", "ntripsvr", "ntripcli",
                           "ftp", "http",   "ntripcas", "udpsvr", "udpcli", ""};
-    const char* fmt[] = {"rtcm2", "rtcm3", "oem4",  "oem3", "ubx",  "ss2", "hemis", "skytreq",
-                         "javad", "nvs",   "binex", "rt17", "sbf",  "",    "sp3",   "",
-                         "",      "",      "",      "",     "stat", "l6e", "clas",  "dgs"};
+    const char* fmt[] = {"rtcm2", "rtcm3", "oem4", "oem3", "ubx",  "ss2", "hemis", "skytreq", "javad",
+                         "nvs",   "binex", "rt17", "sbf",  "",     "sp3", "",      "",        "",
+                         "",      "",      "stat", "l6e",  "clas", "dgs", "qgc"};
     const char* sol[] = {"llh", "xyz", "enu", "nmea", "stat", "-"};
     stream_t stream[9];
     uint64_t inb[9], outb[9];
@@ -1701,6 +1703,8 @@ static void cmd_load(char** args, int narg, vt_t* vt) {
 /* save command --------------------------------------------------------------*/
 static void cmd_save(char** args, int narg, vt_t* vt) {
     char file[MAXSTR] = "", comment[256], s[64];
+    opt_t* opts;
+    int n1, n2, ret;
 
     trace(NULL, 3, "cmd_save:\n");
 
@@ -1715,7 +1719,22 @@ static void cmd_save(char** args, int narg, vt_t* vt) {
     time2str(utc2gpst(timeget()), s, 0);
     sprintf(comment, "%s options (%s, %s ver.%s)", PRGNAME, s, MRTKLIB_SOFTNAME, MRTKLIB_VERSION_STRING);
     setsysopts(&prcopt, solopt, &filopt);
-    if (!saveopts(file, "w", comment, rcvopts) || !saveopts(file, "a", NULL, sysopts)) {
+
+    /* rcvopts and sysopts in one table, one write: a TOML file cannot be
+     * appended to (#342) */
+    for (n1 = 0; *rcvopts[n1].name; n1++) {
+    }
+    for (n2 = 0; *sysopts[n2].name; n2++) {
+    }
+    if (!(opts = (opt_t*)calloc(n1 + n2 + 1, sizeof(opt_t)))) {
+        vt_printf(vt, "options save error: %s\n", file);
+        return;
+    }
+    memcpy(opts, rcvopts, n1 * sizeof(opt_t));
+    memcpy(opts + n1, sysopts, (n2 + 1) * sizeof(opt_t)); /* with the terminator */
+    ret = saveopts(file, "w", comment, opts);
+    free(opts);
+    if (!ret) {
         vt_printf(vt, "options save error: %s\n", file);
         return;
     }
@@ -2156,18 +2175,10 @@ int mrtk_run(int argc, char** argv) {
         }
     }
 
-    /* heap-allocate rtksvr_t (~51 MB) to avoid BSS bloat */
-    svr = (rtksvr_t*)calloc(1, sizeof(rtksvr_t));
-    if (!svr) {
-        fprintf(stderr, "error: rtksvr_t allocation failed\n");
-        return -1;
-    }
-
     /* Initialize MRTKLIB runtime context */
     ctx = mrtk_ctx_create();
     if (!ctx) {
         fprintf(stderr, "error: MRTKLIB context allocation failed\n");
-        free(svr);
         return -1;
     }
     g_mrtk_ctx = ctx;
@@ -2176,8 +2187,6 @@ int mrtk_run(int argc, char** argv) {
         fprintf(stderr, "error: MRTKLIB legacy context allocation failed\n");
         mrtk_ctx_destroy(ctx);
         g_mrtk_ctx = NULL;
-        free(svr);
-        svr = NULL;
         return -1;
     }
 
@@ -2185,8 +2194,15 @@ int mrtk_run(int argc, char** argv) {
         traceopen(ctx, TRACEFILE);
         tracelevel(ctx, trace);
     }
-    /* initialize rtk server and monitor port */
-    rtksvrinit(svr);
+    /* rtk server (~51 MB) on the heap, and monitor port */
+    if (!(svr = rtksvrnew())) {
+        fprintf(stderr, "error: rtksvr_t allocation failed\n");
+        traceclose(ctx);
+        mrtk_context_free(g_mrtk_legacy_ctx);
+        g_mrtk_ctx = NULL;
+        mrtk_ctx_destroy(ctx);
+        return -1;
+    }
     strinit(&moni);
 
     /* load options file */
@@ -2235,6 +2251,7 @@ int mrtk_run(int argc, char** argv) {
             mrtk_context_free(g_mrtk_legacy_ctx);
             g_mrtk_ctx = NULL;
             mrtk_ctx_destroy(ctx);
+            rtksvrfree(svr);
             free(svr);
             svr = NULL;
             return -1;
@@ -2253,6 +2270,7 @@ int mrtk_run(int argc, char** argv) {
             mrtk_context_free(g_mrtk_legacy_ctx);
             g_mrtk_ctx = NULL;
             mrtk_ctx_destroy(ctx);
+            rtksvrfree(svr);
             free(svr);
             svr = NULL;
             return -1;
@@ -2312,6 +2330,7 @@ int mrtk_run(int argc, char** argv) {
     mrtk_context_free(g_mrtk_legacy_ctx);
     g_mrtk_ctx = NULL;
     mrtk_ctx_destroy(ctx);
+    rtksvrfree(svr);
     free(svr);
     svr = NULL;
     return 0;

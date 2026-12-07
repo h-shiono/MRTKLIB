@@ -8,7 +8,7 @@
 
 /* expath() */
 static void utest11(const char* path) {
-    char s[32][256], *paths[32];
+    char s[32][1024], *paths[32];
     int i, n;
     for (i = 0; i < 32; i++) paths[i] = s[i];
     n = expath(path, paths, 32);
@@ -35,6 +35,25 @@ void utest1(void) {
     utest11("c:\\*");
     utest11("c:\\windows*");
     utest11("c:\\windows\\*");
+}
+/* expath(): a result that does not fit in 1024 bytes is left out */
+static void utest_expath_long(void) {
+    char path[1100], s[1][1025], *paths[1];
+    int i, n, len;
+
+    paths[0] = s[0];
+    for (len = 1014; len <= 1016; len += 2) {
+        for (i = 0; i < len; i += 2) {
+            path[i] = '.';
+            path[i + 1] = '/';
+        }
+        strcpy(path + len, "t_misc.c");
+        s[0][1024] = 'x';
+        n = expath(path, paths, 1);
+        assert(n == (len + 8 < 1024 ? 1 : 0));
+        assert(s[0][1024] == 'x');
+    }
+    printf("%s utest_expath_long : OK\n", __FILE__);
 }
 /* reppath() */
 void utest2(void) {
@@ -222,6 +241,7 @@ void utest4(void) {
 }
 int main(void) {
     utest1();
+    utest_expath_long();
     utest2();
     utest3();
     utest4();

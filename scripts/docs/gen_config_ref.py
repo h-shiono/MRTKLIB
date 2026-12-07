@@ -117,9 +117,13 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. "
         '`["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J2L"]`). When set it is the **authoritative** '
         "signal selection: it overrides `frequency` / the `[signals]` presets, derives the number of "
-        "frequencies, **and** selects which observation code occupies each band's slot during real-time raw "
-        "decoding (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` "
-        "receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). List **every** band you "
+        "frequencies, **and**, when `mrtk run` decodes Septentrio SBF, selects which observation code occupies "
+        "each band's slot (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy "
+        "`-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF "
+        "decoder keeps **only** the listed code on a configured band and drops the others, so list the code the "
+        "receiver outputs: Septentrio outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 "
+        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do "
+        "not filter by the listed code. List **every** band you "
         'want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 '
         "(single-frequency). A constellation you omit entirely keeps its default signal selection.",
     ),
@@ -185,10 +189,6 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Enable partial ambiguity resolution (fix a satellite subset).",
     ),
     "pos1-posopt8": ("PPP-RTK, VRS", "Apply relativistic Shapiro time delay correction."),
-    "pos1-posopt9": (
-        "PPP-RTK, VRS",
-        "Exclude QZS satellites from reference satellite selection in DD processing.",
-    ),
     "pos1-posopt10": (
         "PPP-RTK, VRS",
         "Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections.",
@@ -223,7 +223,10 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "pos2-gpsarmode": ("RTK", "GPS AR mode for GLONASS fix-and-hold second pass."),
     "pos2-gloarmode": ("RTK", "GLONASS ambiguity resolution mode."),
     "pos2-bdsarmode": ("RTK, PPP-RTK", "BDS ambiguity resolution enable/disable."),
-    "pos2-qzsarmode": ("PPP-RTK, VRS", "QZS ambiguity resolution mode."),
+    "pos2-qzsarmode": (
+        "PPP-RTK, VRS",
+        "Fix QZS ambiguities. When off, they stay float and the QZS observations are still used.",
+    ),
     "pos2-bds3igso": (
         "PPP",
         "BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first "
@@ -246,7 +249,10 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos2-arthres5": ("RTK", "Adaptive lower clamp for the AR ratio threshold."),
     "pos2-arthres6": ("RTK", "Adaptive upper clamp for the AR ratio threshold."),
-    "pos2-aralpha": ("PPP-RTK, VRS", "AR significance level (ILS success rate)."),
+    "pos2-aralpha": (
+        "PPP-RTK, VRS",
+        "Significance level of the AR ratio test. A lower level needs a higher ratio to fix. Default: `5%`.",
+    ),
     "pos2-arelmask": (
         "RTK, PPP-RTK, VRS",
         "Minimum satellite elevation for AR participation (degrees).",
@@ -350,7 +356,7 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     # ── slip_detection ───────────────────────────────────────────────────────
     "pos2-slipthres": (
         "RTK, PPP, PPP-RTK, VRS",
-        "Geometry-free (LG) cycle slip detection threshold (m).",
+        "Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled.",
     ),
     "pos2-thresdop": (
         "RTK, PPP, PPP-RTK",
@@ -549,7 +555,11 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Write the CLAS L6 source as the NMEA GGA station id: P1*100 + P2*10 + F, "
         "P1/P2 = L6 PRN - 192 of channel 1/2 (0: none), F = facility + 1 (9: channels differ). On by default.",
     ),
-    "out-outstat": ("PP", "Solution status output level."),
+    "out-outstat": (
+        "PP",
+        "Solution status output level (`residual` adds the `$SAT` records; their last field is the "
+        "observation code used, where the engine records it). `mrtk run` takes the level as `-r LEVEL`.",
+    ),
     # ── files ────────────────────────────────────────────────────────────────
     "file-satantfile": (
         "All",
@@ -807,7 +817,12 @@ def main() -> int:
                 "signal-selection surface (no per-code control, no GLONASS entry). Prefer "
                 "[`[positioning].signals`](#positioning) for new configurations; when `signals` is set it "
                 "overrides this section. GLONASS L2 code selection (e.g. L2C/A vs L2P) can only be expressed "
-                "via `[positioning].signals`."
+                "via `[positioning].signals`. Without it, GLONASS L2 is L2C/A first, L2P otherwise, in the "
+                "RINEX reader (per file, from the header), RTCM3 MSM (per message) and the SBF / NovAtel / "
+                "Javad / BINEX decoders (per satellite and epoch; a GLONASS L2 code listed in `signals` takes precedence) "
+                "([#665](https://github.com/h-shiono/MRTKLIB/issues/665)). `mrtk run` has no key for receiver "
+                "options, so the legacy `-RL2P` (L2P first) applies to `mrtk convert -ro` and `mrtk relay -opt` "
+                "only; in real time, list `R2P` in a full `signals` list instead."
             )
             lines.append("")
         lines.append("| TOML Key | Type | Modes | Description |")
@@ -917,7 +932,7 @@ def main() -> int:
     )
     lines.append("| `path` | string | Stream path (serial device, file path, or URL) |")
     lines.append(
-        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |"
+        "| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` · `qgc` |"
     )
     lines.append("| `nmeareq` | boolean | Send NMEA position request to stream |")
     lines.append("| `nmealat` | float | NMEA request latitude (degrees) |")

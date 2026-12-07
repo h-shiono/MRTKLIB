@@ -322,8 +322,8 @@ typedef struct {                                /* CSSR main decoder state */
     int l6facility;                             /* L6 facility */
     ssrn_t ssrn[CSSR_MAX_NET];                  /* per-network correction data */
     int si_cnt;                                 /* service information count */
-    int si_sz;                                  /* service information size */
-    uint64_t si_data[4];                        /* service information data */
+    int si_sz;                                  /* service information data size: 40-bit blocks - 1 */
+    uint64_t si_data[4];                        /* service information data, si_sz + 1 blocks */
 } cssr_t;
 
 /*============================================================================
@@ -423,17 +423,22 @@ typedef struct {
     uint8_t discnt[MAXSAT][MAXCODE]; /* phase discontinuity indicators (CLAS_DISC_*) */
 } clas_bias_bank_t;
 
-/** Troposphere/ionosphere grid ring buffer entry */
+/** Troposphere/ionosphere grid ring buffer entry.
+ *
+ * prn[] and iono[] hold the satellite list of a grid point in message order
+ * (index 0 .. satnum-1), as ssrn_t.sat[] / .stec[] do: their last dimension is
+ * the list length, not the satellite number. clas_latest_trop_t is indexed by
+ * satellite number and keeps MAXSAT. */
 typedef struct {
-    int use;                                            /* in-use flag */
-    gtime_t time;                                       /* epoch time */
-    int gridnum[CLAS_MAX_NETWORK];                      /* grid point count per network */
-    double gridpos[CLAS_MAX_NETWORK][CLAS_MAX_GP][3];   /* grid positions */
-    double total[CLAS_MAX_NETWORK][CLAS_MAX_GP];        /* trop total delay (m) */
-    double wet[CLAS_MAX_NETWORK][CLAS_MAX_GP];          /* trop wet delay (m) */
-    int satnum[CLAS_MAX_NETWORK][CLAS_MAX_GP];          /* sat count per GP */
-    int prn[CLAS_MAX_NETWORK][CLAS_MAX_GP][MAXSAT];     /* sat availability */
-    double iono[CLAS_MAX_NETWORK][CLAS_MAX_GP][MAXSAT]; /* STEC per GP (m) */
+    int use;                                                       /* in-use flag */
+    gtime_t time;                                                  /* epoch time */
+    int gridnum[CLAS_MAX_NETWORK];                                 /* grid point count per network */
+    double gridpos[CLAS_MAX_NETWORK][CLAS_MAX_GP][3];              /* grid positions */
+    double total[CLAS_MAX_NETWORK][CLAS_MAX_GP];                   /* trop total delay (m) */
+    double wet[CLAS_MAX_NETWORK][CLAS_MAX_GP];                     /* trop wet delay (m) */
+    int satnum[CLAS_MAX_NETWORK][CLAS_MAX_GP];                     /* sat count per GP */
+    int prn[CLAS_MAX_NETWORK][CLAS_MAX_GP][CSSR_MAX_LOCAL_SV];     /* satellite of each list entry */
+    double iono[CLAS_MAX_NETWORK][CLAS_MAX_GP][CSSR_MAX_LOCAL_SV]; /* STEC of each list entry (m) */
 } clas_trop_bank_t;
 
 /** Latest troposphere/STEC state (non-ring-buffer, single instance) */
@@ -890,6 +895,12 @@ void clas_l6seq_free(clas_l6seq_t* seq);
 
 /**
  * @brief Initialize bank control for a channel.
+ *
+ * Clears every ring buffer of the channel, whatever it held, and resets the
+ * facility (-1: none yet), the network separation, the ring indices and the
+ * fast-fix flags. clas_ctx_init() does not need it for the banks it has just
+ * allocated.
+ *
  * @param[in,out] ctx  CLAS context
  * @param[in]     ch   Channel index
  */
@@ -1319,9 +1330,12 @@ int clas_osr_corrmeas(const obsd_t* obs, nav_t* nav, const double* pos, const do
  * @param[in] code   Observation code (CODE_???)
  * @param[in] pbias  Phase biases of the satellite indexed by signal mode - 1
  *                   (nav->ssr_ch[ch][sat-1].pbias)
+ * @param[in] plan   Signal plan of the solver (nav->sigplan), for the band of
+ *                   a code
  * @return CLAS signal mode (CODE_???) indexing ssr_t pbias/cbias/discnt, 0 if none
  */
-int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias);
+int clas_osr_bias_smode(const clas_corr_t* corr, int sat, uint8_t code, const double* pbias,
+                        const mrtk_sigplan_t* plan);
 
 /**
  * @brief Initialize OSR conversion context.

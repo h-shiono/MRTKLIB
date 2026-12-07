@@ -21,7 +21,10 @@
 
 [positioning]
 mode = "ppp-rtk"                                                   # (9:ppp-rtk)
-signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2X"]
+# QZSS L2C as the receivers of the captures (TOPCON CR-G5 / mosaic-CLAS) output
+# it: L2C(L), 2L. With "J2X" the SBF decoder of mrtk run dropped it while the
+# RINEX reader of mrtk post fell back to 2L (#603, #189).
+signals = ["G1C", "G2W", "E1C", "E5Q", "E7Q", "J1C", "J5Q", "J2L"]
 solution_type = "forward"                                          # (0:forward)
 elevation_mask = 15.0                                              # (deg)
 dynamics = true                                                    # kinematic
@@ -49,7 +52,6 @@ raim_fde = true
 iono_compensation = "meas"
 partial_ar = true
 shapiro_delay = true
-exclude_qzs_ref = true
 no_phase_bias_adj = false
 tidal_correction = "solid+otl-clasgrid+pole"
 

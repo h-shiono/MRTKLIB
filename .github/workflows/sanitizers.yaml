@@ -1,0 +1,239 @@
+# Sanitizer and coverage builds (#298). Separate from build.yaml so the fast
+# default build stays the merge gate: these jobs are slower and are not
+# required checks.
+name: Sanitizers and coverage
+
+on:
+  # Pull requests run on the pull_request event only; a push runs CI on the
+  # integration branches alone, so a PR branch is not built twice per commit.
+  push:
+    branches: [main, develop]
+  pull_request:
+    # Documentation-only changes build and test nothing. Not on format.yaml:
+    # `format` is the required check, and a skipped workflow never reports.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'mkdocs.yml'
+      - '.claude/**'
+      - 'LICENSE'
+      - 'CITATION.cff'
+  workflow_dispatch:
+
+# A new push to a PR cancels its older run. Every other run has a group of its
+# own: a shared group would drop a waiting develop / main run when the next
+# merge queues (every merge must keep its result), and a waiting manual run
+# when the same commit is dispatched again.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Six shards in parallel, each with its own build: together they are every
+  # test once. "vrs" and "other" split the non-real-time tests by the `vrs`
+  # label, "realtime" holds the `realtime` label; a check and the run it reads
+  # carry the same label, so no check loses its producer. Each of the three is
+  # cut in two by a name regex: half a takes the names that match (-R), half b
+  # the rest (-E), so a new test always lands in some half. A check is named
+  # after its run, so the two stay in one half and a run is not repeated in the
+  # other half as a fixture of its check. The regexes balance the summed test
+  # times of the asan run on develop 4a27bc81 (2026-12-07, 4 vCPU): vrs 1460 /
+  # 1689 s, other 2098 / 1987 s, realtime 1993 / 2115 s, where the unsplit
+  # shards took 970 to 1030 s of wall time. Rebalance when a half grows: the
+  # summed time over -j4 is about its wall time.
+  asan-ubsan:
+    name: asan-ubsan (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: vrs-a
+            select: -L vrs -LE realtime -R "$SPLIT_VRS"
+          - name: vrs-b
+            select: -L vrs -LE realtime -E "$SPLIT_VRS"
+          - name: other-a
+            select: -LE "vrs|realtime" -R "$SPLIT_OTHER"
+          - name: other-b
+            select: -LE "vrs|realtime" -E "$SPLIT_OTHER"
+          - name: realtime-a
+            select: -L realtime -R "$SPLIT_REALTIME"
+          - name: realtime-b
+            select: -L realtime -E "$SPLIT_REALTIME"
+
+    env:
+      SPLIT_VRS: claslib_vrs_rtk_(2ch|slip|l1cl5|interval)|claslib_ssr2obs_l1cl5
+      SPLIT_OTHER: ^claslib_(vrs|ppp_rtk_(2ch|l6mrg|2023|l1cl5|st12|health|slip|regularly))
+      SPLIT_REALTIME: rtkrcv_rt_clas_(2ch|sf1gap)|rtkrcv_has|rtkrcv_handover|post_handover
+      # Every report is fatal (-fno-sanitize-recover=all in the asan preset)
+      # and also written to san-logs/, so a report from a process that a test
+      # wrapper runs without checking its exit status still fails the job.
+      ASAN_OPTIONS: detect_leaks=1:log_path=${{ github.workspace }}/san-logs/asan
+      UBSAN_OPTIONS: print_stacktrace=1:log_path=${{ github.workspace }}/san-logs/ubsan
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install Python dependencies
+      run: pip install numpy
+
+    # Some ASan runtimes crash at start-up ("DEADLYSIGNAL") when the kernel
+    # randomises mmap with 32 bits; 28 is safe for every runtime.
+    - name: Limit mmap randomisation
+      run: sudo sysctl vm.mmap_rnd_bits=28
+
+    # Internal LU solver, as in build.yaml (#302).
+    - name: Configure
+      run: cmake --preset asan -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+
+    - name: Build
+      run: cmake --build build-asan -j4
+
+    # ctest adds the setup tests of a required fixture to a selection, but not
+    # a test named in DEPENDS: that only orders tests that are both selected.
+    # A test whose DEPENDS producer is in another shard reads a missing file,
+    # so fail here, naming the pair. Cleanup tests are skipped (their DEPENDS
+    # lists every test for ordering only).
+    - name: Check the shard holds every DEPENDS producer
+      run: |
+        all=$(ctest --test-dir build-asan -N --show-only=json-v1 | jq -c '[.tests[].name]')
+        miss=$(ctest --test-dir build-asan -N --show-only=json-v1 ${{ matrix.select }} | jq -r --argjson all "$all" '
+          [.tests[] | {name, p: ((.properties // []) | map({(.name): .value}) | add // {})}] as $t
+          | ($t | map(.name)) as $sel
+          | $t[] | select(.p.FIXTURES_CLEANUP == null) | .name as $n
+          | (.p.DEPENDS // [])[] | select(. as $d | ($all | index($d)) and ($sel | index($d) | not))
+          | "\($n) depends on \(.), which is not in this shard"')
+        if [ -n "$miss" ]; then echo "$miss"; echo "::error::DEPENDS producer outside the shard; adjust SPLIT_*"; exit 1; fi
+        echo "every DEPENDS producer is in this shard"
+
+    - name: Cache test datasets
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mrtklib-data
+        key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+    - name: Run tests
+      if: ${{ !startsWith(matrix.name, 'realtime') }}
+      run: |
+        mkdir -p san-logs
+        ctest --test-dir build-asan --output-on-failure -j4 ${{ matrix.select }}
+
+    # Real-time replays (#671 S1): the verdict is the sanitizer report alone
+    # (the report check below). The replays pace against the wall clock, so their epoch and
+    # fix gates are not valid on a loaded runner under the sanitizers: a
+    # failed gate is a warning. handle_segv=2 keeps the sanitizer's SIGSEGV
+    # handler in place of the one `mrtk run` installs, so an invalid access
+    # is written to san-logs/ instead of ending the replay without a report.
+    - name: Run real-time replays (sanitizer reports only)
+      if: startsWith(matrix.name, 'realtime')
+      env:
+        ASAN_OPTIONS: detect_leaks=1:handle_segv=2:log_path=${{ github.workspace }}/san-logs/asan
+      run: |
+        mkdir -p san-logs
+        ctest --test-dir build-asan --output-on-failure -j4 ${{ matrix.select }} \
+          || echo "::warning::real-time replay gates failed under the sanitizers (not a verdict; the report check is)"
+
+    - name: Check sanitizer reports
+      if: always()
+      run: |
+        if compgen -G "san-logs/*" > /dev/null; then
+          for f in san-logs/*; do echo "::group::$f"; cat "$f"; echo "::endgroup::"; done
+          echo "::error::sanitizer reports in san-logs/"
+          exit 1
+        fi
+        echo "no sanitizer reports"
+
+    - name: Upload sanitizer reports
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sanitizer-reports-${{ matrix.name }}
+        path: san-logs/
+        if-no-files-found: ignore
+        retention-days: 14
+
+  coverage:
+    # develop pushes and manual runs only: the report tracks the trend, it is
+    # not a per-PR check.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install Python dependencies
+      run: pip install numpy gcovr==8.9
+
+    - name: Configure
+      run: cmake --preset coverage -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+
+    - name: Build
+      run: cmake --build build-coverage -j4
+
+    - name: Cache test datasets
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mrtklib-data
+        key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+    - name: Run tests
+      run: ctest --test-dir build-coverage --output-on-failure -j4 -LE realtime
+
+    # Library and apps only; vendored code (tomlc99) and the tests themselves
+    # are not measured. Hot loops (svmask2sat() over every CLAS message) pass
+    # gcovr's default 2^32 hits threshold for the gcov bug 68080, whose bogus
+    # counts are near 2^64; 2^48 keeps the real counts and still catches it.
+    - name: Coverage report
+      if: always()
+      run: |
+        mkdir -p coverage
+        gcovr --root . \
+          --gcov-suspicious-hits-threshold 281474976710656 \
+          --filter 'src/' --filter 'apps/' --exclude 'src/core/tomlc99/' \
+          --html-details coverage/index.html \
+          --txt coverage/coverage.txt --txt-summary \
+          build-coverage | tee coverage/summary.txt
+        {
+          echo "## Coverage (non-realtime tests)"
+          echo '```'
+          grep -E '^(lines|functions|branches):' coverage/summary.txt
+          echo '```'
+          echo '<details><summary>Per file</summary>'
+          echo
+          echo '```'
+          cat coverage/coverage.txt
+          echo '```'
+          echo '</details>'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-html
+        path: coverage/
+        retention-days: 30

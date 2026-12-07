@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(MRTKLIB VERSION 0.7.19 LANGUAGES C)
+project(MRTKLIB VERSION 0.7.20 LANGUAGES C)
 
 # ── Version header generation ─────────────────────────────────────────────────
 set(MRTKLIB_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
@@ -92,6 +92,7 @@ add_library(mrtklib STATIC
     src/data/rcv/mrtk_rcv_nvs.c
     src/data/rcv/mrtk_rcv_rt17.c
     src/data/rcv/mrtk_rcv_septentrio.c
+    src/data/rcv/mrtk_rcv_qgc.c
     src/data/rcv/mrtk_rcv_skytraq.c
     src/data/rcv/mrtk_rcv_ss2.c
     src/data/rcv/mrtk_rcv_ublox.c
@@ -144,6 +145,16 @@ target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
+# Coverage builds: atomic gcov counters for the code that tests run on several
+# threads. utest_geoid_threads calls geoidh() from four threads; with plain
+# counters concurrent increments are lost and gcovr fails on the negative
+# counts GCC derives from them. Atomic counters for every file made the test
+# run 6.5 times slower (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
+# are limited to these files. Add a file here when a test runs it on threads.
+if(CMAKE_C_FLAGS MATCHES "--coverage")
+    set_source_files_properties(src/models/mrtk_geoid.c
+        PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
+endif()
 target_compile_definitions(mrtklib PUBLIC
     ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
 )
@@ -221,7 +232,7 @@ else()
 endif()
 
 # ── mrtk (unified CLI) ────────────────────────────────────────────────────────
-add_executable(mrtk
+set(_MRTK_APP_SOURCES
     apps/mrtk/mrtk_main.c
     apps/rnx2rtkp/rnx2rtkp.c
     apps/rtkrcv/rtkrcv.c
@@ -236,8 +247,51 @@ add_executable(mrtk
     apps/cssr2rtcm3/cssr2rtcm3.c
     apps/l6extract/l6extract.c
 )
+add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+
+# ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
+# `emcmake cmake --preset wasm` builds the same sources twice over:
+# - every executable (mrtk, the unit tests) as a Node program reading the host
+#   file system directly, so the test suite runs unchanged under ctest; the #!
+#   line makes mrtk.js executable, which the regression tests need because
+#   they start $<TARGET_FILE:mrtk> themselves and CMake prefixes the
+#   cross-compiling emulator only to a bare target name;
+# - mrtk_web (web/mrtk.js + web/mrtk.wasm): the browser build, a module
+#   factory for a Web Worker with WORKERFS to mount the user's files.
+# Only the JavaScript glue differs: the .wasm of the two is the same file,
+# which the release workflow checks, so the tests cover what is shipped.
+# 128 MB initial memory: the static data alone needs 63 MB plus the 8 MB
+# stack, which the main thread of a native build also has.
+if(EMSCRIPTEN)
+    set(_MRTK_WASM_COMMON
+        -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB
+        -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1)
+    target_link_options(mrtklib INTERFACE
+        ${_MRTK_WASM_COMMON}
+        "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
+
+    add_executable(mrtk_web ${_MRTK_APP_SOURCES})
+    target_include_directories(mrtk_web PRIVATE apps/rtkrcv)
+    target_link_libraries(mrtk_web PRIVATE mrtklib)
+    set_target_properties(mrtk_web PROPERTIES
+        MRTK_WASM_WEB ON
+        OUTPUT_NAME mrtk
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
+    target_link_options(mrtk_web PRIVATE
+        -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
+        -sINVOKE_RUN=0 -lworkerfs.js
+        -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+endif()
+
+# Warning classes at zero in the library and the application (#671 S3). The
+# "Warning gate" step of build.yaml turns them into errors.
+foreach(_target mrtklib mrtk)
+    target_compile_options(${_target} PRIVATE
+        -Wshadow
+        $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
+endforeach()
 target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
 
 # ── Install ───────────────────────────────────────────────────────────────────
@@ -309,19 +363,29 @@ set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
     t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
-    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_sigcfg_decode t_snrmask t_time t_toml
-    # t_tle excluded: tle_pos() implementation not yet in library
+    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
+# These write plot data files that no test reads: into the build tree, not
+# into their working directory, which is the source tree (#723).
+set(_UTEST_PLOT_WRITERS t_gloeph t_ionex t_preceph)
+set(_UTEST_PLOT_DIR ${CMAKE_BINARY_DIR}/utest_plot)
+file(MAKE_DIRECTORY ${_UTEST_PLOT_DIR})
 foreach(test IN LISTS _UTEST_SOURCES)
     add_executable(${test} ${_UTEST_DIR}/${test}.c)
     target_link_libraries(${test} PRIVATE mrtklib)
     # These tests check with assert(): keep it active in builds that define
     # NDEBUG (RelWithDebInfo, Release); -U comes after -D on the command line.
     target_compile_options(${test} PRIVATE -UNDEBUG)
-    add_test(NAME utest_${test} COMMAND ${test}
+    set(_utest_args "")
+    if(test IN_LIST _UTEST_PLOT_WRITERS)
+        set(_utest_args ${_UTEST_PLOT_DIR})
+    endif()
+    add_test(NAME utest_${test} COMMAND ${test} ${_utest_args}
              WORKING_DIRECTORY ${_UTEST_DIR})
     set_tests_properties(utest_${test} PROPERTIES LABELS "utest")
 endforeach()
+# t_sigplan includes an internal header with inline functions (src/data/).
+target_compile_options(t_sigplan PRIVATE -std=c11)
 
 # postpos() with the SNR mask on and RINEX without C/N0 (#477): solutions
 # kept, warning once per call and per receiver. Writes .pos/.err files, so it
@@ -418,6 +482,37 @@ add_test(NAME utest_clas_mask COMMAND utest_clas_mask
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_clas_mask PROPERTIES LABELS "utest")
 
+# CLAS network 14 (deleted in IS-QZSS-L6-004, no bank row) leaves the rows of the
+# other networks and the ring indices intact, ST9 and ST12 (#298).
+add_executable(utest_clas_net14 ${_UTEST_DIR}/utest_clas_net14.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_net14 PRIVATE -std=c11)
+target_link_libraries(utest_clas_net14 PRIVATE mrtklib)
+add_test(NAME utest_clas_net14 COMMAND utest_clas_net14
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_net14 PROPERTIES LABELS "utest")
+
+# CLAS ST10 service information: Data Size + 1 blocks are read, so the message
+# after an ST10 decodes.
+add_executable(utest_clas_si ${_UTEST_DIR}/utest_clas_si.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_si PRIVATE -std=c11)
+target_link_libraries(utest_clas_si PRIVATE mrtklib)
+add_test(NAME utest_clas_si COMMAND utest_clas_si
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_si PROPERTIES LABELS "utest")
+
+# CLAS troposphere/STEC bank (#329): the satellite list of a grid point is sized
+# by the decoder's list capacity (32), a new bank is not cleared again, a
+# facility change clears it.
+add_executable(utest_clas_trop_list ${_UTEST_DIR}/utest_clas_trop_list.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_clas_trop_list PRIVATE -std=c11)
+target_link_libraries(utest_clas_trop_list PRIVATE mrtklib)
+add_test(NAME utest_clas_trop_list COMMAND utest_clas_trop_list
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_clas_trop_list PROPERTIES LABELS "utest")
+
 # CLAS channels from several L6 files (#373): pattern grouping and block-wise
 # time order on synthetic files; mrtk post equivalence in post_handover_*_prn.
 add_executable(utest_clas_l6seq ${_UTEST_DIR}/utest_clas_l6seq.c)
@@ -454,6 +549,14 @@ target_link_libraries(utest_rtk_lli PRIVATE mrtklib)
 add_test(NAME utest_rtk_lli COMMAND utest_rtk_lli)
 set_tests_properties(utest_rtk_lli PROPERTIES LABELS "utest")
 
+# Frequency count outside 1..NFREQ: rejected by postpos(), rtksvrstart() and
+# `mrtk post -f` / `--freq` (the arrays those values used to overrun).
+add_executable(utest_nf_reject ${_UTEST_DIR}/utest_nf_reject.c)
+target_compile_options(utest_nf_reject PRIVATE -std=c11)
+target_link_libraries(utest_nf_reject PRIVATE mrtklib)
+add_test(NAME utest_nf_reject COMMAND utest_nf_reject $<TARGET_FILE:mrtk>)
+set_tests_properties(utest_nf_reject PROPERTIES LABELS "utest")
+
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)
@@ -462,6 +565,15 @@ target_compile_options(utest_rtk_varerr PRIVATE -std=c11)
 target_link_libraries(utest_rtk_varerr PRIVATE mrtklib)
 add_test(NAME utest_rtk_varerr COMMAND utest_rtk_varerr)
 set_tests_properties(utest_rtk_varerr PROPERTIES LABELS "utest")
+
+# RTK iono-free residuals use the frequency slot of each system (#676). Includes
+# mrtk_rtkpos.c to reach the private zdres_sat().
+add_executable(utest_rtk_iflc ${_UTEST_DIR}/utest_rtk_iflc.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_rtk_iflc PRIVATE -std=c11)
+target_link_libraries(utest_rtk_iflc PRIVATE mrtklib)
+add_test(NAME utest_rtk_iflc COMMAND utest_rtk_iflc)
+set_tests_properties(utest_rtk_iflc PROPERTIES LABELS "utest")
 
 # RTK integer-search candidates under glonass_ar = "off" / "on" (#561). Includes
 # mrtk_rtkpos.c to reach the private ddidx() / resamb_LAMBDA().
@@ -481,6 +593,13 @@ target_link_libraries(utest_rtk_prefit_gate PRIVATE mrtklib)
 add_test(NAME utest_rtk_prefit_gate COMMAND utest_rtk_prefit_gate)
 set_tests_properties(utest_rtk_prefit_gate PROPERTIES LABELS "utest")
 
+# Two-epoch prediction with zero velocity components and active phase biases
+add_executable(utest_rtk_dynamic_state ${_UTEST_DIR}/utest_rtk_dynamic_state.c)
+target_compile_options(utest_rtk_dynamic_state PRIVATE -std=c11)
+target_link_libraries(utest_rtk_dynamic_state PRIVATE mrtklib)
+add_test(NAME utest_rtk_dynamic_state COMMAND utest_rtk_dynamic_state)
+set_tests_properties(utest_rtk_dynamic_state PROPERTIES LABELS "utest")
+
 # RTK innovation thresholds for carrier phase and pseudorange (#563). Includes
 # mrtk_rtkpos.c to reach the private ddres().
 add_executable(utest_rtk_innovation ${_UTEST_DIR}/utest_rtk_innovation.c)
@@ -498,6 +617,24 @@ target_compile_options(utest_rtk_holdamb PRIVATE -std=c11)
 target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
+
+# PPP-AR partial AR exclusion after a lambda() failure (#611). Includes
+# mrtk_ppp_ar.c to reach the private search_amb_lambda() and exc_sat_par().
+add_executable(utest_ppp_ar_exc_sat ${_UTEST_DIR}/utest_ppp_ar_exc_sat.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_ppp_ar_exc_sat PRIVATE -std=c11)
+target_link_libraries(utest_ppp_ar_exc_sat PRIVATE mrtklib)
+add_test(NAME utest_ppp_ar_exc_sat COMMAND utest_ppp_ar_exc_sat)
+set_tests_properties(utest_ppp_ar_exc_sat PROPERTIES LABELS "utest")
+
+# PPP-AR wavelengths from the observed signals (#496). Includes mrtk_ppp_ar.c to
+# reach the private get_wavelength().
+add_executable(utest_ppp_ar_wavelength ${_UTEST_DIR}/utest_ppp_ar_wavelength.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_ppp_ar_wavelength PRIVATE -std=c11)
+target_link_libraries(utest_ppp_ar_wavelength PRIVATE mrtklib)
+add_test(NAME utest_ppp_ar_wavelength COMMAND utest_ppp_ar_wavelength)
+set_tests_properties(utest_ppp_ar_wavelength PROPERTIES LABELS "utest")
 
 # NavIC L5-only SPP group delay with the nominal S/L5 ratio (#384). Includes
 # mrtk_spp.c to reach the private prange().
@@ -533,6 +670,14 @@ target_link_libraries(utest_msm_unselected_band PRIVATE mrtklib)
 add_test(NAME utest_msm_unselected_band COMMAND utest_msm_unselected_band)
 set_tests_properties(utest_msm_unselected_band PROPERTIES LABELS "utest")
 
+# RTCM3 1004 / 1012 place L2 at the slot of its band in the signal plan (#649).
+add_executable(utest_legacy_l2_slot ${_UTEST_DIR}/utest_legacy_l2_slot.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_legacy_l2_slot PRIVATE -std=c11)
+target_link_libraries(utest_legacy_l2_slot PRIVATE mrtklib)
+add_test(NAME utest_legacy_l2_slot COMMAND utest_legacy_l2_slot)
+set_tests_properties(utest_legacy_l2_slot PROPERTIES LABELS "utest")
+
 # MADOCA-PPP L6E CSSR BeiDou GNSS ID 3 signal decode (issue #401, MDC-005).
 add_executable(utest_mcssr_bd3 ${_UTEST_DIR}/utest_mcssr_bd3.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
@@ -541,6 +686,17 @@ target_link_libraries(utest_mcssr_bd3 PRIVATE mrtklib)
 add_test(NAME utest_mcssr_bd3 COMMAND utest_mcssr_bd3
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_mcssr_bd3 PROPERTIES LABELS "utest")
+
+# Quectel LG290P stream (QGC + RTCM3, #571). Fixture tests/utest/qgc_lg290p.bin
+# (QGC frames of a real capture, scripts/tests/make_qgc_fixture.py); RTCM3 from
+# tests/data/rtklib/rcvraw/GMSD7_20121014.rtcm3.
+add_executable(utest_qgc ${_UTEST_DIR}/utest_qgc.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_qgc PRIVATE -std=c11)
+target_link_libraries(utest_qgc PRIVATE mrtklib)
+add_test(NAME utest_qgc COMMAND utest_qgc
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_qgc PROPERTIES LABELS "utest")
 
 # QZSS L6 frame header parsing / service classification (issue #351).
 # l6_frames.bin: one real 218-byte frame per service (CLAS, MADOCA, MADOCA
@@ -575,6 +731,16 @@ add_test(NAME utest_l6_route COMMAND utest_l6_route
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_l6_route PROPERTIES LABELS "utest")
 
+# RTK server initialization (#698): rtksvrnew() (fresh calloc block, left
+# unwritten) and rtksvrinit() on a block of any content give the same server.
+add_executable(utest_rtksvr_init ${_UTEST_DIR}/utest_rtksvr_init.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_rtksvr_init PRIVATE -std=c11)
+target_link_libraries(utest_rtksvr_init PRIVATE mrtklib)
+add_test(NAME utest_rtksvr_init COMMAND utest_rtksvr_init
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_rtksvr_init PROPERTIES LABELS "utest")
+
 # MADOCA-PPP L6E / L6D iono message assembly across a lost frame (#363), on
 # the utest_l6_route SBF fixtures.
 add_executable(utest_madoca_l6gap ${_UTEST_DIR}/utest_madoca_l6gap.c)
@@ -584,6 +750,14 @@ target_link_libraries(utest_madoca_l6gap PRIVATE mrtklib)
 add_test(NAME utest_madoca_l6gap COMMAND utest_madoca_l6gap
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_madoca_l6gap PROPERTIES LABELS "utest")
+
+# MADOCA-PPP L6D regions of pppiono_t allocated when decoded (#331).
+add_executable(utest_pppiono_region ${_UTEST_DIR}/utest_pppiono_region.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_pppiono_region PRIVATE -std=c11)
+target_link_libraries(utest_pppiono_region PRIVATE mrtklib)
+add_test(NAME utest_pppiono_region COMMAND utest_pppiono_region)
+set_tests_properties(utest_pppiono_region PROPERTIES LABELS "utest")
 
 # Serial stream write byte count over a pseudo-terminal pair (#343).
 add_executable(utest_stream_serial ${_UTEST_DIR}/utest_stream_serial.c)
@@ -653,6 +827,34 @@ add_test(NAME utest_sbf_qzss_svid COMMAND utest_sbf_qzss_svid
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_sbf_qzss_svid PROPERTIES LABELS "utest")
 
+# SBF MeasEpoch Type-2 Doppler with the Type-1 band left out of the signal
+# plan (#600); reuses the MeasEpoch of tests/utest/sbfqzs_g5.sbf.
+add_executable(utest_sbf_type2_doppler ${_UTEST_DIR}/utest_sbf_type2_doppler.c)
+target_compile_options(utest_sbf_type2_doppler PRIVATE -std=c11)
+target_link_libraries(utest_sbf_type2_doppler PRIVATE mrtklib)
+add_test(NAME utest_sbf_type2_doppler COMMAND utest_sbf_type2_doppler
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_sbf_type2_doppler PROPERTIES LABELS "utest")
+
+# GLONASS L2 code in slot 1 follows the code priority (L2C/A, else L2P) in the
+# SBF / NovAtel / Javad decoders (#665); reuses tests/utest/sbfqzs_g5.sbf (mosaic-G5,
+# L2C/A + L2P) and adds sbfglo_mcla.sbf (one mosaic-CLAS MeasEpoch, L2C/A only).
+add_executable(utest_glo_l2_pri ${_UTEST_DIR}/utest_glo_l2_pri.c)
+target_compile_options(utest_glo_l2_pri PRIVATE -std=c11)
+target_link_libraries(utest_glo_l2_pri PRIVATE mrtklib)
+add_test(NAME utest_glo_l2_pri COMMAND utest_glo_l2_pri
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_glo_l2_pri PROPERTIES LABELS "utest")
+
+# Concurrent geoidh() queries and opengeoid() / closegeoid() replacement on a
+# synthetic EGM96 grid written to a temporary directory. The timeout catches a
+# deadlock.
+add_executable(utest_geoid_threads ${_UTEST_DIR}/utest_geoid_threads.c)
+target_compile_options(utest_geoid_threads PRIVATE -std=c11)
+target_link_libraries(utest_geoid_threads PRIVATE mrtklib)
+add_test(NAME utest_geoid_threads COMMAND utest_geoid_threads)
+set_tests_properties(utest_geoid_threads PROPERTIES LABELS "utest" TIMEOUT 60)
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)
@@ -699,6 +901,17 @@ add_test(NAME l6extract_names
         $<TARGET_FILE:mrtk> ${_UTEST_DIR} ${CMAKE_BINARY_DIR}/l6extract_names)
 set_tests_properties(l6extract_names PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# mrtk convert -r qgc / mrtk l6extract -r qgc on a Quectel LG290P-like stream
+# built at test time from GMSD7_20121014.rtcm3 + tests/utest/qgc_lg290p.bin,
+# with NMEA and synthesized NAV-TIME interleaved: RINEX OBS / NAV equal the
+# plain RTCM3 conversion, L6 / B2b equal the QGC-only extraction (#571).
+add_test(NAME qgc_tools
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_qgc_tools.py
+        $<TARGET_FILE:mrtk> ${_UTEST_DIR}
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rcvraw/GMSD7_20121014.rtcm3
+        ${CMAKE_BINARY_DIR}/qgc_tools)
+set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind
@@ -715,6 +928,61 @@ set_tests_properties(benchmark_reliability_metrics PROPERTIES TIMEOUT 30 LABELS 
 add_test(NAME benchmark_gici_reference
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_gici_reference.py)
 set_tests_properties(benchmark_gici_reference PROPERTIES TIMEOUT 30 LABELS "utest")
+
+# ── Decoder fuzz harnesses (#671 S2, #297) ───────────────────────────────────
+# One harness per wire decoder (tests/fuzz/). By default each links the replay
+# driver and runs its committed corpus (seeds and the inputs that crashed a
+# decoder) as a test. With MRTK_FUZZ_ENGINE (the "fuzz" preset, clang only)
+# each links libFuzzer instead and no test is registered; docs/dev/fuzzing.md.
+option(MRTK_FUZZ_ENGINE "Link the fuzz harnesses with libFuzzer instead of the replay driver" OFF)
+set(_FUZZ_DIR ${CMAKE_SOURCE_DIR}/tests/fuzz)
+function(mrtk_add_fuzzer name source)
+    add_executable(fuzz_${name} ${_FUZZ_DIR}/${source})
+    target_compile_options(fuzz_${name} PRIVATE -std=c11)
+    target_compile_definitions(fuzz_${name} PRIVATE ${ARGN})
+    target_link_libraries(fuzz_${name} PRIVATE mrtklib)
+    if(MRTK_FUZZ_ENGINE)
+        target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+    else()
+        target_sources(fuzz_${name} PRIVATE ${_FUZZ_DIR}/fuzz_driver.c)
+        add_test(NAME fuzz_replay_${name} COMMAND fuzz_${name} ${_FUZZ_DIR}/corpus/${name})
+        set_tests_properties(fuzz_replay_${name} PROPERTIES TIMEOUT 120 LABELS "utest;fuzz")
+    endif()
+endfunction()
+mrtk_add_fuzzer(rtcm2  fuzz_rtcm.c FUZZ_RTCM=2)
+mrtk_add_fuzzer(rtcm3  fuzz_rtcm.c FUZZ_RTCM=3)
+mrtk_add_fuzzer(oem4   fuzz_raw.c FUZZ_FORMAT=STRFMT_OEM4)
+mrtk_add_fuzzer(oem3   fuzz_raw.c FUZZ_FORMAT=STRFMT_OEM3)
+mrtk_add_fuzzer(ubx    fuzz_raw.c FUZZ_FORMAT=STRFMT_UBX)
+mrtk_add_fuzzer(ss2    fuzz_raw.c FUZZ_FORMAT=STRFMT_SS2)
+mrtk_add_fuzzer(cres   fuzz_raw.c FUZZ_FORMAT=STRFMT_CRES)
+mrtk_add_fuzzer(stq    fuzz_raw.c FUZZ_FORMAT=STRFMT_STQ)
+mrtk_add_fuzzer(javad  fuzz_raw.c FUZZ_FORMAT=STRFMT_JAVAD)
+mrtk_add_fuzzer(nvs    fuzz_raw.c FUZZ_FORMAT=STRFMT_NVS)
+mrtk_add_fuzzer(binex  fuzz_raw.c FUZZ_FORMAT=STRFMT_BINEX)
+mrtk_add_fuzzer(rt17   fuzz_raw.c FUZZ_FORMAT=STRFMT_RT17)
+mrtk_add_fuzzer(sbf    fuzz_raw.c FUZZ_FORMAT=STRFMT_SEPT)
+mrtk_add_fuzzer(dgs    fuzz_raw.c FUZZ_FORMAT=STRFMT_DGS)
+mrtk_add_fuzzer(qgc    fuzz_raw.c FUZZ_FORMAT=STRFMT_QGC)
+mrtk_add_fuzzer(clas   fuzz_clas.c)
+mrtk_add_fuzzer(l6e    fuzz_madoca.c FUZZ_L6D=0)
+mrtk_add_fuzzer(l6d    fuzz_madoca.c FUZZ_L6D=1)
+mrtk_add_fuzzer(has    fuzz_has.c)
+mrtk_add_fuzzer(b2b    fuzz_b2b.c)
+mrtk_add_fuzzer(sbas   fuzz_sbas.c)
+mrtk_add_fuzzer(rinex  fuzz_rinex.c)
+mrtk_add_fuzzer(toml   fuzz_toml.c)
+
+# Malformed input to the wire decoders (#297): truncated, damaged, over-long
+# and garbage frames built from the fuzz corpus seeds. Writes scratch files,
+# so it runs in its own directory under the build tree.
+add_executable(utest_decode_negative ${_UTEST_DIR}/utest_decode_negative.c)
+target_compile_options(utest_decode_negative PRIVATE -std=c11)
+target_link_libraries(utest_decode_negative PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_decode_negative_work)
+add_test(NAME utest_decode_negative COMMAND utest_decode_negative ${_FUZZ_DIR}/corpus
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_decode_negative_work)
+set_tests_properties(utest_decode_negative PROPERTIES TIMEOUT 120 LABELS "utest;fuzz")
 
 # ── Regression test data ─────────────────────────────────────────────────────
 set(_TESTDATA  ${CMAKE_SOURCE_DIR}/tests/data/malib)
@@ -817,18 +1085,107 @@ set_tests_properties(recvbias_rb_check PROPERTIES
 
 # ── rtkrcv RT-PPP regression ──────────────────────────────────────────────────
 # Slower test (~60-120s): replays SBF files at x10 speed via rtkrcv file stream.
-# Uses a line-count threshold (≥90% of reference) rather than exact comparison
-# because real-time cycle timing can vary slightly between runs.
+# The run itself gates the count of output lines (≥90% of the upstream MALIB
+# rtkrcv reference); fix rate and position are gated by rtkrcv_rt_check.
+# Every rtkrcv_* replay is the setup of a fixture <replay>_out, and the checks
+# that read its output require that fixture rather than DEPENDS on the replay:
+# DEPENDS only orders tests already selected, so `ctest -R <check>` alone
+# would read a missing or old file (#659).
 add_test(NAME rtkrcv_rt
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
         ${CMAKE_SOURCE_DIR}
         ${_REFDATA}/MALIB_OSS_data_obsnav_240822-1100.rt.pos
+        10
+        conf/malib/rtkrcv.toml
+        52003
+        300
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.pos
+        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt PROPERTIES
     FIXTURES_REQUIRED regression_data
+    FIXTURES_SETUP    rtkrcv_rt_out
     TIMEOUT           300
+    LABELS            "regression;realtime"
+)
+
+# ── mrtk post twin of rtkrcv_rt (#642) ────────────────────────────────────────
+# Same SBF files and the same conf (conf/malib/rtkrcv.toml, ppp-kine with
+# MADOCA L6E): observations and navigation converted by mrtk convert, L6E
+# frames extracted by mrtk l6extract (PRN 204 by the L6 header). Its status
+# file is the twin of rtkrcv_rt_sat_usage_check. The archived files of the
+# MALIB data set are not used: .obs/.nav come from RTKCONV, and the .l6 is
+# PRN 209, not the PRN 204 of the SBF.
+set(_MALIB_TWIN ${CMAKE_BINARY_DIR}/malib_twin)
+add_test(NAME malib_ppp_twin_inputs
+    COMMAND bash -c "mkdir -p \"$2\" && rm -f \"$2\"/rover.* \"$2\"/mdc.* && \
+        \"$1\" convert -r sbf -o \"$2/rover.obs\" -n \"$2/rover.nav\" \"$3\" >\"$2/convert.log\" 2>&1 || { tail -5 \"$2/convert.log\"; exit 1; } ; \
+        \"$1\" l6extract -no-has -no-b2b -o \"$2/mdc\" \"$4\" && \
+        test -s \"$2/rover.obs\" && test -s \"$2/rover.nav\" && test -s \"$2/mdc.204.l6e\"" _
+        $<TARGET_FILE:mrtk> ${_MALIB_TWIN}
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.sbf
+        ${_TESTDATA}/MALIB_OSS_data_l6e_240822-1100.sbf
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(malib_ppp_twin_inputs PROPERTIES
+    FIXTURES_REQUIRED regression_data
+    FIXTURES_SETUP    malib_ppp_twin_inputs
+    TIMEOUT           120
+    LABELS            "regression;ppp"
+)
+add_test(NAME malib_ppp_twin
+    COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_SOURCE_DIR}/conf/malib/rtkrcv.toml
+        -y 2
+        -o ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        ${_MALIB_TWIN}/rover.obs
+        ${_MALIB_TWIN}/rover.nav
+        ${_MALIB_TWIN}/mdc.204.l6e
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(malib_ppp_twin PROPERTIES
+    FIXTURES_REQUIRED "regression_data;malib_ppp_twin_inputs"
+    FIXTURES_SETUP    malib_ppp_twin_out
+    TIMEOUT           120
+    LABELS            "regression;ppp"
+)
+
+# ── PPP-AR gates of the MALIB data set (#656) ─────────────────────────────────
+# Until #656 neither run fixed an ambiguity and nothing looked at it. The
+# references are solutions of the upstream MALIB binaries (per-frequency ILS,
+# bin/*.conf); MRTKLIB runs the MADOCALIB wide-lane / narrow-lane engine, so
+# this is parity between two engines, not accuracy: the data set has no
+# surveyed coordinate. The first 600 epochs (convergence) are skipped.
+#
+# Post twin vs upstream rnx2rtkp (.pp.pos). Measured 2026-12-02: 3D RMS
+# 9.8 cm (E 5.0 / N 1.0 / U 8.3), Q=1 84.1 % vs 94.7 % (-10.6 points; first fix
+# 11:11:17 vs 11:12:44, then two float spans of ~5 min and ~1 min).
+add_test(NAME malib_ppp_twin_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${_REFDATA}/MALIB_OSS_data_obsnav_240822-1100.pp.pos
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        --skip-epochs 600 --fix-q 1 --max-fix-drop 15 --tolerance 0.15
+)
+set_tests_properties(malib_ppp_twin_check PROPERTIES
+    FIXTURES_REQUIRED malib_ppp_twin_out
+    LABELS            "regression;ppp"
+)
+# Replay vs post twin (same conf, same SBF files). Measured 2026-12-02 on an
+# 8-core Mac, three replays identical: 3D RMS 3.2 cm, Q=1 82.5 % vs 83.7 %
+# (-1.2 points). Both checks give the same figures with Accelerate and with
+# the embedded LU solver (the CI build). --max-missing 150 (5 % of the 3046
+# compared epochs, measured 0): a replay loses epochs on a loaded host, and a
+# missing epoch counts as not fixed, so more would fail the fix-rate gate too.
+add_test(NAME rtkrcv_rt_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.pos
+        --skip-epochs 600 --fix-q 1 --max-fix-drop 5 --tolerance 0.06 --max-missing 150
+)
+set_tests_properties(rtkrcv_rt_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_out;malib_ppp_twin_out"
     LABELS            "regression;realtime"
 )
 
@@ -902,6 +1259,38 @@ add_test(NAME madocalib_ppp_check
 set_tests_properties(madocalib_ppp_check PROPERTIES
     DEPENDS           madocalib_ppp
     FIXTURES_REQUIRED madocalib_data
+    LABELS            "regression;madocalib;ppp"
+)
+
+# Slip threshold 0 turns the geometry-free test off (#679). It flagged a slip at
+# nearly every epoch instead. 3D RMS against the reference: 0.91 m before, 0.07 m
+# after (the test also changes the convergence, so it is not zero).
+add_test(NAME madocalib_ppp_slip0
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/madocalib/rnx2rtkp.toml
+        -k ${CMAKE_SOURCE_DIR}/tests/data/slip_threshold_zero.toml
+        -ts 2025/04/01 0:00:00 -te 2025/04/01 0:59:30 -ti 30
+        -o ${CMAKE_BINARY_DIR}/out_madocalib_ppp_slip0.pos
+        ${_MDLDATA}/MIZU00JPN_R_20250910000_01D_30S_MO.obs
+        ${_MDLDATA}/BRDM00DLR_S_20250910000_01D_MN.rnx
+        ${_MDLDATA}/2025091A.204.l6
+        ${_MDLDATA}/2025091A.206.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(madocalib_ppp_slip0 PROPERTIES
+    FIXTURES_REQUIRED madocalib_data
+    FIXTURES_SETUP    madocalib_ppp_slip0_out
+    TIMEOUT           180
+    LABELS            "regression;madocalib;ppp"
+)
+add_test(NAME madocalib_ppp_slip0_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS}
+        ${_MDLDATA}/madocalib_MIZU_20250401-0000.pp.pos
+        ${CMAKE_BINARY_DIR}/out_madocalib_ppp_slip0.pos
+        --tolerance 0.20
+)
+set_tests_properties(madocalib_ppp_slip0_check PROPERTIES
+    FIXTURES_REQUIRED madocalib_ppp_slip0_out
     LABELS            "regression;madocalib;ppp"
 )
 
@@ -1300,6 +1689,10 @@ endforeach()
 set(_CLSDATA  ${CMAKE_SOURCE_DIR}/tests/data/claslib)
 set(_CLSRTREFDATA ${CMAKE_BINARY_DIR}/tests/data/claslib)
 set(_COMPARE_NMEA ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea.py)
+# The comparator itself: synthetic solutions that are off, lose fix or lose
+# epochs must fail, in the normal and in the --expect-min-rms mode (#671).
+add_test(NAME compare_nmea_selftest COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA} --selftest)
+set_tests_properties(compare_nmea_selftest PROPERTIES LABELS "utest")
 # GSI F5 daily-coordinate truth for station 0627 (TSUKUBA3), used by the
 # *_abs_check tests.  2019 = F3/ITRF2005, 2025 = F5/ITRF2014 (set as _F5_0627
 # further down).  All CLAS PPP-RTK/VRS datasets are this station, so each has a
@@ -1393,7 +1786,7 @@ endforeach()
 add_test(NAME claslib_ppp_rtk
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
-        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1 -y 2
         -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea
         ${_CLSDATA}/0627239Q.obs
         ${_CLSDATA}/sept_2019239.nav
@@ -1402,6 +1795,7 @@ add_test(NAME claslib_ppp_rtk
 )
 set_tests_properties(claslib_ppp_rtk PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_out
     TIMEOUT           300
     LABELS            "regression;claslib;ppp-rtk"
 )
@@ -1558,6 +1952,63 @@ add_test(NAME claslib_ppp_rtk_regularly_check
 set_tests_properties(claslib_ppp_rtk_regularly_check PROPERTIES
     DEPENDS           claslib_ppp_rtk_regularly
     FIXTURES_REQUIRED claslib_data
+    LABELS            "regression;claslib;ppp-rtk"
+)
+
+# alpha = "0.1%" ran as 5% (#677). The trace shows the threshold of each failed
+# ratio test: 14 ambiguities need 5.93 at 0.1%, 2.48 at 5%.
+add_test(NAME claslib_ppp_rtk_alpha
+    COMMAND $<TARGET_FILE:mrtk> post
+        -x 3
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
+        -k ${_CLSDATA}/alpha_0p1.toml
+        -ts 2019/08/27 16:38:00 -te 2019/08/27 16:41:59 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_alpha.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/2019239Q.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_ppp_rtk_alpha PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_alpha_out
+    TIMEOUT           180
+    LABELS            "regression;claslib;ppp-rtk"
+)
+add_test(NAME claslib_ppp_rtk_alpha_check
+    COMMAND grep -c "nb=14 thres=5.93"
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_alpha.nmea.trace
+)
+set_tests_properties(claslib_ppp_rtk_alpha_check PROPERTIES
+    FIXTURES_REQUIRED claslib_ppp_rtk_alpha_out
+    LABELS            "regression;claslib;ppp-rtk"
+)
+
+# qzs_ar = off leaves QZSS ambiguities float; the observations stay in the filter
+# (#678: they were dropped, 0 valid QZSS records instead of 1348).
+add_test(NAME claslib_ppp_rtk_qzs_ar_off
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp.toml
+        -k ${_CLSDATA}/qzs_ar_off.toml
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:09:59 -ti 1 -y 2
+        -o ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/2019239Q.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_ppp_rtk_qzs_ar_off PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    claslib_ppp_rtk_qzs_ar_off_out
+    TIMEOUT           300
+    LABELS            "regression;claslib;ppp-rtk"
+)
+add_test(NAME claslib_ppp_rtk_qzs_ar_off_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_qzs_freq.py
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_qzs_ar_off.nmea.stat --freqs 1,2 --no-fix
+)
+set_tests_properties(claslib_ppp_rtk_qzs_ar_off_check PROPERTIES
+    FIXTURES_REQUIRED claslib_ppp_rtk_qzs_ar_off_out
     LABELS            "regression;claslib;ppp-rtk"
 )
 
@@ -1860,18 +2311,21 @@ set_tests_properties(claslib_ppp_rtk_2ch_merge_diff_check PROPERTIES
 # SNR mask is applied on the CLAS PPP-RTK and VRS paths (#479): a 45 dBHz
 # mask must remove satellites from the 2019/239 solutions. Before the fix the
 # C/N0 was scaled by claslib's 0.25 dBHz unit and the mask never rejected
-# there. PPP-RTK also loses satellites through the SPP seed mask (correct
-# unit), so its threshold sits between the two: mean nsat drop 3.11 before
-# the fix, 5.35 after; VRS 0.00 before, 3.12 after.
+# there. Mean nsat drop over the written epochs: PPP-RTK 0.00 before the
+# fix, 3.12 after; VRS 0.00 before, 3.12 after. (PPP-RTK measured 3.11 /
+# 5.35 until #717: the 164 epochs whose SPP seed failed under the mask were
+# written as Single with 0 satellites and counted.)
 foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     if(_snrcase STREQUAL "ppp_rtk")
         set(_snrconf rnx2rtkp.toml)
         set(_snrcorr ${_CLSDATA}/2019239Q.l6)
-        set(_snrdrop 4.0)
+        set(_snrdrop 2.0)
+        set(_snrlabel ppp-rtk)
     else()
         set(_snrconf rnx2rtkp_vrs.toml)
         set(_snrcorr ${_CLSDATA}/vrs2019239Q.obs)
         set(_snrdrop 2.0)
+        set(_snrlabel vrs)
     endif()
     add_test(NAME claslib_${_snrcase}_snrmask
         COMMAND $<TARGET_FILE:mrtk> post
@@ -1887,7 +2341,7 @@ foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     set_tests_properties(claslib_${_snrcase}_snrmask PROPERTIES
         FIXTURES_REQUIRED claslib_data
         TIMEOUT           300
-        LABELS            "regression;claslib"
+        LABELS            "regression;claslib;${_snrlabel}"
     )
     add_test(NAME claslib_${_snrcase}_snrmask_check
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_snrmask_nsat.py
@@ -1897,7 +2351,7 @@ foreach(_snrcase IN ITEMS ppp_rtk vrs_rtk)
     )
     set_tests_properties(claslib_${_snrcase}_snrmask_check PROPERTIES
         DEPENDS "claslib_${_snrcase}_snrmask;claslib_${_snrcase}"
-        LABELS  "regression;claslib"
+        LABELS  "regression;claslib;${_snrlabel}"
     )
 endforeach()
 
@@ -1945,6 +2399,163 @@ set_tests_properties(claslib_vrs_rtk_abs_check PROPERTIES
     FIXTURES_REQUIRED claslib_data
     LABELS            "absolute;claslib;vrs"
 )
+
+# VRS-RTK with five frequencies (#697). residual_test() reads lam_carr[] for
+# every slot below nf; the table had three entries, so -f 4 / -f 5 read past it
+# at the first epoch ("index 3 out of bounds for type 'const double[3]'" under
+# -fsanitize=undefined, which the sanitizer CI uses). The run itself is the
+# check there; in other builds it only has to finish (275 Fix / 5 Float of 280).
+add_test(NAME claslib_vrs_rtk_nf5
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -f 5
+        -ts 2019/08/27 16:00:00 -te 2019/08/27 16:04:59 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_nf5.nmea
+        ${_CLSDATA}/0627239Q.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_nf5 PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+
+# Slip threshold 0 turns the geometry-free test off (#679): 0 of 3580 epochs were
+# fixed in both engines, 3575 with the test off.
+foreach(_slipcase IN ITEMS ppp_rtk vrs_rtk)
+    if(_slipcase STREQUAL "ppp_rtk")
+        set(_slipconf rnx2rtkp.toml)
+        set(_slipcorr ${_CLSDATA}/2019239Q.l6)
+        set(_slipref ref_L6.nmea)
+    else()
+        set(_slipconf rnx2rtkp_vrs.toml)
+        set(_slipcorr ${_CLSDATA}/vrs2019239Q.obs)
+        set(_slipref ref_VRS.nmea)
+    endif()
+    add_test(NAME claslib_${_slipcase}_slip0
+        COMMAND $<TARGET_FILE:mrtk> post
+            -k ${CMAKE_SOURCE_DIR}/conf/claslib/${_slipconf}
+            -k ${CMAKE_SOURCE_DIR}/tests/data/slip_threshold_zero.toml
+            -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+            -o ${CMAKE_BINARY_DIR}/out_claslib_${_slipcase}_slip0.nmea
+            ${_CLSDATA}/0627239Q.obs
+            ${_CLSDATA}/sept_2019239.nav
+            ${_slipcorr}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(claslib_${_slipcase}_slip0 PROPERTIES
+        FIXTURES_REQUIRED claslib_data
+        FIXTURES_SETUP    claslib_${_slipcase}_slip0_out
+        TIMEOUT           300
+        LABELS            "regression;claslib"
+    )
+    add_test(NAME claslib_${_slipcase}_slip0_check
+        COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
+            ${_CLSDATA}/${_slipref}
+            ${CMAKE_BINARY_DIR}/out_claslib_${_slipcase}_slip0.nmea
+            --tolerance 0.10
+    )
+    set_tests_properties(claslib_${_slipcase}_slip0_check PROPERTIES
+        FIXTURES_REQUIRED claslib_${_slipcase}_slip0_out
+        LABELS            "regression;claslib"
+    )
+endforeach()
+
+# Retry with another reference satellite after a failed residual test (#675).
+# No VRS data set triggers it, so the rover file gets a phase outlier on the GPS
+# reference satellite once per minute.
+set(_VRS_RETRY ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_refsat_retry.py)
+add_test(NAME claslib_vrs_rtk_refsat_retry_obs
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RETRY} inject
+        ${_CLSDATA}/0627239Q.obs ${CMAKE_BINARY_DIR}/vrs_refsat_retry.obs
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry_obs PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    vrs_refsat_retry_obs
+    LABELS            "regression;claslib;vrs"
+)
+add_test(NAME claslib_vrs_rtk_refsat_retry
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -ts 2019/08/27 16:18:30 -te 2019/08/27 16:39:30 -ti 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_refsat_retry.nmea
+        ${CMAKE_BINARY_DIR}/vrs_refsat_retry.obs
+        ${_CLSDATA}/sept_2019239.nav
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry PROPERTIES
+    FIXTURES_REQUIRED "claslib_data;vrs_refsat_retry_obs"
+    FIXTURES_SETUP    vrs_refsat_retry_out
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+add_test(NAME claslib_vrs_rtk_refsat_retry_check
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RETRY} check
+        ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_refsat_retry.nmea --min-epochs 1200
+)
+set_tests_properties(claslib_vrs_rtk_refsat_retry_check PROPERTIES
+    FIXTURES_REQUIRED vrs_refsat_retry_out
+    LABELS            "regression;claslib;vrs"
+)
+
+# Filter resets of VRS-RTK (#682): a cycle slip flagged by LLI in a backward run,
+# a failed update right after a facility change, reset_interval in a backward run.
+set(_VRS_RESETS ${CMAKE_SOURCE_DIR}/scripts/tests/check_vrs_resets.py)
+add_test(NAME claslib_vrs_rtk_resets_obs_slip
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RESETS} slip
+        ${_CLSDATA}/0627239Q.obs ${CMAKE_BINARY_DIR}/vrs_resets_slip.obs
+)
+add_test(NAME claslib_vrs_rtk_resets_obs_facility
+    COMMAND ${Python3_EXECUTABLE} ${_VRS_RESETS} facility
+        ${_CLSDATA}/vrs2019239Q.obs ${CMAKE_BINARY_DIR}/vrs_resets_facility.obs
+)
+set_tests_properties(claslib_vrs_rtk_resets_obs_slip claslib_vrs_rtk_resets_obs_facility PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    vrs_resets_obs
+    LABELS            "regression;claslib;vrs"
+)
+foreach(_rstcase slip_backward facility interval_backward)
+    set(_rstconf "")
+    set(_rstrover ${_CLSDATA}/0627239Q.obs)
+    set(_rstbase ${_CLSDATA}/vrs2019239Q.obs)
+    set(_rstout ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_${_rstcase}.nmea)
+    if(_rstcase STREQUAL "slip_backward")
+        set(_rstconf -k ${_CLSDATA}/vrs_backward.toml)
+        set(_rstrover ${CMAKE_BINARY_DIR}/vrs_resets_slip.obs)
+        set(_rstcheck ${_VRS_RESETS} check ${_rstout} --min-fixed 3500 --max-other 12)
+    elseif(_rstcase STREQUAL "facility")
+        set(_rstbase ${CMAKE_BINARY_DIR}/vrs_resets_facility.obs)
+        set(_rstcheck ${_VRS_RESETS} check ${_rstout} --min-fixed 3400 --max-other 100 --dropped)
+    else()
+        set(_rstconf -x 3 -k ${_CLSDATA}/vrs_backward_reset.toml)
+        set(_rstcheck ${CMAKE_SOURCE_DIR}/scripts/tests/check_regularly_reset.py
+            ${_rstout} ${_rstout}.trace --min-resets 4)
+    endif()
+    add_test(NAME claslib_vrs_rtk_${_rstcase}
+        COMMAND $<TARGET_FILE:mrtk> post
+            -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml ${_rstconf}
+            -ts 2019/08/27 16:00:00 -te 2019/08/27 16:59:59 -ti 1
+            -o ${_rstout}
+            ${_rstrover} ${_CLSDATA}/sept_2019239.nav ${_rstbase}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(claslib_vrs_rtk_${_rstcase} PROPERTIES
+        FIXTURES_REQUIRED "claslib_data;vrs_resets_obs"
+        FIXTURES_SETUP    vrs_rtk_${_rstcase}_out
+        TIMEOUT           300
+        LABELS            "regression;claslib;vrs"
+    )
+    add_test(NAME claslib_vrs_rtk_${_rstcase}_check
+        COMMAND ${Python3_EXECUTABLE} ${_rstcheck}
+    )
+    set_tests_properties(claslib_vrs_rtk_${_rstcase}_check PROPERTIES
+        FIXTURES_REQUIRED vrs_rtk_${_rstcase}_out
+        LABELS            "regression;claslib;vrs"
+    )
+endforeach()
 
 # QZS frequency pair in VRS-RTK (#346, claslib 0.9.0 selfreqpair). The VRS
 # engine read gps_frequency for every system, so qzs_frequency = "l1+l5" was
@@ -2251,6 +2862,26 @@ set_tests_properties(claslib_vrs_rtk_2ch PROPERTIES
     LABELS            "regression;claslib;vrs"
 )
 
+# Two-channel VRS-RTK while channel 2 has no satellites (here: a VRS file of
+# another day). ddres() read obs[-1] to compare the facilities (#671); the
+# sanitizer job reports it, a normal build does not.
+add_test(NAME claslib_vrs_rtk_2ch_empty
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${CMAKE_SOURCE_DIR}/conf/claslib/rnx2rtkp_vrs.toml
+        -ts 2025/06/06 20:00:00 -te 2025/06/06 20:00:59 -ti 1
+        -l6msg 1
+        -o ${CMAKE_BINARY_DIR}/out_claslib_vrs_rtk_2ch_empty.nmea
+        ${_CLSDATA}/0627157U.bnx
+        ${_CLSDATA}/2025157U_ch1.obs
+        ${_CLSDATA}/vrs2019239Q.obs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(claslib_vrs_rtk_2ch_empty PROPERTIES
+    FIXTURES_REQUIRED claslib_data
+    TIMEOUT           300
+    LABELS            "regression;claslib;vrs"
+)
+
 add_test(NAME claslib_vrs_rtk_2ch_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA}
         ${_CLSDATA}/ref_L6_2CH_VRS.nmea
@@ -2349,7 +2980,6 @@ add_test(NAME claslib_ssr2obs_vrs_rtk_check
         ${_CLSDATA}/ref_VRS.nmea
         ${CMAKE_BINARY_DIR}/out_ssr2obs_vrs_rtk.nmea
         --tolerance 0.20
-        --skip-fixrate
 )
 set_tests_properties(claslib_ssr2obs_vrs_rtk_check PROPERTIES
     DEPENDS           claslib_ssr2obs_vrs_rtk
@@ -2542,7 +3172,8 @@ set_tests_properties(rtkrcv_rt_clas_tag_sync_check PROPERTIES
 
 # ── rtkrcv RT CLAS PPP-RTK regression ─────────────────────────────────────────
 # Replays BINEX obs + CLAS L6 via rtkrcv at x10 speed.
-# Uses line-count threshold (≥90% of reference) for pass/fail.
+# The replay passes on the epoch count (≥90% of reference); position and fix
+# rate are gated by rtkrcv_rt_clas_abs_check.
 add_test(NAME rtkrcv_rt_clas
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run
@@ -2552,12 +3183,91 @@ add_test(NAME rtkrcv_rt_clas
         conf/claslib/rtkrcv.toml
         52005
         500
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
+        ""
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt_clas PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
+)
+
+# Position and fix rate of the replay: until #671 it was gated on its line
+# count alone. Against the GSI F5 truth and by percentiles, not against the
+# post twin by RMS: in one of 5 replays the L6 file stream ran 85 s ahead of
+# the observations for a while (GGA age -82 s), the solution was Single for
+# 30 s, and the 3D RMS against the twin went from 2.7 cm to 16.0 cm.
+# Measured 2026-12-06 on a 12-core Mac, undisturbed / disturbed replay:
+# 1 sigma 3.1 / 3.1 cm, 95 % 4.7 / 5.0 cm, fix rate 98.72 / 97.69 %.
+# --max-error bounds every epoch, Single included, which the percentiles do
+# not see: Single epochs whose SPP seed had failed were written at the
+# Earth's centre (#717, 2D error 37.6 km). Single epochs reach 1.9 m here,
+# 5.2 m in the merged replay.
+add_test(NAME rtkrcv_rt_clas_abs_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
+        --f5 ${_F5_0627_2019}
+        --date 2019/08/27
+        --tolerance 0.090
+        --min-epochs 3240
+        --min-fix-rate 90
+        --max-error 30
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.nmea
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(rtkrcv_rt_clas_abs_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_data"
+    LABELS  "absolute;claslib;realtime"
+)
+
+# ── mrtk run vs mrtk post: per-slot signal usage (#603) ───────────────────────
+# The replays above gate liveness and position; this gates which signal each
+# engine slot used. check_sat_usage.py keys the valid $SAT records (vsat = 1)
+# by (system, slot, observation code) over the (epoch, satellite) pairs both
+# files have, and requires the same keys in use and counts within
+# --tolerance; per system, the replay must have records for at least
+# --min-sys-coverage (0.90) of the satellite-epochs the twin uses. #535 (QZSS on L1 + L5, Galileo on E1 alone in mrtk run) passed
+# every position gate. Twin: claslib_ppp_rtk (same data and settings; it reads
+# the full navigation file, the replay the broadcast ephemerides of the BINEX
+# stream, hence the common satellite-epochs).
+# Tolerance 0.05: largest count difference of a key in use, 5 replays on an
+# idle 8-core Mac and 1 in the full suite at -j16 (2026-12-01, identical every
+# run): rt_clas 0.010, handover d9c_m 0.023, d9c_s 0.023, mcla_a 0.028,
+# mcla_e 0.001, mcla_o 0.000. The replay has fewer valid records in its first
+# minute (later first corrections) and, in mcla_a, after the handover (#389),
+# on every signal alike. Lowest system coverage: rt_clas GPS 0.939 (G16 has no
+# broadcast ephemeris in the BINEX stream until the end of the hour).
+add_test(NAME sat_usage_checker_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_sat_usage.py --selftest)
+set_tests_properties(sat_usage_checker_selftest PROPERTIES LABELS "utest")
+set(_CHECK_SAT_USAGE ${CMAKE_SOURCE_DIR}/scripts/tests/check_sat_usage.py)
+add_test(NAME rtkrcv_rt_clas_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas.stat
+        ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk.nmea.stat
+        --require-code
+)
+set_tests_properties(rtkrcv_rt_clas_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_out;claslib_ppp_rtk_out"
+    LABELS  "regression;claslib;realtime"
+)
+# MADOCA-PPP (#642): rtkrcv_rt vs malib_ppp_twin. Keys G 1C/2W, R 1C/2C,
+# E 1C/5Q (since #655; with the earlier E1/E5b the stream carried no E5b bias
+# and Galileo had no valid record), J 1C/5Q. Before the conf listed R2C, mrtk run used R 2P and
+# mrtk post R 2C. Measured 2026-12-02 on an 8-core Mac: count difference 0.000
+# on every key; lowest system coverage R 0.929 (no replay record for
+# some GLONASS satellites at start-up, ~130 s, and ~100 s after 11:30). Default tolerance (0.05).
+add_test(NAME rtkrcv_rt_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt.stat
+        ${CMAKE_BINARY_DIR}/out_malib_ppp_twin.pos.stat
+        --require-code
+)
+set_tests_properties(rtkrcv_rt_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_out;malib_ppp_twin_out"
+    LABELS  "regression;realtime"
 )
 
 # ── rtkrcv RT CLAS PPP-RTK dual-channel regression ────────────────────────────
@@ -2584,6 +3294,7 @@ add_test(NAME rtkrcv_rt_clas_2ch
 )
 set_tests_properties(rtkrcv_rt_clas_2ch PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_2ch_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2605,6 +3316,7 @@ add_test(NAME rtkrcv_rt_clas_2ch_merge
 )
 set_tests_properties(rtkrcv_rt_clas_2ch_merge PROPERTIES
     FIXTURES_REQUIRED claslib_data
+    FIXTURES_SETUP    rtkrcv_rt_clas_2ch_merge_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2638,9 +3350,27 @@ print('OK: dual-channel merge adds satellites')
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
 )
 set_tests_properties(rtkrcv_rt_clas_2ch_merge_nsat_check PROPERTIES
-    DEPENDS           "rtkrcv_rt_clas_2ch;rtkrcv_rt_clas_2ch_merge"
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_out;rtkrcv_rt_clas_2ch_merge_out;claslib_data"
     LABELS            "regression;claslib;realtime"
+)
+
+# Position and fix rate of the merged replay, as rtkrcv_rt_clas_abs_check.
+# Measured 2026-12-06 on a 12-core Mac, undisturbed / disturbed replay:
+# 1 sigma 6.3 / 6.4 cm, 95 % 7.2 / 7.5 cm, fix rate 98.53 / 97.69 %.
+add_test(NAME rtkrcv_rt_clas_2ch_merge_abs_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
+        --f5 ${_F5_0627}
+        --date 2025/06/06
+        --tolerance 0.120
+        --min-epochs 3240
+        --min-fix-rate 90
+        --max-error 30
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_2ch_merge.nmea
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(rtkrcv_rt_clas_2ch_merge_abs_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_2ch_merge_out;claslib_data"
+    LABELS            "absolute;claslib;realtime"
 )
 
 # ── rtkrcv RT CLAS lost subframe 1 (#406) ─────────────────────────────────────
@@ -2677,6 +3407,7 @@ add_test(NAME rtkrcv_rt_clas_sf1gap
 )
 set_tests_properties(rtkrcv_rt_clas_sf1gap PROPERTIES
     FIXTURES_REQUIRED "claslib_data;clas_sf1gap"
+    FIXTURES_SETUP    rtkrcv_rt_clas_sf1gap_out
     TIMEOUT           400
     LABELS            "regression;claslib;realtime"
 )
@@ -2686,8 +3417,7 @@ add_test(NAME rtkrcv_rt_clas_sf1gap_check
         --period 300 --max-single 8 --min-events 2
 )
 set_tests_properties(rtkrcv_rt_clas_sf1gap_check PROPERTIES
-    DEPENDS           rtkrcv_rt_clas_sf1gap
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_sf1gap_out;claslib_data"
     LABELS            "regression;claslib;realtime"
 )
 
@@ -2727,6 +3457,7 @@ add_test(NAME rtkrcv_rt_clas_rtcm3
 )
 set_tests_properties(rtkrcv_rt_clas_rtcm3 PROPERTIES
     FIXTURES_REQUIRED "claslib_data;clas_rtcm3"
+    FIXTURES_SETUP    rtkrcv_rt_clas_rtcm3_out
     TIMEOUT           600
     LABELS            "regression;claslib;realtime"
 )
@@ -2735,12 +3466,14 @@ add_test(NAME rtkrcv_rt_clas_rtcm3_abs_check
         --f5 ${_F5_0627_2019}
         --date 2019/08/27
         --tolerance 0.090
+        --min-epochs 3240
+        --min-fix-rate 90
+        --max-error 30
         ${CMAKE_BINARY_DIR}/out_rtkrcv_rt_clas_rtcm3.nmea
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_rt_clas_rtcm3_abs_check PROPERTIES
-    DEPENDS           rtkrcv_rt_clas_rtcm3
-    FIXTURES_REQUIRED claslib_data
+    FIXTURES_REQUIRED "rtkrcv_rt_clas_rtcm3_out;claslib_data"
     LABELS            "absolute;claslib;realtime"
 )
 
@@ -2774,6 +3507,7 @@ add_test(NAME rtkrcv_rt_empty_epoch
 )
 set_tests_properties(rtkrcv_rt_empty_epoch PROPERTIES
     FIXTURES_REQUIRED rtksvr_empty_data
+    FIXTURES_SETUP    rtkrcv_rt_empty_epoch_out
     TIMEOUT           200
     LABELS            "regression;realtime"
 )
@@ -2783,7 +3517,7 @@ add_test(NAME rtkrcv_rt_empty_epoch_check
         --gap-start 21381 --gap-end 21430
 )
 set_tests_properties(rtkrcv_rt_empty_epoch_check PROPERTIES
-    DEPENDS           rtkrcv_rt_empty_epoch
+    FIXTURES_REQUIRED rtkrcv_rt_empty_epoch_out
     LABELS            "regression;realtime"
 )
 
@@ -2816,6 +3550,7 @@ add_test(NAME rtkrcv_rt_dgs_clas
 )
 set_tests_properties(rtkrcv_rt_dgs_clas PROPERTIES
     FIXTURES_REQUIRED "claslib_data;ma10p_dgs_data"
+    FIXTURES_SETUP    rtkrcv_rt_dgs_clas_out
     TIMEOUT           200
     LABELS            "regression;claslib;realtime"
 )
@@ -2825,7 +3560,7 @@ add_test(NAME rtkrcv_rt_dgs_clas_check
         --min-epochs 270 --first-fix 60 --min-fix 200
 )
 set_tests_properties(rtkrcv_rt_dgs_clas_check PROPERTIES
-    DEPENDS           rtkrcv_rt_dgs_clas
+    FIXTURES_REQUIRED rtkrcv_rt_dgs_clas_out
     LABELS            "regression;claslib;realtime"
 )
 
@@ -2876,6 +3611,7 @@ set_tests_properties(claslib_ppp_rtk_ma10p PROPERTIES
 add_test(NAME claslib_ppp_rtk_ma10p_abs_check
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea_abs.py
         --llh 34.691885173,135.545748367,50.6173 --tolerance 0.15
+        --min-epochs 1370
         ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_ma10p.nmea
 )
 set_tests_properties(claslib_ppp_rtk_ma10p_abs_check PROPERTIES
@@ -2900,8 +3636,9 @@ set_tests_properties(claslib_ppp_rtk_ma10p_abs_check PROPERTIES
 #
 #   claslib_ppp_rtk_2ch_scatter
 #       0627 BINEX obs + dual-channel CLAS L6D (DOY 157 / 2025-06-06) → CLAS PPP-RTK
-#       Actual:  1σ=5.8 cm  95%=25.2 cm  (skip-epochs=20, fix-only)
-#       Tolerance: 0.400 m  (≈2× actual 95th; 2CH has ~88% fix rate)
+#       Actual:  1σ=2.1 cm  95%=3.8 cm  (skip-epochs=20, fix-only; 2026-12-06)
+#       Tolerance: 0.100 m  (≈2.6× actual 95th; was 0.400 m, from the
+#       1σ=5.8 cm / 95%=25.2 cm measured at ~88% fix rate)
 #
 # NOTE: Original cross-engine design (0627 obs → MADOCA-PPP; MIZU obs → CLAS
 # PPP-RTK) required correction data from the same date as the observations.
@@ -2928,7 +3665,7 @@ set_tests_properties(madocalib_ppp_scatter PROPERTIES
 # ── claslib_ppp_rtk_2ch_scatter ───────────────────────────────────────────────
 add_test(NAME claslib_ppp_rtk_2ch_scatter
     COMMAND ${Python3_EXECUTABLE} ${_CHECK_SCATTER}
-        --tolerance 0.400
+        --tolerance 0.100
         --skip-epochs 20
         --fix-only
         ${CMAKE_BINARY_DIR}/out_claslib_ppp_rtk_2ch.nmea
@@ -3002,6 +3739,7 @@ add_test(NAME igs_ppp_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3046,6 +3784,7 @@ add_test(NAME igs_pppar_gps_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3072,15 +3811,17 @@ set_tests_properties(igs_pppar_ge PROPERTIES
     LABELS            "regression;igs;ppp;pppar"
 )
 
-# integer-fix assertion: GPS+GAL resolves narrow-lane (Q=1). Threshold 10% is a
-# conservative floor; observed ~31% on this 2 h window (100% once converged).
+# integer-fix assertion: GPS+GAL resolves narrow-lane (Q=1). 100 % of the
+# epochs after --skip-epochs since the satellite PCO fix (#613); the floor was
+# 10 % until #671, from the ~31 % observed before it.
 add_test(NAME igs_pppar_ge_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
-        --min-fix-rate 10
+        --min-fix-rate 90
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3115,7 +3856,8 @@ add_test(NAME igs_pppar_ge_tsonly_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
-        --min-fix-rate 10
+        --min-fix-rate 90
+        --min-epochs 210
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_tsonly.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3160,6 +3902,7 @@ add_test(NAME igs_pppar_gps_recvbias_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3198,6 +3941,7 @@ add_test(NAME igs_pppar_gps_recvbias_unbias_check
         --date 2026/01/21
         --tolerance 0.15
         --skip-epochs 30
+        --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3294,6 +4038,7 @@ add_test(NAME igs_iflc_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --llh 35.666334193,139.792201653,59.8539
         --tolerance 0.20
+        --min-epochs 113
         ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3330,6 +4075,7 @@ add_test(NAME igs_iflc_ppp_gal_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --llh 35.666334193,139.792201653,59.8539
         --tolerance 0.25
+        --min-epochs 113
         ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3396,6 +4142,7 @@ add_test(NAME igsrts_ppp_check
         --sinex ${_IGSDATA}/igsrts_aira.snx --station AIRA --epoch 2026/05/22
         --tolerance 0.5
         --skip-epochs 20
+        --min-epochs 57
         ${CMAKE_BINARY_DIR}/out_igsrts_ppp.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3563,6 +4310,7 @@ add_test(NAME has296_extract
 )
 set_tests_properties(has296_extract PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -3575,6 +4323,7 @@ add_test(NAME has296_convert
 )
 set_tests_properties(has296_convert PROPERTIES
     FIXTURES_REQUIRED has_data
+    FIXTURES_SETUP    has296_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
@@ -3589,8 +4338,8 @@ add_test(NAME has296_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has296_ppp PROPERTIES
-    FIXTURES_REQUIRED "has_data;claslib_data"
-    DEPENDS           "has296_convert;has296_extract"
+    FIXTURES_REQUIRED "has_data;claslib_data;has296_inputs"
+    FIXTURES_SETUP    has296_ppp_out
     TIMEOUT           240
     LABELS            "regression;has;ppp"
 )
@@ -3620,17 +4369,18 @@ set_tests_properties(has296_ppp_check PROPERTIES
 )
 
 # ── mrtk run: SBF replay at x20 ───────────────────────────────────────────────
-# mrtk run writes no status file, so the Galileo usage is gated by the mean
-# satellite count of the solution: measured 11.85 (3538 epochs, H95 0.153 m /
-# V95 0.273 m), 6.21 before #473 (GPS only). The replay is not bit-reproducible,
-# hence the 0.90 epoch ratio.
+# The mean satellite count of the solution is gated: measured 11.85 (3538
+# epochs, H95 0.153 m / V95 0.273 m), 6.21 before #473 (GPS only). The replay is
+# not bit-reproducible, hence the 0.90 epoch ratio. Its status file feeds
+# rtkrcv_has_sat_usage_check, which gates the signals per system.
 add_test(NAME rtkrcv_has
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_HAS296_CONF} 52024 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_has PROPERTIES
     FIXTURES_REQUIRED "has_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_has_out
     TIMEOUT           420
     LABELS            "regression;realtime;has"
 )
@@ -3648,10 +4398,88 @@ add_test(NAME rtkrcv_has_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_has_check PROPERTIES
-    DEPENDS           rtkrcv_has
-    FIXTURES_REQUIRED has_data
+    FIXTURES_REQUIRED "rtkrcv_has_out;has_data"
     LABELS            "regression;realtime;has"
 )
+# mrtk run vs mrtk post per-system signal usage (#603/#640; see
+# rtkrcv_rt_clas_sat_usage_check). Iono-free PPP writes one $SAT record per
+# satellite naming both codes (1C+5Q). Twin: has296_ppp (same configuration;
+# observations and HAS messages converted from the same SBF).
+# Measured, 3 replays on an 8-core Mac (2026-12-01, identical every run): keys
+# HAS E 1C+5Q / G 1C+2W, B2b C 2I+6I, PVS E 1C+5Q / G 1C+5Q, count difference
+# 0.000 on every key; lowest system coverage HAS E 0.997. Default tolerance
+# (0.05) as for the CLAS replays.
+add_test(NAME rtkrcv_has_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_has.stat
+        ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_has_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_has_out;has296_ppp_out"
+    LABELS  "regression;realtime;has")
+
+# ── mrtk run with the Quectel LG290P input (#571) ─────────────────────────────
+# Dataset lg290p-v1 (release asset of h-shiono/mrtklib-data, #386): 10 min of one
+# LG290P port (NMEA + RTCM3 + QGC), same CR-G5 antenna and reference as above;
+# provenance in tests/data/lg290p/README.md. Covers format = "qgc" in mrtk run:
+# observations, ephemerides and corrections of one port reach the PPP engine,
+# for QGC-RAW-QZSSL6 (MADOCA-PPP) and QGC-RAW-HASE6 (has_input_msg()). Gates on
+# behaviour, not accuracy, which the MADOCA and HAS tests guard. The confs are
+# the bundled ones with only the rover stream replaced. Measured: MADOCA 584 of
+# 600 epochs, HAS 590; with the correction frames blanked out, none.
+set(_LG290PDATA ${CMAKE_BINARY_DIR}/tests/data/lg290p)
+mrtk_dataset_setup_test(lg290p_setup lg290p-v1 ${_LG290PDATA})
+set_tests_properties(lg290p_setup PROPERTIES
+    FIXTURES_SETUP lg290p_data
+    LABELS         "regression;realtime"
+)
+# _lg290p_rt(<case> <conf> <rover stream text to replace> <format text> <port> <min mean sats>)
+function(_lg290p_rt case conf stream format port min_ns)
+    set(_in ${CMAKE_SOURCE_DIR}/${conf})
+    set(_out ${CMAKE_BINARY_DIR}/lg290p/${case}.toml)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_in})
+    file(READ ${_in} _toml)
+    foreach(_text IN ITEMS "${stream}" "${format}")
+        string(FIND "${_toml}" "${_text}" _pos)
+        if(_pos EQUAL -1)
+            message(FATAL_ERROR "${conf}: rover stream text not found: ${_text}")
+        endif()
+    endforeach()
+    string(REPLACE "${format}" "format = \"qgc\"" _toml "${_toml}")
+    string(REPLACE "${stream}"
+        "type = \"file\"\npath = \"${_LG290PDATA}/LG29338g_10m.qgc::T::x10\"" _toml "${_toml}")
+    file(WRITE ${_out} "${_toml}")
+
+    add_test(NAME rtkrcv_lg290p_${case}
+        COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
+            $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 600 10 ${_out} ${port} 120
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_lg290p_${case}.pos
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(rtkrcv_lg290p_${case} PROPERTIES
+        FIXTURES_REQUIRED lg290p_data
+        FIXTURES_SETUP    rtkrcv_lg290p_${case}_out
+        TIMEOUT           200
+        LABELS            "regression;realtime"
+    )
+    add_test(NAME rtkrcv_lg290p_${case}_check
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_lg290p_${case}.pos
+            --ref-xyz ${_HAS296_REF_XYZ}
+            --expected-epochs 600 --min-ratio 0.90
+            --interval 1 --last-min 4 --max-h95 2.0 --max-v95 3.0
+            --min-mean-ns ${min_ns}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(rtkrcv_lg290p_${case}_check PROPERTIES
+        FIXTURES_REQUIRED rtkrcv_lg290p_${case}_out
+        LABELS            "regression;realtime"
+    )
+endfunction()
+_lg290p_rt(madoca conf/madocalib/rtkrcv_lg290p_madoca.toml
+    "type = \"serial\"\npath = \"cu.usbmodem1101:460800:8:n:1:off\"" "format = \"qgc\"" 52026 20)
+_lg290p_rt(has conf/has/run_gal_has.toml
+    "type = \"file\"               # (file:replay, serial, tcpcli)\npath = \"/path/to/rover.sbf\"" "format = \"sbf\"" 52027 9)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BeiDou PPP-B2b regression (#417)
@@ -3698,6 +4526,7 @@ add_test(NAME b2b_extract
 )
 set_tests_properties(b2b_extract PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_l6
     TIMEOUT           60
     LABELS            "regression;b2b"
 )
@@ -3711,12 +4540,14 @@ add_test(NAME b2b_convert
 )
 set_tests_properties(b2b_convert PROPERTIES
     FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_SETUP    b2b_obs
     TIMEOUT           120
     LABELS            "regression;b2b"
 )
 
 add_test(NAME b2b_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3724,8 +4555,8 @@ add_test(NAME b2b_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(b2b_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           "b2b_convert;b2b_extract"
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_ppp_out
     TIMEOUT           180
     LABELS            "regression;b2b;ppp"
 )
@@ -3759,10 +4590,11 @@ set_tests_properties(b2b_ppp_check PROPERTIES
 add_test(NAME rtkrcv_b2b
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_B2B_CONF} 52020 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_b2b PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_b2b_out
     TIMEOUT           420
     LABELS            "regression;realtime;b2b"
 )
@@ -3779,10 +4611,18 @@ add_test(NAME rtkrcv_b2b_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_b2b_check PROPERTIES
-    DEPENDS           rtkrcv_b2b
-    FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_REQUIRED "rtkrcv_b2b_out;g5p3_296u_data"
     LABELS            "regression;realtime;b2b"
 )
+# Per-system signal usage vs b2b_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_b2b_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_b2b.stat
+        ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_b2b_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_b2b_out;b2b_ppp_out"
+    LABELS  "regression;realtime;b2b")
 
 # ── SouthPAN PVS on the same dataset (#418) ───────────────────────────────────
 # The receiver is in Japan, outside the PVS service area: PRN 122 sends
@@ -3808,6 +4648,7 @@ set_tests_properties(pvs_sbs_check PROPERTIES
 
 add_test(NAME pvs_ppp
     COMMAND $<TARGET_FILE:mrtk> post -k ${_PVS_CONF}
+        -y 2
         -o ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos
         ${_B2BDATA}/G5P3296u.obs
         ${_B2BDATA}/BRD4296u.rnx
@@ -3816,8 +4657,8 @@ add_test(NAME pvs_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(pvs_ppp PROPERTIES
-    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
-    DEPENDS           b2b_convert
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs"
+    FIXTURES_SETUP    pvs_ppp_out
     TIMEOUT           180
     LABELS            "regression;pvs;ppp"
 )
@@ -3850,10 +4691,11 @@ set_tests_properties(pvs_ppp_check PROPERTIES
 add_test(NAME rtkrcv_pvs
     COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
         $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 3400 20 ${_PVS_CONF} 52021 300
-        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.pos "" ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(rtkrcv_pvs PROPERTIES
     FIXTURES_REQUIRED "g5p3_296u_data;claslib_data"
+    FIXTURES_SETUP    rtkrcv_pvs_out
     TIMEOUT           420
     LABELS            "regression;realtime;pvs"
 )
@@ -3870,10 +4712,18 @@ add_test(NAME rtkrcv_pvs_check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_pvs_check PROPERTIES
-    DEPENDS           rtkrcv_pvs
-    FIXTURES_REQUIRED g5p3_296u_data
+    FIXTURES_REQUIRED "rtkrcv_pvs_out;g5p3_296u_data"
     LABELS            "regression;realtime;pvs"
 )
+# Per-system signal usage vs pvs_ppp (#640; see rtkrcv_has_sat_usage_check).
+add_test(NAME rtkrcv_pvs_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_rtkrcv_pvs.stat
+        ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos.stat
+        --require-code)
+set_tests_properties(rtkrcv_pvs_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "rtkrcv_pvs_out;pvs_ppp_out"
+    LABELS  "regression;realtime;pvs")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SouthPAN PVS in the service area (#418)
@@ -3991,6 +4841,10 @@ set_tests_properties(handover_dataset_check PROPERTIES
 # bit-reproducible, so no RMS). Thresholds: see the per-test comments.
 set(_HO_TEMPLATE ${CMAKE_SOURCE_DIR}/tests/data/handover/rtkrcv_handover.toml.in)
 set(_CHECK_HO    ${CMAKE_SOURCE_DIR}/scripts/tests/check_handover.py)
+# CR-G5 antenna reference point (tests/data/handover/README.md); check_handover.py
+# bounds the horizontal error of every epoch against it (#717), the post
+# windows' absolute checks gate the percentiles.
+set(_HO_TRUTH_LLH 35.666341805,139.792211221,59.7614)
 
 function(_handover_rt name case port rover corr overrides check_args)
     if(corr)
@@ -4009,17 +4863,19 @@ function(_handover_rt name case port rover corr overrides check_args)
     add_test(NAME rtkrcv_handover_${name}
         COMMAND bash ${_TESTCMAKE}/run_rtkrcv_test.sh
             $<TARGET_FILE:mrtk> run ${CMAKE_SOURCE_DIR} 900 10 ${_conf} ${port} 300 ${_out} "${overrides}"
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_handover_${name}.stat
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_handover_${name} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
+        FIXTURES_SETUP    rtkrcv_handover_${name}_out
         TIMEOUT           420
         LABELS            "regression;realtime;handover;claslib")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
     add_test(NAME rtkrcv_handover_${name}_check
-        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args})
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args}
+            --llh ${_HO_TRUTH_LLH})
     set_tests_properties(rtkrcv_handover_${name}_check PROPERTIES
-        DEPENDS           rtkrcv_handover_${name}
-        FIXTURES_REQUIRED handover_data
+        FIXTURES_REQUIRED "rtkrcv_handover_${name}_out;handover_data"
         LABELS            "regression;realtime;handover;claslib")
 endfunction()
 
@@ -4048,10 +4904,13 @@ endfunction()
 # change and every satellite moving channel had its phase bias re-initialized
 # (5 Float epochs on develop, 32 at the issue). With the last known facility:
 # 0, as mcla_e; gate as mcla_e.
+# d9c_m, d9c_s (#544, 2026-12-06): no fix loss since v0.7.18 (0 non-fixed
+# epochs, recovery 0 s, in 3 replays: the suite at -j16, 21 replays at once,
+# and the sanitizer build); gate as mcla_e, was 60 s / 50 and 60 s / 20.
 _handover_rt(d9c_m        d9c_m  52011 G5P3286m_15m.sbf D9C1286m_15m.ubx ""
-    "--recover 60 --max-nonfix 50 --min-nsat 12")
+    "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_rt(d9c_s        d9c_s  52012 G5P3286s_15m.sbf D9C1286s_15m.ubx ""
-    "--recover 60 --max-nonfix 20 --min-nsat 13")
+    "--recover 30 --max-nonfix 10 --min-nsat 13")
 _handover_rt(mcla_a       mcla_a 52013 MCLA286a_15m.sbf "" "l6_merge=0"
     "--recover 165 --max-nonfix 30 --min-nsat 12")
 _handover_rt(mcla_e       mcla_e 52014 MCLA286e_15m.sbf "" "l6_merge=0"
@@ -4087,11 +4946,13 @@ function(_handover_post case l6_merge check_args)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(post_handover_${case} PROPERTIES
         FIXTURES_REQUIRED "handover_data;claslib_data"
+        FIXTURES_SETUP    post_handover_${case}_out
         TIMEOUT           300
         LABELS            "regression;handover;claslib;ppp-rtk")
     separate_arguments(_args UNIX_COMMAND "${check_args}")
     add_test(NAME post_handover_${case}_check
-        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args})
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_HO} ${_out} ${_HODATA}/handover_manifest.json ${case} ${_args}
+            --llh ${_HO_TRUTH_LLH})
     set_tests_properties(post_handover_${case}_check PROPERTIES
         DEPENDS           post_handover_${case}
         FIXTURES_REQUIRED handover_data
@@ -4101,12 +4962,13 @@ endfunction()
 # Thresholds: measured 2026-10-23 (2 runs, identical): non-fixed epochs after
 # the handover d9c_m 0, d9c_s 0, mcla_a 5 (float, +106 .. +110 s; recovery
 # 111 s), mcla_e 0, mcla_o 0. With the corrected antenna (TPSCR.G5 NONE,
-# 2026-10-29) mcla_a has 0 as well; the gates are unchanged. Post-processing holds fix where the RT replays
+# 2026-10-29) mcla_a has 0 as well; its gate is that of the other cases since
+# #671 (was 165 s / 20). Post-processing holds fix where the RT replays
 # lose it for ~30-80 s (#389). Margins allow for AR flips on other matrix
 # backends (CI uses the internal LU solver).
 _handover_post(d9c_m  1 "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_post(d9c_s  1 "--recover 30 --max-nonfix 10 --min-nsat 13")
-_handover_post(mcla_a 0 "--recover 165 --max-nonfix 20 --min-nsat 12")
+_handover_post(mcla_a 0 "--recover 30 --max-nonfix 10 --min-nsat 12")
 _handover_post(mcla_e 0 "--recover 30 --max-nonfix 10 --min-nsat 11")
 _handover_post(mcla_o 0 "--recover 30 --max-nonfix 10 --min-nsat 10")
 
@@ -4128,6 +4990,50 @@ foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
         LABELS            "regression;handover;claslib;ppp-rtk")
 endforeach()
 
+# mrtk run vs mrtk post per-slot signal usage (#603; see
+# rtkrcv_rt_clas_sat_usage_check). mcla_e_merge has no twin (post mcla_e runs
+# l6_merge = 0).
+foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
+    add_test(NAME rtkrcv_handover_${_case}_sat_usage_check
+        COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+            ${CMAKE_BINARY_DIR}/out_rtkrcv_handover_${_case}.stat
+            ${CMAKE_BINARY_DIR}/out_post_handover_${_case}.nmea.stat
+            --require-code)
+    set_tests_properties(rtkrcv_handover_${_case}_sat_usage_check PROPERTIES
+        FIXTURES_REQUIRED "rtkrcv_handover_${_case}_out;post_handover_${_case}_out"
+        LABELS  "regression;realtime;handover;claslib")
+endforeach()
+
+# Negative control of the check: mcla_o post-processed with J2L left out of
+# the signals list, which selects QZSS L1 + L5 (#535: mrtk run put QZSS on
+# L1 + L5 instead of L1 + L2). The capture has no QZSS L5, so QZSS runs on L1
+# alone; the check must tell this run apart from the L1 + L2 one.
+file(READ ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o.toml _ho_conf)
+string(REPLACE "\"J1C\", \"J5Q\", \"J2L\"]" "\"J1C\", \"J5Q\"]" _ho_conf_l1l5 "${_ho_conf}")
+if(_ho_conf_l1l5 STREQUAL _ho_conf)
+    message(FATAL_ERROR "handover negative control: QZSS signals not found in the mcla_o config")
+endif()
+file(WRITE ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o_qzs_l1l5.toml "${_ho_conf_l1l5}")
+add_test(NAME post_handover_mcla_o_qzs_l1l5
+    COMMAND ${Python3_EXECUTABLE} ${_RUN_HO_POST} $<TARGET_FILE:mrtk> ${_HODATA} mcla_o
+        ${CMAKE_BINARY_DIR}/handover/rnx2rtkp_handover_mcla_o_qzs_l1l5.toml
+        ${CMAKE_BINARY_DIR}/handover/post_mcla_o_qzs_l1l5 ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o_qzs_l1l5.nmea
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(post_handover_mcla_o_qzs_l1l5 PROPERTIES
+    FIXTURES_REQUIRED "handover_data;claslib_data"
+    FIXTURES_SETUP    post_handover_mcla_o_qzs_l1l5_out
+    TIMEOUT           300
+    LABELS            "regression;handover;claslib;ppp-rtk")
+add_test(NAME post_handover_mcla_o_qzs_l1l5_sat_usage_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_SAT_USAGE}
+        ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o_qzs_l1l5.nmea.stat
+        ${CMAKE_BINARY_DIR}/out_post_handover_mcla_o.nmea.stat
+        --require-code)
+set_tests_properties(post_handover_mcla_o_qzs_l1l5_sat_usage_check PROPERTIES
+    FIXTURES_REQUIRED "post_handover_mcla_o_qzs_l1l5_out;post_handover_mcla_o_out"
+    PASS_REGULAR_EXPRESSION "J +2 +2L .*FAIL in use by post only"
+    LABELS  "regression;handover;claslib")
+
 # Absolute accuracy of the post-processed windows vs the CR-G5 antenna
 # reference point (tests/data/handover/README.md: 24 h static PPP-AR with CODE
 # MGEX finals, DOY 2026-286; JAXA finals agree within 1.5 cm). Measured
@@ -4135,7 +5041,6 @@ endforeach()
 # d9c_m 4.2 / 4.7 cm, d9c_s 14.3 / 15.7, mcla_a 12.8 / 14.6, mcla_e 11.2 / 12.3,
 # mcla_o 5.4 / 7.1 (mostly vertical). Tolerance 0.25 m 3D 1 sigma for all
 # (largest measured + ~10 cm), as for the F9P case.
-set(_HO_TRUTH_LLH 35.666341805,139.792211221,59.7614)
 foreach(_case d9c_m d9c_s mcla_a mcla_e mcla_o)
     add_test(NAME post_handover_${_case}_abs_check
         COMMAND ${Python3_EXECUTABLE} ${_COMPARE_NMEA_ABS}
@@ -4188,6 +5093,7 @@ function(_clas_l6gap_rt name port l6_merge)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(rtkrcv_clas_l6gap_${name} PROPERTIES
         FIXTURES_REQUIRED "clas_l6gap_data;claslib_data"
+        FIXTURES_SETUP    rtkrcv_clas_l6gap_${name}_out
         TIMEOUT           420
         LABELS            "regression;realtime;claslib")
     add_test(NAME rtkrcv_clas_l6gap_${name}_check
@@ -4195,8 +5101,7 @@ function(_clas_l6gap_rt name port l6_merge)
             --llh ${_HO_TRUTH_LLH} --end 20:24:41 --min-fix 0.95 --max-herr 1.0 --max-misfix 0
             --max-gap 5)
     set_tests_properties(rtkrcv_clas_l6gap_${name}_check PROPERTIES
-        DEPENDS           rtkrcv_clas_l6gap_${name}
-        FIXTURES_REQUIRED clas_l6gap_data
+        FIXTURES_REQUIRED "rtkrcv_clas_l6gap_${name}_out;clas_l6gap_data"
         LABELS            "regression;realtime;claslib")
 endfunction()
 _clas_l6gap_rt(nomerge 52018 0)
@@ -4227,3 +5132,18 @@ _cssr2rtcm3_l6gap(_t5   5  230 10)
 add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
+
+# ── Test timeouts under instrumentation (#298) ──────────────────────────────
+# The sanitizer and coverage presets run every test several times slower; they
+# scale each TIMEOUT above instead of raising it for the default build.
+set(MRTK_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor applied to every test TIMEOUT")
+if(NOT MRTK_TEST_TIMEOUT_SCALE EQUAL 1)
+    get_property(_mrtk_tests DIRECTORY PROPERTY TESTS)
+    foreach(_t IN LISTS _mrtk_tests)
+        get_test_property(${_t} TIMEOUT _to)
+        if(_to)
+            math(EXPR _to "${_to} * ${MRTK_TEST_TIMEOUT_SCALE}")
+            set_tests_properties(${_t} PROPERTIES TIMEOUT ${_to})
+        endif()
+    endforeach()
+endif()

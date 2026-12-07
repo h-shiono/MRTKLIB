@@ -105,9 +105,9 @@ static void setstr(char* dst, const char* src, int n) {
     while (*q && q < src + n) {
         *p++ = *q++;
     }
-    *p-- = '\0';
-    while (p >= dst && *p == ' ') {
-        *p-- = '\0';
+    *p = '\0';
+    while (p > dst && p[-1] == ' ') {
+        *--p = '\0';
     }
 }
 /* adjust time considering week handover -------------------------------------*/
@@ -1122,7 +1122,8 @@ static int set_sysmask(const char* opt) {
     return mask;
 }
 /* set signal index ----------------------------------------------------------*/
-static void set_index(int ver, int sys, const char* opt, char tobs[MAXOBSTYPE][4], sigind_t* ind) {
+static void set_index(int ver, int sys, const char* opt, char tobs[MAXOBSTYPE][4], sigind_t* ind,
+                      const mrtk_sigplan_t* plan) {
     const char* p;
     char str[8], *optstr = "";
     double shift;
@@ -1132,8 +1133,8 @@ static void set_index(int ver, int sys, const char* opt, char tobs[MAXOBSTYPE][4
         ind->code[i] = obs2code(tobs[i] + 1);
         p = strchr(obscodes, tobs[i][0]);
         ind->type[i] = p ? (int)(p - obscodes) : 0;
-        ind->idx[i] = code2freq_idx(sys, ind->code[i]);
-        ind->pri[i] = getcodepri(sys, ind->code[i], opt);
+        ind->idx[i] = code2freq_idx(sys, ind->code[i], plan);
+        ind->pri[i] = getcodepri(sys, ind->code[i], opt, plan);
         ind->pos[i] = -1;
     }
     /* parse phase shift options */
@@ -1224,7 +1225,7 @@ static void set_index(int ver, int sys, const char* opt, char tobs[MAXOBSTYPE][4
 }
 /* read RINEX observation data body ------------------------------------------*/
 static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[][MAXOBSTYPE][4], int* flag,
-                       obsd_t* data, sta_t* sta) {
+                       obsd_t* data, sta_t* sta, const mrtk_sigplan_t* plan) {
     gtime_t time = {0};
     sigind_t index[NUMSYS] = {{0}};
     char buff[MAXRNXLEN];
@@ -1235,28 +1236,28 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
 
     /* set signal index */
     if (nsys >= 1) {
-        set_index(ver, SYS_GPS, opt, tobs[0], index);
+        set_index(ver, SYS_GPS, opt, tobs[0], index, plan);
     }
     if (nsys >= 2) {
-        set_index(ver, SYS_GLO, opt, tobs[1], index + 1);
+        set_index(ver, SYS_GLO, opt, tobs[1], index + 1, plan);
     }
     if (nsys >= 3) {
-        set_index(ver, SYS_GAL, opt, tobs[2], index + 2);
+        set_index(ver, SYS_GAL, opt, tobs[2], index + 2, plan);
     }
     if (nsys >= 4) {
-        set_index(ver, SYS_QZS, opt, tobs[3], index + 3);
+        set_index(ver, SYS_QZS, opt, tobs[3], index + 3, plan);
     }
     if (nsys >= 5) {
-        set_index(ver, SYS_SBS, opt, tobs[4], index + 4);
+        set_index(ver, SYS_SBS, opt, tobs[4], index + 4, plan);
     }
     if (nsys >= 6) {
-        set_index(ver, SYS_CMP, opt, tobs[5], index + 5);
+        set_index(ver, SYS_CMP, opt, tobs[5], index + 5, plan);
     }
     if (nsys >= 7) {
-        set_index(ver, SYS_IRN, opt, tobs[6], index + 6);
+        set_index(ver, SYS_IRN, opt, tobs[6], index + 6, plan);
     }
     if (nsys >= 8) {
-        set_index(ver, SYS_BD2, opt, tobs[5], index + 7); /* BDS-2 */
+        set_index(ver, SYS_BD2, opt, tobs[5], index + 7, plan); /* BDS-2 */
     }
 
     /* read record */
@@ -1267,8 +1268,11 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
                 continue;
             }
         } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS) {
+            /* RINEX 2 takes the satellite from the epoch line, and sats[] holds
+             * the first MAXOBS of them: the data lines of the rest get no
+             * satellite and are dropped. RINEX 3 has it on the data line. */
             data[n].time = time;
-            data[n].sat = (uint8_t)sats[i - 1];
+            data[n].sat = i <= MAXOBS ? (uint8_t)sats[i - 1] : 0;
 
             /* decode RINEX observation data */
             if (decode_obsdata(fp, buff, ver, mask, index, data + n, facility)) {
@@ -1287,7 +1291,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
 }
 /* read RINEX observation data -----------------------------------------------*/
 static int readrnxobs(FILE* fp, gtime_t ts, gtime_t te, double tint, const char* opt, int rcv, int ver, int* tsys,
-                      char tobs[][MAXOBSTYPE][4], obs_t* obs, sta_t* sta) {
+                      char tobs[][MAXOBSTYPE][4], obs_t* obs, sta_t* sta, const mrtk_sigplan_t* plan) {
     obsd_t* data;
     uint8_t slips[MAXSAT][NFREQ + NEXOBS] = {{0}};
     int i, n, flag = 0, stat = 0;
@@ -1303,7 +1307,7 @@ static int readrnxobs(FILE* fp, gtime_t ts, gtime_t te, double tint, const char*
     }
 
     /* read RINEX observation data body */
-    while ((n = readrnxobsb(fp, opt, ver, tsys, tobs, &flag, data, sta)) >= 0 && stat >= 0) {
+    while ((n = readrnxobsb(fp, opt, ver, tsys, tobs, &flag, data, sta, plan)) >= 0 && stat >= 0) {
         for (i = 0; i < n; i++) {
             /* UTC -> GPST */
             if (*tsys == TSYS_UTC) {
@@ -1791,7 +1795,7 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
      *   (*) Not supported.
      *------------------------------------------------------------------------*/
 
-    gtime_t toc;
+    gtime_t toc = {0};
     double data[64];
     int j, prn, mask;
     int i = 0, sat = 0, sp = 3, v4type = 0;
@@ -2262,7 +2266,8 @@ static int readrnxfp(FILE* fp, gtime_t ts, gtime_t te, double tint, const char* 
     /* read RINEX file body */
     switch (*type) {
         case 'O':
-            return readrnxobs(fp, ts, te, tint, opt, index, ver, &tsys, tobs, obs, sta);
+            /* the slots of the solver that reads them (#600) */
+            return readrnxobs(fp, ts, te, tint, opt, index, ver, &tsys, tobs, obs, sta, nav ? &nav->sigplan : NULL);
         case 'N':
             return readrnxnav(fp, opt, ver, sys, nav);
         case 'G':
@@ -2509,6 +2514,8 @@ int init_rnxctr(rnxctr_t* rnx) {
     rnx->obs.data = NULL;
     rnx->nav.eph = NULL;
     rnx->nav.geph = NULL;
+    memset(rnx->nav.eph_sel, 0, sizeof(rnx->nav.eph_sel));  /* default selection (#469) */
+    memset(&rnx->nav.sigplan, 0, sizeof(rnx->nav.sigplan)); /* default layout (#600) */
     rnx->nav.seph = NULL;
 
     if (!(rnx->obs.data = (obsd_t*)malloc(sizeof(obsd_t) * MAXOBS)) ||
@@ -2607,7 +2614,8 @@ int open_rnxctr(rnxctr_t* rnx, FILE* fp) {
  * fetch next RINEX message and input a messsage from file
  * args   : rnxctr_t *rnx    IO  RINEX control struct
  *          FILE  *fp        I   file pointer
- * return : status (-2: end of file, 0: no message, 1: input observation data,
+ * return : status (-2: end of file or a file type without a record reader
+ *                   (clock), 0: no message, 1: input observation data,
  *                   2: input navigation data)
  * notes  : if status=1, input obs data are set to rnx as follows:
  *            rnx->time      : obs data epoch time
@@ -2632,7 +2640,8 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
 
     /* read RINEX OBS data */
     if (rnx->type == 'O') {
-        if ((n = readrnxobsb(fp, rnx->opt, rnx->ver, &rnx->tsys, rnx->tobs, &flag, rnx->obs.data, &rnx->sta)) <= 0) {
+        if ((n = readrnxobsb(fp, rnx->opt, rnx->ver, &rnx->tsys, rnx->tobs, &flag, rnx->obs.data, &rnx->sta,
+                             &rnx->nav.sigplan)) <= 0) {
             rnx->obs.n = 0;
             return n < 0 ? -2 : 0;
         }
@@ -2658,7 +2667,10 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
             sys = SYS_QZS;
             break; /* extension */
         default:
-            return 0;
+            /* a type open_rnxctr() accepts but that has no record reader
+             * here (clock): nothing is consumed, so end rather than return
+             * "no message" for ever */
+            return -2;
     }
     if ((stat = readrnxnavb(fp, rnx->opt, rnx->ver, sys, &type, &eph, &geph, &seph, &rnx->nav)) <= 0) {
         return stat < 0 ? -2 : 0;

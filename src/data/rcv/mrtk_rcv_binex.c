@@ -246,6 +246,10 @@ static int decode_bnx_00(raw_t* raw, uint8_t* buff, int len) {
     uint32_t min, qsec, src, fid = 0, flen = 0;
     int i, ret = 0;
 
+    if (len < 6) {
+        trace(NULL, 2, "BINEX 0x00: length error len=%d\n", len);
+        return -1;
+    }
     min = U4(p);
     p += 4;
     qsec = U1(p);
@@ -266,9 +270,14 @@ static int decode_bnx_00(raw_t* raw, uint8_t* buff, int len) {
 
         if (fid <= 0x0c || (fid >= 0x0f && fid <= 0x1c) || (fid >= 0x20 && fid <= 0x22) || fid == 0x7f) {
             p += getbnxi(p, &flen); /* field length*/
-            sprintf(str, "%.*s", MIN(flen, MAXANT - 1), (char*)p);
+            if (p - buff > len || flen > (uint32_t)(len - (p - buff))) {
+                trace(NULL, 2, "BINEX 0x00: field longer than the record fid=0x%02x\n", fid);
+                break;
+            }
+            sprintf(str, "%.*s", (int)MIN(flen, MAXANT - 1), (char*)p);
             p += flen;
-            if (raw->outtype) {
+            /* the record can hold more fields than the text buffer */
+            if (raw->outtype && msg + 8 + strlen(str) < raw->msgtype + sizeof(raw->msgtype)) {
                 msg += sprintf(msg, " [%02x]%s", fid, str);
             }
             if (fid == 0x08) {
@@ -290,14 +299,24 @@ static int decode_bnx_00(raw_t* raw, uint8_t* buff, int len) {
         } else if (fid == 0x1d || fid == 0x1e || fid == 0x1f) {
             if (fid == 0x1d || fid == 0x1e) {
                 p += getbnxi(p, &flen); /* subfield length */
+                if (p - buff > len || flen > (uint32_t)(len - (p - buff))) {
+                    trace(NULL, 2, "BINEX 0x00: field longer than the record fid=0x%02x\n", fid);
+                    break;
+                }
                 p += flen;
+            }
+            if (len - (p - buff) < 24) {
+                trace(NULL, 2, "BINEX 0x00: field longer than the record fid=0x%02x\n", fid);
+                break;
             }
             for (i = 0; i < 3; i++) {
                 x[i] = R8(p);
                 p += 8;
             }
-            if (raw->outtype) {
-                msg += sprintf(msg, " [%02x]%.3f/%.3f/%.3f", fid, x[0], x[1], x[2]);
+            if (raw->outtype && msg + 128 < raw->msgtype + sizeof(raw->msgtype)) {
+                /* a damaged value prints hundreds of digits: advance by what was stored */
+                snprintf(msg, 120, " [%02x]%.3f/%.3f/%.3f", fid, x[0], x[1], x[2]);
+                msg += strlen(msg);
             }
             if (fid == 0x1d) { /* antenna ECEF X/Y/Z position */
                 matcpy(raw->sta.pos, x, 3, 1);
@@ -1296,8 +1315,8 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
 
     /* get code priority */
     for (i = 0; i < nobs; i++) {
-        idx[i] = code2freq_idx(sys, codes[code[i]]);
-        pri[i] = getcodepri(sys, codes[code[i]], raw->opt);
+        idx[i] = code2freq_idx(sys, codes[code[i]], &raw->nav.sigplan);
+        pri[i] = getcodepri(sys, codes[code[i]], raw->opt, &raw->nav.sigplan);
     }
     for (i = 0; i < NFREQ; i++) {
         for (j = 0, k = -1; j < nobs; j++) {
@@ -1311,7 +1330,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
             data->SNR[i] = data->LLI[i] = 0;
             data->code[i] = CODE_NONE;
         } else {
-            freq = code2freq(sys, codes[code[k]], fcn);
+            freq = code2freq(sys, codes[code[k]], fcn, &raw->nav.sigplan);
             data->P[i] = range[k];
             data->L[i] = phase[k] * freq / CLIGHT;
             data->D[i] = dopp[k];
@@ -1333,7 +1352,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
             data->SNR[i] = data->LLI[i] = 0;
             data->code[i] = CODE_NONE;
         } else {
-            freq = code2freq(sys, codes[code[k]], fcn);
+            freq = code2freq(sys, codes[code[k]], fcn, &raw->nav.sigplan);
             data->P[i] = range[k];
             data->L[i] = phase[k] * freq / CLIGHT;
             data->D[i] = dopp[k];
@@ -1654,9 +1673,9 @@ static void setstr_bnx(char* dst, const char* src, int n) {
     while (*q && q < src + n) {
         *p++ = *q++;
     }
-    *p-- = '\0';
-    while (p >= dst && *p == ' ') {
-        *p-- = '\0';
+    *p = '\0';
+    while (p > dst && p[-1] == ' ') {
+        *--p = '\0';
     }
 }
 /* save cycle-slip flags -----------------------------------------------------*/
@@ -1766,6 +1785,9 @@ static int readbnxfp(FILE* fp, gtime_t ts, gtime_t te, double tint, const char* 
     memset(&raw, '\0', sizeof(raw));
     init_raw(&raw, STRFMT_BINEX);
     strcpy(raw.opt, opt);
+    if (nav) {
+        raw.nav.sigplan = nav->sigplan; /* slots of the solver that reads them (#600) */
+    }
     mask = popt->navsys;
 
     while (1) {

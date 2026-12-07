@@ -214,7 +214,7 @@ typedef struct prcopt_t {         /* processing options type */
     double thresar[8];            /* AR validation threshold */
     double elmaskar;              /* elevation mask of AR for rising satellite (deg) */
     double elmaskhold;            /* elevation mask to hold ambiguity (deg) */
-    double thresslip;             /* slip threshold of geometry-free phase (m) */
+    double thresslip;             /* slip threshold of geometry-free phase (m) (0:off) */
     double thresdop;              /* slip threshold of doppler-phase difference (cycle/s) (0:off) */
     double maxtdiff;              /* max difference of time (sec) */
     double maxinno;               /* reject threshold of innovation (m) */
@@ -253,7 +253,7 @@ typedef struct prcopt_t {         /* processing options type */
 
     /* PPP-RTK specific (CLAS) options — appended for ABI stability */
     int gridsel;             /* grid select threshold (m), 0=auto */
-    int alphaar;             /* AR significance index (0:0.1%..5:20%) */
+    int alphaar;             /* AR significance index (0:0.1%..5:20%, default 3:5%) */
     int qzsmodear;           /* QZSS AR mode (0:off,1:on) */
     int minamb;              /* min ambiguities for PAR */
     int armaxdelsat;         /* max excluded sats for PAR */
@@ -299,6 +299,8 @@ typedef struct prcopt_t {         /* processing options type */
     /* Signal configuration (explicit band/code specification) */
     mrtk_sigcfg_t sigcfg[MRTK_NSYS]; /* per-constellation signal config */
     int sigcfg_set;                  /* 1: sigcfg explicitly configured (overrides nf/pppsig) */
+    mrtk_sigplan_t sigplan;          /* signal plan built by mrtk_apply_obsdef() (#600); the
+                                      * solvers copy it into their nav_t, zero = default layout */
 
     int correction; /* correction source (CORR_???; CORR_AUTO=infer from mode+sateph) */
 

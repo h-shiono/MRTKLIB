@@ -283,6 +283,7 @@ static void write_rtcm3(FILE* fp, const obs_t* obs, nav_t* nav, const prcopt_t* 
         return;
     }
     rtcm->time = obs->data[0].time;
+    rtcm->nav.sigplan = nav->sigplan; /* the encoder's frequencies follow the plan (#600) */
     matcpy(rtcm->sta.pos, prcopt->ru, 3, 1);
 
     /* station coordinates message (1005); sync=1 — MSM follows */
@@ -405,6 +406,7 @@ static int gen_osr(gtime_t ts, gtime_t te, double ti, int mode, prcopt_t* prcopt
         free(nav);
         return -1;
     }
+    nav->sigplan = prcopt->sigplan; /* signal plan of the run (#600) */
 
     /* initialize CLAS context */
     if (clas_ctx_init(clas) != 0) {

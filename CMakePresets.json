@@ -9,12 +9,95 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_INSTALL_PREFIX": "${sourceDir}"
       }
+    },
+    {
+      "name": "asan",
+      "displayName": "ASan + UBSan",
+      "description": "AddressSanitizer + UndefinedBehaviorSanitizer, every report fatal (#298); no float-cast-overflow, which only clang checks: a damaged time field of the replayed fuzz corpus does not fit an int (#671)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-asan",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "MRTK_TEST_TIMEOUT_SCALE": "4"
+      }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Coverage (gcov)",
+      "description": "Line/branch coverage with the default optimisation, so test outputs match the default build (#298)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-coverage",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "--coverage",
+        "CMAKE_CXX_FLAGS": "--coverage",
+        "CMAKE_EXE_LINKER_FLAGS": "--coverage",
+        "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
+        "MRTK_TEST_TIMEOUT_SCALE": "2"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "libFuzzer + ASan + UBSan",
+      "description": "Decoder fuzz harnesses linked with libFuzzer; needs a clang that ships it (CC=clang, on macOS Homebrew llvm) (#671)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-g -O1 -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "MRTK_FUZZ_ENGINE": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release binary",
+      "description": "Prebuilt binaries (#708): the compile flags of the default preset (the global -O3 -g of CMakeLists.txt, NDEBUG from RelWithDebInfo), so the release binary differs from the builds the suite runs on only in the matrix backend: OpenBLAS linked statically, found through CMAKE_PREFIX_PATH. The archive strips the debug information",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "BLA_VENDOR": "OpenBLAS",
+        "BLA_STATIC": "ON"
+      }
+    },
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly (Emscripten)",
+      "description": "Run as `emcmake cmake --preset wasm`. Node build of mrtk and the tests plus the browser build web/mrtk.js; internal LU solver (#709)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-wasm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_DISABLE_FIND_PACKAGE_LAPACK": "ON"
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "default",
       "configurePreset": "default"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "wasm",
+      "configurePreset": "wasm"
     }
   ]
 }

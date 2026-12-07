@@ -174,7 +174,7 @@ static int is_meas(char sig) {
     return sig == 'c' || sig == 'C' || sig == '1' || sig == '2' || sig == '3' || sig == '5' || sig == 'l';
 }
 /* convert signal to freq-index ----------------------------------------------*/
-static int sig2idx(int sys, char sig, int* code) {
+static int sig2idx(int sys, char sig, int* code, const mrtk_sigplan_t* plan) {
     const uint8_t codes[7][6] = {
         /* ref [7] table 3-8 */
         /*  c/C       1        2        3        5        l  */
@@ -240,11 +240,12 @@ static int sig2idx(int sys, char sig, int* code) {
     if (!(*code = codes[j][i])) {
         return -1;
     }
-    idx = code2freq_idx(sys, (uint8_t)*code);
+    idx = code2freq_idx(sys, (uint8_t)*code, plan);
     return idx < NFREQ ? idx : -1;
 }
 /* check code priority and return freq-index ---------------------------------*/
-static int checkpri(int sys, int code, const char* opt, int idx) {
+static int checkpri(int sys, int code, const raw_t* raw, int idx) {
+    const char* opt = raw->opt;
     int nex = NEXOBS; /* number of extended obs data */
 
     if (sys == SYS_GPS) {
@@ -270,7 +271,8 @@ static int checkpri(int sys, int code, const char* opt, int idx) {
         if (strstr(opt, "-RL1P") && idx == 0) {
             return code == CODE_L1P ? 0 : -1;
         }
-        if (strstr(opt, "-RL2C") && idx == 1) {
+        /* a GLONASS L2 code listed in signals wins over -RL2C (#665) */
+        if (strstr(opt, "-RL2C") && idx == 1 && !mrtk_raw_glol2code(raw)) {
             return code == CODE_L2C ? 1 : -1;
         }
         if (code == CODE_L1P) {
@@ -361,6 +363,7 @@ static int flushobuf(raw_t* raw) {
         raw->obs.data[n++] = raw->obuf.data[i];
     }
     raw->obs.n = n;
+    mrtk_raw_selglol2(raw); /* GLONASS L2C/A, else L2P (#665) */
 
     /* clear observation data buffer */
     for (i = 0; i < MAXOBS; i++) {
@@ -1239,6 +1242,10 @@ static int decode_nD(raw_t* raw, int sys) {
     }
     siz = U1(p);
     p += 1;
+    if (siz == 0) {
+        trace(NULL, 2, "javad nD length error: sys=%d len=%d\n", sys, raw->len);
+        return -1;
+    }
     n = (raw->len - 7) / siz;
 
     if (n <= 0) {
@@ -1483,11 +1490,11 @@ static int decode_Rx(raw_t* raw, char sig) {
             raw->prCA[sat - 1] = prm;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1546,11 +1553,11 @@ static int decode_rx(raw_t* raw, char sig) {
             raw->prCA[sat - 1] = prm;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1590,11 +1597,11 @@ static int decode_xR(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1637,11 +1644,11 @@ static int decode_xr(raw_t* raw, char sig) {
 
         prm = (pr * 1E-11 + 2E-7) * CLIGHT + raw->prCA[sat - 1];
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1680,11 +1687,11 @@ static int decode_Px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1723,11 +1730,11 @@ static int decode_px(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1767,16 +1774,16 @@ static int decode_xP(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
 
-            freq = code2freq(sys, code, raw->freqn[i]);
+            freq = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
             cp = (rcp + raw->prCA[sat - 1] / CLIGHT) * freq;
 
             raw->obuf.data[i].L[idx] = cp;
@@ -1815,16 +1822,16 @@ static int decode_xp(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
 
-            freq = code2freq(sys, (uint8_t)code, raw->freqn[i]);
+            freq = code2freq(sys, (uint8_t)code, raw->freqn[i], &raw->nav.sigplan);
             cp = (rcp * P2_40 + raw->prCA[sat - 1] / CLIGHT) * freq;
 
             raw->obuf.data[i].L[idx] = cp;
@@ -1869,11 +1876,11 @@ static int decode_Dx(raw_t* raw, char sig) {
             raw->dpCA[sat - 1] = dop;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -1913,16 +1920,16 @@ static int decode_xd(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
-            f1 = code2freq(sys, CODE_L1X, raw->freqn[i]);
-            fn = code2freq(sys, code, raw->freqn[i]);
+            f1 = code2freq(sys, CODE_L1X, raw->freqn[i], &raw->nav.sigplan);
+            fn = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
             dop = (-rdp + raw->dpCA[sat - 1] * 1E4) * fn / f1 * 1E-4;
 
             raw->obuf.data[i].D[idx] = (float)dop;
@@ -1959,11 +1966,11 @@ static int decode_Ex(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2001,11 +2008,11 @@ static int decode_xE(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2044,11 +2051,11 @@ static int decode_Fx(raw_t* raw, char sig) {
             continue;
         }
 
-        if ((idx = sig2idx(sys, sig, &code)) < 0) {
+        if ((idx = sig2idx(sys, sig, &code, &raw->nav.sigplan)) < 0) {
             continue;
         }
 
-        if ((idx = checkpri(sys, code, raw->opt, idx)) >= 0) {
+        if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
             if (!settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
@@ -2094,6 +2101,9 @@ static int decode_TC(raw_t* raw) {
         }
 
         sat = raw->obuf.data[i].sat;
+        if (!satsys(sat, NULL)) { /* slot without a satellite (0 or 255) */
+            continue;
+        }
         tt_p = (uint16_t)raw->lockt[sat - 1][0];
 
         trace(NULL, 4, "%s: sat=%2d tt=%6d->%6d\n", time_str(raw->time, 3), sat, tt_p, tt);
@@ -2313,7 +2323,8 @@ static void clearbuff(raw_t* raw) {
  *          -GL1X   : select 1X for GPS L1 (default 1C)
  *          -GL2X   : select 2X for GPS L2 (default 2W)
  *          -RL1P   : select 1C for GLO G1 (default 1C)
- *          -RL2C   : select 2C for GLO G2 (default 2P)
+ *          -RL2C   : select only 2C for GLO G2 (default: 2C, else 2P)
+ *          -RL2P   : select 2P for GLO G2, 2C as extended obs (legacy default)
  *          -JL1Z   : select 1Z for QZS L1 (default 1C)
  *          -JL1X   : select 1X for QZS L1 (default 1C)
  *          -NOET   : discard epoch time message ET (::)

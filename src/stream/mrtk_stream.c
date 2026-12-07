@@ -29,6 +29,7 @@
 
 /* Forward declarations for functions in rtklib (resolved at link time) */
 #include <fcntl.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -43,6 +44,13 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <termios.h>
+/* macOS has no B460800 / B921600: rates above B230400 are set with the
+ * IOSSIOSPEED ioctl after tcsetattr() (Quectel LG290P UARTs default to 460800) */
+#if defined(__APPLE__) && !defined(B460800)
+#include <IOKit/serial/ioss.h>
+#include <sys/ioctl.h>
+#define SERIAL_IOSSIOSPEED
+#endif
 
 #include "mrtklib/mrtk_trace.h"
 #include "ntrip_chunk.h"
@@ -96,6 +104,13 @@ const char* formatstrs[32] = {                  /* stream format strings */
                               "RINEX CLK",      /* 15 */
                               "SBAS",           /* 16 */
                               "NMEA 0183",      /* 17 */
+                              "",               /* 18 */
+                              "",               /* 19 */
+                              "",               /* 20 */
+                              "",               /* 21 */
+                              "",               /* 22 */
+                              "",               /* 23 */
+                              "Quectel QGC",    /* 24 */
                               NULL};
 
 /* macros --------------------------------------------------------------------*/
@@ -268,6 +283,11 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
                       ,
                       921600
 #endif
+#ifdef SERIAL_IOSSIOSPEED
+                      ,
+                      460800,
+                      921600
+#endif
     };
     const int nbr = (int)(sizeof(br) / sizeof(br[0]));
     serial_t* serial;
@@ -291,6 +311,11 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
 #ifdef B921600
                           ,
                           B921600
+#endif
+#ifdef SERIAL_IOSSIOSPEED
+                          ,
+                          B230400, /* replaced by IOSSIOSPEED below */
+                          B230400
 #endif
     };
     struct termios ios = {0};
@@ -358,6 +383,18 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     ios.c_cflag |= stopb == 2 ? CSTOPB : 0;
     ios.c_cflag |= !strcmp(fctr, "rts") ? CRTSCTS : 0;
     tcsetattr(serial->dev, TCSANOW, &ios);
+#ifdef SERIAL_IOSSIOSPEED
+    if (brate > 230400) {
+        speed_t speed = (speed_t)brate;
+        if (ioctl(serial->dev, IOSSIOSPEED, &speed) < 0) {
+            sprintf(msg, "%s bitrate error (%d, errno %d)", dev, brate, errno);
+            tracet(NULL, 1, "openserial: %s\n", msg);
+            close(serial->dev);
+            free(serial);
+            return NULL;
+        }
+    }
+#endif
     tcflush(serial->dev, TCIOFLUSH);
     sprintf(msg, "%s", dev);
     serial->tcpsvr = NULL;
@@ -691,8 +728,8 @@ static int statexfile(file_t* file, char* msg) {
 static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     struct timeval tv = {0};
     fd_set rs;
-    uint64_t fpos_8B;
-    uint32_t t, tick, fpos_4B;
+    uint64_t fpos_8B = 0;
+    uint32_t t, tick, fpos_4B = 0;
     long pos, n;
     int nr = 0;
 
@@ -3636,14 +3673,14 @@ extern void strsetopt(const int* opt) {
 /* set timeout time ------------------------------------------------------------
  * set timeout time
  * args   : stream_t *stream I   stream (STR_TCPCLI,STR_NTRIPCLI,STR_NTRIPSVR)
- *          int     toinact  I   inactive timeout (ms) (0: no timeout)
+ *          int     tinact   I   inactive timeout (ms) (0: no timeout)
  *          int     tirecon  I   reconnect interval (ms) (0: no reconnect)
  * return : none
  *-----------------------------------------------------------------------------*/
-extern void strsettimeout(stream_t* stream, int toinact, int tirecon) {
+extern void strsettimeout(stream_t* stream, int tinact, int tirecon) {
     tcpcli_t* tcpcli;
 
-    tracet(NULL, 3, "strsettimeout: toinact=%d tirecon=%d\n", toinact, tirecon);
+    tracet(NULL, 3, "strsettimeout: toinact=%d tirecon=%d\n", tinact, tirecon);
 
     if (stream->type == STR_TCPCLI) {
         tcpcli = (tcpcli_t*)stream->port;
@@ -3653,7 +3690,7 @@ extern void strsettimeout(stream_t* stream, int toinact, int tirecon) {
         return;
     }
 
-    tcpcli->toinact = toinact;
+    tcpcli->toinact = tinact;
     tcpcli->tirecon = tirecon;
 }
 /* set local directory ---------------------------------------------------------

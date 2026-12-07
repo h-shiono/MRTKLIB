@@ -33,6 +33,8 @@
  *  15. one GEO stream at a time: interleaved frames of another GEO (C04 with
  *      a different IOD SSR, as on 2026-10-23) are ignored until the decoded
  *      source has been silent for 10 s; the next source is taken on its mask.
+ *  16. the ephemeris selection is per nav_t (#469): two navs in one process
+ *      select Galileo I/NAV vs F/NAV and BeiDou D1/D2 vs B-CNAV1 independently.
  *
  * Explicit CHECK macro (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
@@ -101,9 +103,9 @@ static const uint8_t sbf_bdscnav1_c28[160] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0xb0, 0x00, 0x00, 0x30, 0xb1, 0x00, 0x00, 0x2e, 0xb2,
 };
 
-/* feed the C28 block to a fresh SBF decoder; return the last input_sbf status
- * and copy ephemeris set 0/1 of C28 */
-static int decode_cnav1_block(eph_t* set0, eph_t* set1, int* ephset) {
+/* feed the C28 block to a fresh SBF decoder with BeiDou ephemeris selection
+ * sel; return the last input_sbf status and copy ephemeris set 0/1 of C28 */
+static int decode_cnav1_block(int sel, eph_t* set0, eph_t* set1, int* ephset) {
     raw_t* raw = (raw_t*)calloc(1, sizeof(raw_t));
     rtcm_t* rtcm = (rtcm_t*)calloc(1, sizeof(rtcm_t)); /* ~7.5 MB: heap only */
     int i, ret = -9, sat = satno(SYS_CMP, 28);
@@ -113,6 +115,7 @@ static int decode_cnav1_block(eph_t* set0, eph_t* set1, int* ephset) {
         free(rtcm);
         return -9;
     }
+    setseleph(&raw->nav, SYS_CMP, sel);
     for (i = 0; i < (int)sizeof(sbf_bdscnav1_c28); i++) {
         ret = input_sbf(raw, rtcm, sbf_bdscnav1_c28[i]);
     }
@@ -700,12 +703,10 @@ int main(void) {
         int ephset = -1, week, sat28 = satno(SYS_CMP, 28);
         double tow, sqrta = 5.282623783970e+03;
 
-        setseleph(SYS_CMP, 0);
-        CHECK(decode_cnav1_block(&e0, &e1, &ephset) == 0 && e1.sat == 0,
+        CHECK(decode_cnav1_block(0, &e0, &e1, &ephset) == 0 && e1.sat == 0,
               "12: BDSCNav1 ignored with the D1/D2 selection");
 
-        setseleph(SYS_CMP, 1);
-        int ret = decode_cnav1_block(&e0, &e1, &ephset);
+        int ret = decode_cnav1_block(1, &e0, &e1, &ephset);
         CHECK(ret == 2 && ephset == 1 && e1.sat == sat28 && e0.sat == 0,
               "12: BDSCNav1 -> ephemeris set 1 of C28 (set 0 untouched)");
         CHECK(e1.type == 2 && e1.iode == 0 && e1.iodc == 0, "12: type CNAV-1, IODE 0 / IODC 0");
@@ -727,7 +728,6 @@ int main(void) {
         tow = time2gpst(e1.toe, &week);
         CHECK(e1.toes == 504000.0 && week == 2441 && fabs(tow - 504014.0) < 1e-6, "12: t_oe 504000 BDT = GPST 504014");
         CHECK(fabs(timediff(e1.toc, e1.toe)) < 1e-6, "12: t_oc = t_oe");
-        setseleph(SYS_CMP, 0);
     }
 
     /* ===================================================================== *
@@ -822,6 +822,50 @@ int main(void) {
         CHECK(b2b->src_prn == 4 && b2b->iodssr == 2 && !s9->t0[0].time,
               "15: C04 taken on its mask; IOD SSR 1 -> 2 clears the C01 orbit");
         b2b_free(b2b);
+    }
+
+    /* ===================================================================== *
+     * 16. Ephemeris selection per nav_t (#469)                               *
+     * ===================================================================== */
+    {
+        /* two solvers in one process: one on Galileo I/NAV + BeiDou D1/D2,
+         * one on F/NAV (PVS) + B-CNAV1 (B2b); each nav holds both records */
+        eph_t eph_a[4] = {{0}}, eph_b[4] = {{0}};
+        nav_t* nav_a = (nav_t*)calloc(1, sizeof(nav_t)); /* ~7 MB each: heap only */
+        nav_t* nav_b = (nav_t*)calloc(1, sizeof(nav_t));
+        int e11 = satno(SYS_GAL, 11), c28 = satno(SYS_CMP, 28), k;
+        gtime_t toe = timeadd(time, -600.0);
+
+        for (k = 0; k < 4; k++) {
+            eph_t* e = &eph_a[k];
+            e->sat = k < 2 ? e11 : c28;
+            e->toe = toe;
+            e->toes = 504000.0;
+            e->iode = 10 + k;
+        }
+        eph_a[0].code = 1 << 9; /* I/NAV E1-B */
+        eph_a[1].code = 1 << 8; /* F/NAV E5a-I */
+        eph_a[2].type = 0;      /* D1 */
+        eph_a[3].type = 2;      /* B-CNAV1 */
+        memcpy(eph_b, eph_a, sizeof(eph_a));
+        nav_a->eph = eph_a;
+        nav_b->eph = eph_b;
+        nav_a->n = nav_b->n = 4;
+
+        setseleph(nav_b, SYS_GAL, 1);
+        setseleph(nav_b, SYS_CMP, 1);
+        CHECK(getseleph(nav_a, SYS_GAL) == 0 && getseleph(nav_a, SYS_CMP) == 0,
+              "16: setting nav B leaves nav A at the default");
+        CHECK(seleph(time, e11, -1, nav_a) == &eph_a[0], "16: nav A selects I/NAV");
+        CHECK(seleph(time, e11, -1, nav_b) == &eph_b[1], "16: nav B selects F/NAV");
+        CHECK(seleph(time, c28, 24, nav_a) == &eph_a[2], "16: nav A matches D1 by toes (IODE 24 -> 192)");
+        CHECK(seleph(time, c28, 13, nav_a) == NULL, "16: nav A does not match B-CNAV1 by IODE");
+        CHECK(seleph(time, c28, 13, nav_b) == &eph_b[3], "16: nav B matches B-CNAV1 by IODE");
+
+        setseleph(nav_a, SYS_GAL, 0); /* the later start must not move nav B */
+        CHECK(seleph(time, e11, -1, nav_b) == &eph_b[1], "16: nav B keeps F/NAV after nav A is set");
+        free(nav_a);
+        free(nav_b);
     }
 
     printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "PASSED", fails);

@@ -288,7 +288,8 @@ int open_rnxctr(rnxctr_t* rnx, FILE* fp);
  * @brief Input RINEX control (read next message).
  * @param[in,out] rnx  RINEX control struct
  * @param[in]     fp   File pointer
- * @return Status (-2:end of file, 0:no message, 1:obs data, 2:nav data)
+ * @return Status (-2:end of file, or a file type without a record reader
+ *         (clock), 0:no message, 1:obs data, 2:nav data)
  */
 int input_rnxctr(rnxctr_t* rnx, FILE* fp);
 

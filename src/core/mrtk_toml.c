@@ -68,7 +68,6 @@ static const toml_map_t toml_mapping[] = {
     {"positioning.corrections", "iono_compensation", "pos1-posopt6"},
     {"positioning.corrections", "partial_ar", "pos1-posopt7"},
     {"positioning.corrections", "shapiro_delay", "pos1-posopt8"},
-    {"positioning.corrections", "exclude_qzs_ref", "pos1-posopt9"},
     {"positioning.corrections", "no_phase_bias_adj", "pos1-posopt10"},
     {"positioning.corrections", "gps_frequency", "pos1-posopt11"},
     {"positioning.corrections", "snr_fixed", "pos1-posopt12"},
@@ -716,7 +715,7 @@ extern int loadopts_toml(const char* file, opt_t* opts) {
                     }
                 }
                 {
-                    opt_t* opt = searchopt("pos1-navsys", opts);
+                    opt = searchopt("pos1-navsys", opts);
                     if (opt) {
                         *(int*)opt->var = mask;
                     }
@@ -731,7 +730,7 @@ extern int loadopts_toml(const char* file, opt_t* opts) {
         if (pos_tbl) {
             toml_array_t* arr = toml_array_in(pos_tbl, "excluded_sats");
             if (arr) {
-                opt_t* opt = searchopt("pos1-exclsats", opts);
+                opt = searchopt("pos1-exclsats", opts);
                 if (opt) {
                     char* buf = (char*)opt->var;
                     int nelem = toml_array_nelem(arr), k, pos = 0;
@@ -788,10 +787,10 @@ extern int loadopts_toml(const char* file, opt_t* opts) {
 
 extern int saveopts_toml(const char* file, const char* comment, const opt_t* opts) {
     FILE* fp;
-    const toml_map_t* m;
+    const toml_map_t *m, *k;
     opt_t* opt;
     char valbuf[2048];
-    const char* prev_section = "";
+    int nsec = 0, header;
 
     trace(NULL, 3, "saveopts_toml: file=%s\n", file);
 
@@ -806,38 +805,47 @@ extern int saveopts_toml(const char* file, const char* comment, const opt_t* opt
     }
     fprintf(fp, "\n");
 
+    /* One header per section: a section can appear at more than one place in
+     * the mapping ([files] for sysopts and for the rtkrcv cmd_file_* keys), and
+     * a table that holds both would otherwise get the header twice, which is
+     * not valid TOML (#342). Keys go under the first place of their section. */
     for (m = toml_mapping; m->toml_section; m++) {
-        opt = searchopt(m->legacy_name, (opt_t*)opts);
-        if (!opt) {
-            continue;
+        for (k = toml_mapping; k < m && strcmp(k->toml_section, m->toml_section) != 0; k++) {
         }
-
-        /* Section header */
-        if (strcmp(m->toml_section, prev_section) != 0) {
-            if (*prev_section) {
-                fprintf(fp, "\n");
+        if (k < m) {
+            continue; /* section already written */
+        }
+        header = 0;
+        for (k = m; k->toml_section; k++) {
+            if (strcmp(k->toml_section, m->toml_section) != 0 || !(opt = searchopt(k->legacy_name, (opt_t*)opts))) {
+                continue;
             }
-            fprintf(fp, "[%s]\n", m->toml_section);
-            prev_section = m->toml_section;
-        }
+            if (!header) {
+                if (nsec++ > 0) {
+                    fprintf(fp, "\n");
+                }
+                fprintf(fp, "[%s]\n", m->toml_section);
+                header = 1;
+            }
 
-        /* Value */
-        opt2str(opt, valbuf);
+            /* Value */
+            opt2str(opt, valbuf);
 
-        /* Format based on type */
-        switch (opt->format) {
-            case 0: /* int */
-                fprintf(fp, "%-24s = %s\n", m->toml_key, valbuf);
-                break;
-            case 1: /* double */
-                fprintf(fp, "%-24s = %s\n", m->toml_key, valbuf);
-                break;
-            case 2: /* string */
-                fprintf(fp, "%-24s = \"%s\"\n", m->toml_key, valbuf);
-                break;
-            case 3: /* enum */
-                fprintf(fp, "%-24s = \"%s\"\n", m->toml_key, valbuf);
-                break;
+            /* Format based on type */
+            switch (opt->format) {
+                case 0: /* int */
+                    fprintf(fp, "%-24s = %s\n", k->toml_key, valbuf);
+                    break;
+                case 1: /* double */
+                    fprintf(fp, "%-24s = %s\n", k->toml_key, valbuf);
+                    break;
+                case 2: /* string */
+                    fprintf(fp, "%-24s = \"%s\"\n", k->toml_key, valbuf);
+                    break;
+                case 3: /* enum */
+                    fprintf(fp, "%-24s = \"%s\"\n", k->toml_key, valbuf);
+                    break;
+            }
         }
     }
 
