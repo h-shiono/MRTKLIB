@@ -5,6 +5,17 @@
 # Raspberry Pi OS Bullseye and later) with OpenBLAS linked statically, and an
 # archive is attached only after ctest passed on that same build.
 #
+# Matrix backend decisions (#708):
+# - OpenBLAS, not the internal LU solver. The LU solver needs no library but
+#   is too slow for real time on a small ARM board; on the x86_64 runner
+#   madocalib_pppar takes 18.1 s with it and 2.8 s with this build,
+#   claslib_ppp_rtk 67 vs 40 s (PR #742).
+# - Single-threaded OpenBLAS (USE_THREAD=0), so MRTK_DETERMINISTIC_BLAS is not
+#   set: with one thread there is no thread-dependent reduction order, results
+#   are reproducible by construction, and the option would only pin a thread
+#   count the library does not have. The matrices MRTKLIB factors are small
+#   enough that threads would not pay off.
+#
 # A pull request that changes this file (or the preset) runs the same build
 # and tests without uploading, so the workflow is exercised before a release
 # depends on it; workflow_dispatch only works once the file is on main.
