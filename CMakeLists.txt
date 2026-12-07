@@ -4033,13 +4033,16 @@ set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
     LABELS            "absolute;igs;ppp;pppar"
 )
 
-# the fallback is reported, once per satellite and code (the defect was silent)
+# the fallback is reported, once per satellite and code (the defect was silent).
+# E02 is not in the 3034 window, so a count on that satellite stays 0. No
+# warning line may repeat, whichever satellites are actually tracked.
 add_test(NAME igs_pppar_ge_cqbias_warning
     COMMAND bash -c "grep -q 'warning : Bias-SINEX has no phase bias L1X for E[0-9]*, the bias of L1C is used' \
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
         grep -q 'warning : Bias-SINEX has no code bias C5X for E[0-9]*, the bias of C5Q is used' \
         ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
-        test $(grep -c 'phase bias L1X for E02,' ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err) -le 1"
+        test -z \"$(grep -o 'warning : Bias-SINEX has no .* is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err | sort | uniq -d)\""
 )
 set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
     FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
