@@ -118,6 +118,20 @@ fail intentionally, update the test in the same commit and explain why in
 the commit message. When you add a check or change a tolerance, size it by
 [`docs/dev/test-gates.md`](docs/dev/test-gates.md).
 
+Only one test run should be active on a machine at a time: the real-time
+replay tests share console ports and are sensitive to CPU load, and the
+fixtures extract and delete data under `tests/data/`. If you work in more
+than one checkout or terminal, start the run through the lock wrapper, which
+waits for a run already in progress:
+
+```bash
+scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16
+```
+
+A new `git worktree` has no Python environment for the test scripts.
+`scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
+checks the pinned formatter versions.
+
 #### Sanitizer and coverage builds
 
 CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs
