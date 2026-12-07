@@ -25,6 +25,8 @@ permissions:
 
 env:
   OPENBLAS_VERSION: 0.3.29
+  OPENBLAS_SHA256: 38240eee1b29e2bde47ebb5d61160207dc68668a54cac62c076bb5032013b1eb
+  PYTHON: /opt/python/cp312-cp312/bin/python
 
 jobs:
   build:
@@ -58,9 +60,9 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Cache OpenBLAS
+      - name: Restore OpenBLAS
         id: openblas-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /opt/openblas
           key: openblas-${{ env.OPENBLAS_VERSION }}-${{ matrix.arch }}-${{ matrix.openblas_target }}-dyn-nothread-v1
@@ -74,7 +76,7 @@ jobs:
         run: |
           curl -fsSL -o openblas.tar.gz \
             "https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz"
-          sha256sum openblas.tar.gz
+          echo "${OPENBLAS_SHA256}  openblas.tar.gz" | sha256sum -c -
           tar xzf openblas.tar.gz
           make -C "OpenBLAS-${OPENBLAS_VERSION}" -j"$(nproc)" \
             DYNAMIC_ARCH=1 TARGET=${{ matrix.openblas_target }} \
@@ -91,8 +93,28 @@ jobs:
           cp "OpenBLAS-${OPENBLAS_VERSION}/lapack-netlib/LICENSE" /opt/openblas/share/licenses/LAPACK.txt
           ls -l /opt/openblas/lib
 
+      # Saved right away, so a later failing step does not cost the next run
+      # the OpenBLAS build.
+      - name: Save OpenBLAS
+        if: steps.openblas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/openblas
+          key: ${{ steps.openblas-cache.outputs.cache-primary-key }}
+
+      - name: Install Python test dependencies
+        run: '"$PYTHON" -m pip install --quiet numpy'
+
+      # LAPACK_LIBRARIES is given because FindLAPACK links its cheev_ probe
+      # against the static archive without libm, so the probe fails and the
+      # build would silently fall back to the internal LU solver.
       - name: Configure
-        run: cmake --preset release -DCMAKE_PREFIX_PATH=/opt/openblas
+        run: |
+          cmake --preset release -DCMAKE_PREFIX_PATH=/opt/openblas \
+            "-DLAPACK_LIBRARIES=/opt/openblas/lib/libopenblas.a;m;Threads::Threads" \
+            -DPython3_EXECUTABLE="$PYTHON" | tee configure.log
+          grep -q 'Matrix backend: LAPACK/BLAS (/opt/openblas/lib/libopenblas.a' configure.log \
+            || { echo "::error::OpenBLAS is not the matrix backend"; exit 1; }
 
       - name: Build
         run: cmake --build build-release -j"$(nproc)"
@@ -122,11 +144,6 @@ jobs:
         with:
           path: /github/home/.cache/mrtklib-data
           key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
-
-      - name: Install Python test dependencies
-        run: |
-          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
-          /opt/python/cp312-cp312/bin/python -m pip install --quiet numpy
 
       # The real-time replays pace against the wall clock and are left out, as
       # in build.yaml.
