@@ -267,7 +267,7 @@ docs(api): add doxygen for mrtk_ppppos()
 When MALIB / CLASLIB / MADOCALIB upstream updates are available:
 
 1. Create branch `sync/<library>-<date>`.
-2. Run `git diff upstream/main -- <relevant files>` to identify changes.
+2. Identify the changes file by file: [`docs/dev/upstream-map.md`](docs/dev/upstream-map.md) says which upstream file corresponds to which MRTKLIB file and which differences exist by design (`/upstream-diff`).
 3. Classify each hunk: algorithm (needs sign-off) / bugfix (can cherry-pick) / formatting (ignore).
 4. Cherry-pick only after explicit user approval for algorithm changes.
 5. Run the full test suite. Document numerical deltas.
@@ -360,12 +360,19 @@ For a change that touches documentation only, the first item is replaced by: the
 
 `.claude/` holds the project's Claude Code harness, and it is committed so that every checkout, worktree and cloud session gets the same one:
 
-- `.claude/skills/` — slash commands (`/test`, …). A skill says what to do and why, and fixes the output format.
-- `.claude/agents/` — subagents with one job each (§9.3).
+- `.claude/skills/` — slash commands. A skill says what to do and why, and fixes the output format.
+- `.claude/agents/` — subagents with one job each (§9.3): `algorithm-safety`, `test-summarizer`, `upstream-classifier`. They read and report; none of them edits.
 - `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main` and a pull-request merge, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive.
 - `.claude/settings.json` — the hook wiring and the permission rules everyone shares. Personal rules go to `.claude/settings.local.json`, which is not committed.
 
-These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes.
+These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes. A rule they cite is a P-number of [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) or a section of this file.
+
+| Skill | What it does |
+|-------|--------------|
+| `/test` | Build and run the full suite under the host lock, report failures |
+| `/review` | Review the staged diff: the `algorithm-safety` agent, then the checks that are not about math |
+| `/upstream-diff <library>` | Compare with an upstream library and classify the differences ([`docs/dev/upstream-map.md`](docs/dev/upstream-map.md)) |
+| `/docgen <file>` | Doxygen comments for undocumented public functions |
 
 ### Tool discipline
 
