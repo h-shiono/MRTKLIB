@@ -791,6 +791,15 @@ add_test(NAME utest_glo_l2_pri COMMAND utest_glo_l2_pri
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_glo_l2_pri PROPERTIES LABELS "utest")
 
+# Concurrent geoidh() queries and opengeoid() / closegeoid() replacement on a
+# synthetic EGM96 grid written to a temporary directory. The timeout catches a
+# deadlock.
+add_executable(utest_geoid_threads ${_UTEST_DIR}/utest_geoid_threads.c)
+target_compile_options(utest_geoid_threads PRIVATE -std=c11)
+target_link_libraries(utest_geoid_threads PRIVATE mrtklib)
+add_test(NAME utest_geoid_threads COMMAND utest_geoid_threads)
+set_tests_properties(utest_geoid_threads PROPERTIES LABELS "utest" TIMEOUT 60)
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)
