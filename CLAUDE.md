@@ -373,6 +373,12 @@ These files follow the same rule as the rest of the repository: nothing in them 
 | `/review` | Review the staged diff: the `algorithm-safety` agent, then the checks that are not about math |
 | `/upstream-diff <library>` | Compare with an upstream library and classify the differences ([`docs/dev/upstream-map.md`](docs/dev/upstream-map.md)) |
 | `/docgen <file>` | Doxygen comments for undocumented public functions |
+| `/pre-pr` | Self-review of a finished branch: the checks reviewers have had to ask for afterwards |
+| `/pr-open` | Draft a pull request to `develop` (title, body, labels, milestone), show it, create it after approval |
+| `/review-reply <url>` | Read every review thread, judge and fix the findings, draft the replies; commit, push and post after approval |
+| `/post-merge <N>` | After the maintainer merged: update `develop`, list what can be removed, bring the tracker up to date |
+
+The last three act on GitHub or on branches, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
 
 ### Tool discipline
 
