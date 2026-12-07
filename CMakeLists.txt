@@ -145,6 +145,16 @@ target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
+# Coverage builds: atomic gcov counters for the code that tests run on several
+# threads. utest_geoid_threads calls geoidh() from four threads; with plain
+# counters concurrent increments are lost and gcovr fails on the negative
+# counts GCC derives from them. Atomic counters for every file made the test
+# run 6.5 times slower (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
+# are limited to these files. Add a file here when a test runs it on threads.
+if(CMAKE_C_FLAGS MATCHES "--coverage")
+    set_source_files_properties(src/models/mrtk_geoid.c
+        PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
+endif()
 target_compile_definitions(mrtklib PUBLIC
     ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
 )
