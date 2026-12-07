@@ -110,3 +110,35 @@ jobs:
             echo "Run: python scripts/docs/gen_config_ref.py > docs/reference/config-options.md"
             exit 1
           fi
+
+  # scripts/tools/setup_worktree.sh --install on a bare Linux machine: the
+  # path a container or a cloud session takes. It installs the same pinned
+  # formatters as the `format` job by its own means, so the two must agree.
+  # Run once with uv and once without, since the script has a branch for each.
+  dev-setup:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        uv: [with-uv, without-uv]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        if: matrix.uv == 'with-uv'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Set up the tree and install the pinned formatters
+        run: scripts/tools/setup_worktree.sh --install --no-configure
+
+      - name: The installed formatters are the pinned ones and pass on the tree
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          scripts/tools/setup_worktree.sh --check
+          clang-format --version
+          ruff --version
+          taplo --version
+          taplo fmt --check
+          ruff format --check .
