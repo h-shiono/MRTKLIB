@@ -9,23 +9,38 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+    # Documentation-only changes build and test nothing. Not on format.yaml:
+    # `format` is the required check, and a skipped workflow never reports.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'mkdocs.yml'
+      - '.claude/**'
+      - 'LICENSE'
+      - 'CITATION.cff'
   workflow_dispatch:
 
-# A new push to a PR cancels its older run. Other runs get a group per commit:
-# a shared group would still drop a waiting develop / main run when the next
-# merge queues, and every merge must keep its result.
+# A new push to a PR cancels its older run. Every other run has a group of its
+# own: a shared group would drop a waiting develop / main run when the next
+# merge queues (every merge must keep its result), and a waiting manual run
+# when the same commit is dispatched again.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Three shards in parallel, each with its own build: together they are every
+  # Six shards in parallel, each with its own build: together they are every
   # test once. "vrs" and "other" split the non-real-time tests by the `vrs`
-  # label (the CLAS VRS-RTK runs are about half of the time under the
-  # sanitizers); a check and the run it reads carry the same label, so no
-  # check loses its producer. Measured on two runs of the unsplit job
-  # (2026-12-06, 4 vCPU): vrs 10 to 18 min, other 11 to 19 min, realtime 16 to
-  # 18 min of test time, where the single job took 40 and 60 min.
+  # label, "realtime" holds the `realtime` label; a check and the run it reads
+  # carry the same label, so no check loses its producer. Each of the three is
+  # cut in two by a name regex: half a takes the names that match (-R), half b
+  # the rest (-E), so a new test always lands in some half. A check is named
+  # after its run, so the two stay in one half and a run is not repeated in the
+  # other half as a fixture of its check. The regexes balance the summed test
+  # times of the asan run on develop 4a27bc81 (2026-12-07, 4 vCPU): vrs 1460 /
+  # 1689 s, other 2098 / 1987 s, realtime 1993 / 2115 s, where the unsplit
+  # shards took 970 to 1030 s of wall time. Rebalance when a half grows: the
+  # summed time over -j4 is about its wall time.
   asan-ubsan:
     name: asan-ubsan (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -34,14 +49,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: vrs
-            select: -L vrs -LE realtime
-          - name: other
-            select: -LE "vrs|realtime"
-          - name: realtime
-            select: -L realtime
+          - name: vrs-a
+            select: -L vrs -LE realtime -R "$SPLIT_VRS"
+          - name: vrs-b
+            select: -L vrs -LE realtime -E "$SPLIT_VRS"
+          - name: other-a
+            select: -LE "vrs|realtime" -R "$SPLIT_OTHER"
+          - name: other-b
+            select: -LE "vrs|realtime" -E "$SPLIT_OTHER"
+          - name: realtime-a
+            select: -L realtime -R "$SPLIT_REALTIME"
+          - name: realtime-b
+            select: -L realtime -E "$SPLIT_REALTIME"
 
     env:
+      SPLIT_VRS: claslib_vrs_rtk_(2ch|slip|l1cl5|interval)|claslib_ssr2obs_l1cl5
+      SPLIT_OTHER: ^claslib_(vrs|ppp_rtk_(2ch|l6mrg|2023|l1cl5|st12|health|slip|regularly))
+      SPLIT_REALTIME: rtkrcv_rt_clas_(2ch|sf1gap)|rtkrcv_has|rtkrcv_handover|post_handover
       # Every report is fatal (-fno-sanitize-recover=all in the asan preset)
       # and also written to san-logs/, so a report from a process that a test
       # wrapper runs without checking its exit status still fails the job.
@@ -76,6 +100,23 @@ jobs:
     - name: Build
       run: cmake --build build-asan -j4
 
+    # ctest adds the setup tests of a required fixture to a selection, but not
+    # a test named in DEPENDS: that only orders tests that are both selected.
+    # A test whose DEPENDS producer is in another shard reads a missing file,
+    # so fail here, naming the pair. Cleanup tests are skipped (their DEPENDS
+    # lists every test for ordering only).
+    - name: Check the shard holds every DEPENDS producer
+      run: |
+        all=$(ctest --test-dir build-asan -N --show-only=json-v1 | jq -c '[.tests[].name]')
+        miss=$(ctest --test-dir build-asan -N --show-only=json-v1 ${{ matrix.select }} | jq -r --argjson all "$all" '
+          [.tests[] | {name, p: ((.properties // []) | map({(.name): .value}) | add // {})}] as $t
+          | ($t | map(.name)) as $sel
+          | $t[] | select(.p.FIXTURES_CLEANUP == null) | .name as $n
+          | (.p.DEPENDS // [])[] | select(. as $d | ($all | index($d)) and ($sel | index($d) | not))
+          | "\($n) depends on \(.), which is not in this shard"')
+        if [ -n "$miss" ]; then echo "$miss"; echo "::error::DEPENDS producer outside the shard; adjust SPLIT_*"; exit 1; fi
+        echo "every DEPENDS producer is in this shard"
+
     - name: Cache test datasets
       uses: actions/cache@v4
       with:
@@ -83,7 +124,7 @@ jobs:
         key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
 
     - name: Run tests
-      if: matrix.name != 'realtime'
+      if: ${{ !startsWith(matrix.name, 'realtime') }}
       run: |
         mkdir -p san-logs
         ctest --test-dir build-asan --output-on-failure -j4 ${{ matrix.select }}
@@ -95,7 +136,7 @@ jobs:
     # handler in place of the one `mrtk run` installs, so an invalid access
     # is written to san-logs/ instead of ending the replay without a report.
     - name: Run real-time replays (sanitizer reports only)
-      if: matrix.name == 'realtime'
+      if: startsWith(matrix.name, 'realtime')
       env:
         ASAN_OPTIONS: detect_leaks=1:handle_segv=2:log_path=${{ github.workspace }}/san-logs/asan
       run: |
