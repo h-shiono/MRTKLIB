@@ -129,6 +129,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Broken links fixed: 8 in-page anchors and 26 links to repository files** ([#667](https://github.com/h-shiono/MRTKLIB/issues/667)). Seven anchors in `docs/design/spp-accuracy.md` and one in `docs/guide/quickstart-clas.md` pointed at heading ids that do not exist (a doubled `-`, a missing `-implemented`, `l1-2` for `l12`). Links from the design notes, `docs/reference/test-accuracy-methodology.md` and the v0.6.5 / v0.6.6 release notes to files outside `docs/` (`src/`, `conf/`, `include/`, `scripts/`, `CMakeLists.txt`) are not part of the published site and returned 404; they now point at the files on GitHub.
 
+- **How to size a test gate** ([#671](https://github.com/h-shiono/MRTKLIB/issues/671)). `docs/dev/test-gates.md` holds the rules that the survey of the test gates used: gate values and not line counts, gate missing epochs (1 % of the reference epochs, or `--min-epochs`), gate accuracy by percentiles against a truth position and bound every epoch besides, and take the margin from the measured value, the run-to-run spread and the spread between matrix backends. A gate more than 10 times the worst measured value needs its reason in the comment above the test. The listing of every gate against its measured value stays a comment of the issue.
+
 - **Differences between the copies of the engine functions** ([#671](https://github.com/h-shiono/MRTKLIB/issues/671)). `docs/dev/sibling-copies.md` lists how `ddres`, `zdres`, `udion`, `resamb_LAMBDA`, `filter2_`, `detslp_*` and `varerr` differ between the engines, and which fixes are missing from a copy.
 
 ## [v0.7.19] - 2026-11-30

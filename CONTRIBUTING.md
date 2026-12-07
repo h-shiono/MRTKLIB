@@ -115,7 +115,8 @@ cd build && ctest --output-on-failure -j16   # measured on 8 cores; adjust for y
 
 All tests must pass before you open a PR. If your change makes a test
 fail intentionally, update the test in the same commit and explain why in
-the commit message.
+the commit message. When you add a check or change a tolerance, size it by
+[`docs/dev/test-gates.md`](docs/dev/test-gates.md).
 
 #### Sanitizer and coverage builds
 
