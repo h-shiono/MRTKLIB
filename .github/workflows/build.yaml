@@ -6,13 +6,23 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+    # Documentation-only changes build and test nothing. Not on format.yaml:
+    # `format` is the required check, and a skipped workflow never reports.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'mkdocs.yml'
+      - '.claude/**'
+      - 'LICENSE'
+      - 'CITATION.cff'
   workflow_dispatch:
 
-# A new push to a PR cancels its older run. Other runs get a group per commit:
-# a shared group would still drop a waiting develop / main run when the next
-# merge queues, and every merge must keep its result.
+# A new push to a PR cancels its older run. Every other run has a group of its
+# own: a shared group would drop a waiting develop / main run when the next
+# merge queues (every merge must keep its result), and a waiting manual run
+# when the same commit is dispatched again.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

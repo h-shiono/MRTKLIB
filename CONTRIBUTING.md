@@ -135,9 +135,10 @@ checks the pinned formatter versions.
 #### Sanitizer and coverage builds
 
 CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs
-every test there (`.github/workflows/sanitizers.yaml`), as three parallel
-shards of one job (`-L vrs -LE realtime`, `-LE "vrs|realtime"`, `-L realtime`);
-any sanitizer report fails its shard. A test and the checks that read its
+every test there (`.github/workflows/sanitizers.yaml`), as six parallel
+shards of one job: the label groups `-L vrs -LE realtime`, `-LE "vrs|realtime"`
+and `-L realtime`, each cut in two by a test-name regex (`-R` / `-E`, the
+`SPLIT_*` variables of the workflow). Any sanitizer report fails its shard. A test and the checks that read its
 output must carry the same `vrs` / `realtime` labels, or the check runs in a
 shard without its input. To reproduce a report locally:
 
