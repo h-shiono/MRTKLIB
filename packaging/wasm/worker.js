@@ -2,10 +2,11 @@
 //
 // Message in:  { files: File[], args: string[], mode: 'memfs' | 'workerfs' }
 // Messages out: { type: 'log', s } for each line mrtk prints, then
-//               { type: 'done', rc, outputs: { name: Uint8Array } }
+//               { type: 'done', rc, outputs: { path: Uint8Array } }
 //
 // The input files appear under /in/<file name>, the working directory is
-// /out, and every file mrtk writes there is returned. A module instance runs
+// /out, and every file mrtk writes there, in subdirectories too, is returned
+// under its path relative to /out. A module instance runs
 // main() once, so start a new worker for every run.
 //
 // mode 'memfs' (default) copies the files into memory first: fast, but the
@@ -38,9 +39,15 @@ onmessage = async (e) => {
       rc = err && err.status !== undefined ? err.status : String(err);
     }
     const outputs = {};
-    for (const name of M.FS.readdir('/out')) {
-      if (name !== '.' && name !== '..') outputs[name] = M.FS.readFile('/out/' + name);
-    }
+    const collect = (dir, rel) => {
+      for (const name of M.FS.readdir(dir)) {
+        if (name === '.' || name === '..') continue;
+        const path = dir + '/' + name;
+        if (M.FS.isDir(M.FS.stat(path).mode)) collect(path, rel + name + '/');
+        else outputs[rel + name] = M.FS.readFile(path);
+      }
+    };
+    collect('/out', '');
     postMessage({ type: 'done', rc, outputs });
   } catch (err) {
     // An exception in an async handler would otherwise vanish silently.
