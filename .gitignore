@@ -74,8 +74,17 @@ __pycache__/
 # MacOS metadata files
 .DS_Store
 
-# Claude Code project config/memory
-.claude/
+# Claude Code: the shared harness is committed, everything else is local.
+# Un-ignore one path at a time, so that a local file does not become addable.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/test-summarizer.md
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/test/
 CLAUDE.local.md
 
 # Build/tool caches

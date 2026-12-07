@@ -34,7 +34,7 @@ The last three releases. Everything earlier is in [`docs/releases/changelog.md`]
 
 ### Test Status
 
-`ctest --test-dir build -N` lists the current tests. Large datasets are fetched on first use from `h-shiono/mrtklib-data` release assets (#386; network needed once, cache `~/.cache/mrtklib-data`). The RT replay tests (label `realtime`) run concurrently, each with its own console port and working directory, and pace against the wall clock: they can still false-fail when the host is oversubscribed (`-j24` on 8 cores drops `rtkrcv_rt` epochs), and even 8 busy cores next to a single replay move a marginal AR decision (`rtkrcv_rt_clas_sf1gap` re-fixes ~150 s later after 16:40:49; its gate is unaffected). Measured on an 8-core Mac: `-j16` passes, `-j24` does not; size `-j` for other hosts by measurement, not by rule. Never run two ctest instances on the same host at once: the RT console ports (52003–52027) are host-wide, and within one tree the claslib/madocalib fixtures extract and then delete each other's files under `tests/data/` — the same applies to the PPC benchmark.
+`ctest --test-dir build -N` lists the current tests. Large datasets are fetched on first use from `h-shiono/mrtklib-data` release assets (#386; network needed once, cache `~/.cache/mrtklib-data`). The RT replay tests (label `realtime`) run concurrently, each with its own console port and working directory, and pace against the wall clock: they can still false-fail when the host is oversubscribed (`-j24` on 8 cores drops `rtkrcv_rt` epochs), and even 8 busy cores next to a single replay move a marginal AR decision (`rtkrcv_rt_clas_sf1gap` re-fixes ~150 s later after 16:40:49; its gate is unaffected). Measured on an 8-core Mac: `-j16` passes, `-j24` does not; size `-j` for other hosts by measurement, not by rule. Never run two ctest instances on the same host at once: the RT console ports (52003–52027) are host-wide, and within one tree the claslib/madocalib fixtures extract and then delete each other's files under `tests/data/` — the same applies to the PPC benchmark. `scripts/tools/run_exclusive.sh` holds a host-wide lock for this: run ctest and the benchmarks through it (§6).
 
 ---
 
@@ -56,7 +56,7 @@ Hard rules. No exceptions, no matter how reasonable an action seems in context.
 
 - **NEVER alter GNSS algorithms, matrix operations, or physical constants** during structural / refactoring work unless explicitly instructed.
 - **NEVER create `rtcm_t` on the stack or in static arrays** — it is ~7.5 MB (its ~307 MB `lclblock_t` is now lazily heap-allocated). Always heap-allocate with `calloc`. See §7.1 for the size table of other large structs.
-- **NEVER mark a task complete without running `ctest --output-on-failure`** and confirming all tests pass. The one exception is a change that touches documentation and repository metadata only (Markdown, `.gitignore`; no code, no CMake, no scripts, no test data): there the gate is the formatters, the docs build and CI (§9.5).
+- **NEVER mark a task complete without running the full test suite** (§6) and confirming all tests pass. The one exception is a change that touches documentation and repository metadata only (Markdown, `.gitignore`; no code, no CMake, no scripts, no test data): there the gate is the formatters, the docs build and CI (§9.5).
 - **NEVER assume upstream library behavior** — read the actual source when integrating.
 - **NEVER silently swallow a test tolerance change** — flag it to the user with the numerical delta.
 - **NEVER commit test data of 1 MB or more** — large datasets are release assets of `h-shiono/mrtklib-data`, pinned in `tests/data/datasets.cmake` (#386). **Never replace a published asset**; a changed dataset is a new `<name>-v<N+1>`.
@@ -91,10 +91,10 @@ mrtklib/
 ├── docs/                  # User-facing docs (Zensical site, configured by mkdocs.yml); docs/dev/ for developer references
 ├── vcpkg/                 # Dependency management
 ├── tasks/                 # Maintainer-local task tracker & lessons (gitignored)
-└── .claude/               # Maintainer-local Claude Code config (gitignored)
+└── .claude/               # Claude Code harness: agents, skills, hooks, shared settings (committed); settings.local.json is local
 ```
 
-`tasks/` and `.claude/` are gitignored. A fresh clone of the repository will not contain them. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
+`tasks/` is gitignored, and so is everything under `.claude/` except the shared harness (`agents/`, `skills/`, `hooks/`, `settings.json`). A fresh clone has the harness and no local state. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
 
 ---
 
@@ -143,9 +143,15 @@ These hurt the codebase. Don't do them even if they seem helpful:
 |---------------|--------------------------------------------------------|
 | Configure     | `cmake --preset default`                               |
 | Build         | `cmake --build build`                                  |
-| Test (all)    | `cd build && ctest --output-on-failure -j16`           |
-| Test (filter) | `cd build && ctest -R <pattern> --output-on-failure`   |
-| Coverage      | `cd build && ctest -T Coverage`                        |
+| Test (all)    | `scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16` |
+| Test (filter) | `scripts/tools/run_exclusive.sh ctest --test-dir build -R <pattern> --output-on-failure` |
+| Coverage      | `scripts/tools/run_exclusive.sh ctest --test-dir build -T Coverage` |
+| List tests    | `ctest --test-dir build -N`                            |
+| New worktree  | `scripts/tools/setup_worktree.sh` (venv, configure, tool versions) |
+
+`run_exclusive.sh` lets one test or benchmark run be active per host and waits for the one in progress (the reasons are in §1, Test Status). In a Claude Code session a hook refuses a ctest that does not go through it; CI and contributors outside Claude Code can still call `ctest` directly. Add `-FC .` to keep the data the fixtures extract, for example to compare outputs afterwards; the next plain run removes it.
+
+A fresh `git worktree` has no Python environment and no build directory: run `scripts/tools/setup_worktree.sh` first, or CMake picks a Python without numpy and the Python-checked tests all fail.
 
 For long ctest runs (the full suite takes ~8 min at `-j16` on 8 cores, the RT replays set the floor), prefer launching a `test-summarizer` subagent so the main context is not blocked. See §9.3.
 
@@ -317,7 +323,7 @@ The `Agent` tool has real costs: the subagent has no context from the current co
 - The task needs intermediate clarification back to the user
 - A direct edit / single-file change is what's actually required
 
-**Typical specialised shapes** (project conveniences live under `.claude/agents/`, gitignored; external contributors can configure their own):
+**Typical specialised shapes** (the project's agents are in `.claude/agents/`):
 
 - Algorithm safety review for diffs under `src/pos/`, `src/clas/`, `src/madoca/`, `src/models/`
 - Test suite runner for long ctest invocations (the run takes minutes; main context stays free)
@@ -337,7 +343,7 @@ After any user correction:
 
 A task is done when:
 
-- [ ] All tests pass (`ctest --output-on-failure`)
+- [ ] All tests pass (the full suite, run as in §6)
 - [ ] No test tolerances were silently changed
 - [ ] Doxygen docstrings exist for new / modified public functions
 - [ ] Maintainer task tracker reflects completion
@@ -352,16 +358,14 @@ For a change that touches documentation only, the first item is replaced by: the
 
 ### Slash commands and skills
 
-The maintainer's `.claude/` directory (gitignored) contains project-specific Claude Code commands and agents. They are conveniences for the maintainer's workflow, not a public API surface. External contributors using Claude Code can register equivalent commands in their own workspace.
+`.claude/` holds the project's Claude Code harness, and it is committed so that every checkout, worktree and cloud session gets the same one:
 
-Examples of the patterns covered:
+- `.claude/skills/` — slash commands (`/test`, …). A skill says what to do and why, and fixes the output format.
+- `.claude/agents/` — subagents with one job each (§9.3).
+- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main` and a pull-request merge, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive.
+- `.claude/settings.json` — the hook wiring and the permission rules everyone shares. Personal rules go to `.claude/settings.local.json`, which is not committed.
 
-| Pattern | What it does |
-|---------|--------------|
-| `/test` | Build + run full ctest, summarize failures |
-| `/review` | Review staged diff against §3 NEVER DO + [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) |
-| `/upstream-diff` | Compare MRTKLIB against upstream for a given library |
-| `/docgen` | Generate Doxygen stubs for undocumented functions in a file |
+These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes.
 
 ### Tool discipline
 
