@@ -1,0 +1,11 @@
+Third-party software in the mrtk binary
+=======================================
+
+MRTKLIB itself is distributed under the BSD 2-clause licence in LICENSE.
+The prebuilt binary also contains the following code, each under its own
+licence. The licence texts follow below.
+
+- tomlc99 (TOML parser, src/core/tomlc99): MIT licence
+- OpenBLAS (BLAS / LAPACK, linked statically): BSD 3-clause licence
+- Reference LAPACK, as the C translation that OpenBLAS builds
+  (lapack-netlib): BSD 3-clause licence

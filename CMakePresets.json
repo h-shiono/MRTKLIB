@@ -50,6 +50,20 @@
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
         "MRTK_FUZZ_ENGINE": "ON"
       }
+    },
+    {
+      "name": "release",
+      "displayName": "Release binary",
+      "description": "Prebuilt binaries (#708): default optimisation (-O2, asserts kept, as in the default preset) without debug info; OpenBLAS linked statically, found through CMAKE_PREFIX_PATH",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-O2",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2",
+        "BLA_VENDOR": "OpenBLAS",
+        "BLA_STATIC": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -68,6 +82,10 @@
     {
       "name": "fuzz",
       "configurePreset": "fuzz"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
     }
   ]
 }
