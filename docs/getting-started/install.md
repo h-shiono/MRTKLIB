@@ -1,5 +1,37 @@
 # Installation
 
+## Prebuilt Binaries (Linux)
+
+Every [GitHub Release](https://github.com/h-shiono/MRTKLIB/releases) since v0.7.20 carries a ready-to-run `mrtk` for Linux:
+
+| Archive | For |
+|---------|-----|
+| `mrtk-vX.Y.Z-linux-x86_64.tar.gz` | 64-bit PCs and servers; Windows under WSL2 |
+| `mrtk-vX.Y.Z-linux-aarch64.tar.gz` | 64-bit ARM (ARMv8-A), for example a Raspberry Pi with a **64-bit** OS |
+
+They need glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8, Raspberry Pi OS Bullseye and later) and nothing else: the matrix library (OpenBLAS) is linked in.
+
+```bash
+VER=v0.7.20
+ARCH=x86_64            # or aarch64 (check with: uname -m)
+BASE=https://github.com/h-shiono/MRTKLIB/releases/download/$VER
+
+curl -LO "$BASE/mrtk-$VER-linux-$ARCH.tar.gz"
+curl -LO "$BASE/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+
+tar xzf "mrtk-$VER-linux-$ARCH.tar.gz"
+cd "mrtk-$VER-linux-$ARCH"
+./mrtk --version
+```
+
+The archive holds `mrtk`, the sample configurations in `conf/`, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Copy `mrtk` to a directory on your `PATH` (for example `~/.local/bin`) to call it from anywhere.
+
+Each binary passed the regression suite on its own architecture before it was attached to the release. On a Raspberry Pi, `uname -m` must print `aarch64`: a 32-bit OS (`armv7l`) cannot run it.
+
+!!! note "Raspberry Pi Zero 2 W"
+    The aarch64 binary was checked on a Raspberry Pi Zero 2 W (Cortex-A53, 512 MB) with 64-bit Raspberry Pi OS. CLAS PPP-RTK in real time (`mrtk run`, two L6 channels merged, 1 Hz) used about 14 % of one core and 74 MiB of memory; post-processing one hour of 1 Hz CLAS data took 6 to 8 minutes with at most 98 MiB. macOS and native Windows binaries are not provided; build from source below.
+
 ## Prerequisites
 
 | Requirement | Version | Notes |
