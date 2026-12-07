@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 Release `$ARGUMENTS`. `CLAUDE.md` section 8 ("Releases") is the procedure; this skill adds the checks around it. Each stage ends in something public (a pull request, a tag, a Release), so each needs the user's approval, and the merges are the maintainer's.
 
-Start by saying which stage the release is in: look at the branches (`release/<version>`), the tags, the GitHub Releases and the milestone, and do not assume it starts at stage 1.
+Start with `git fetch origin --tags`, then say which stage the release is in: look at the branches (`release/<version>`), the tags, the GitHub Releases and the milestone (closed ones included), and do not assume it starts at stage 1.
 
 ## Before stage 1
 
@@ -23,7 +23,7 @@ From `develop`, branch `release/<version>` and:
 - update the README "Latest" block and the release table in `CLAUDE.md` section 1 (add the new row, drop the oldest);
 - state ABI and API changes explicitly (struct layouts, removed declarations, configuration keys): collect them from the changelog entries marked as such.
 
-The pull request to `main` lists `Closes #N`, one per line, for every issue the release ships: a comma-separated list links only the first. Take the list from the milestone, and name separately the issues that only ever had `Refs` and must be closed by hand.
+The pull request to `main` lists `Closes #N`, one per line, for every issue the release ships: a comma-separated list links only the first. Take the list from the milestone, and name separately the issues that only ever had `Refs` and must be closed by hand. An issue that `/milestone-status` reports as partly done is on neither list: it stays open, or the user moves what is left to another issue first.
 
 Checks: the docs build, the pinned formatters, the full suite on the release branch.
 

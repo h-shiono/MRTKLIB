@@ -14,7 +14,7 @@ The real-time replays pace against the wall clock and are not reproducible on an
 
 ## How
 
-1. Base tree: a worktree at the base ref (`git worktree add <dir> <ref>`, then `scripts/tools/setup_worktree.sh`). Reuse one that is already at that commit.
+1. Base tree: `git fetch origin` first when the base is a remote branch, so that it is the current one, and name the base commit in the report. Then a worktree at the base ref (`git worktree add <dir> <ref>`, then `scripts/tools/setup_worktree.sh`). Reuse one that is already at that commit.
 2. Configure each tree into its own build directory with the deterministic option, the same build type and the same Python on both sides, and build.
 3. Run the post-processing tests on each side, one after the other, through the host lock, without the cleanup tests, so that what the runs wrote is still there afterwards:
    `scripts/tools/run_exclusive.sh ctest --test-dir <build dir> -LE realtime -E '_cleanup$' --output-on-failure -j16`
