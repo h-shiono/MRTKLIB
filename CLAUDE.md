@@ -149,7 +149,7 @@ These hurt the codebase. Don't do them even if they seem helpful:
 | List tests    | `ctest --test-dir build -N`                            |
 | New worktree  | `scripts/tools/setup_worktree.sh` (venv, configure, tool versions) |
 
-`run_exclusive.sh` lets one test or benchmark run be active per host and waits for the one in progress (the reasons are in §1, Test Status). In a Claude Code session a hook refuses a ctest that does not go through it; CI and contributors outside Claude Code can still call `ctest` directly. Add `-FC .` to keep the data the fixtures extract, for example to compare outputs afterwards; the next plain run removes it.
+`run_exclusive.sh` lets one test or benchmark run be active per host and waits for the one in progress (the reasons are in §1, Test Status). In a Claude Code session a hook refuses a ctest that does not go through it; CI and contributors outside Claude Code can still call `ctest` directly. To keep the data the fixtures extract and the files the tests write, for example to compare outputs afterwards, leave the cleanup tests out: `-E '_cleanup$'` on a full run, `-FC .` on a run filtered with `-R` (there ctest adds the cleanup tests by itself, and `-FC` stops that; in a full run they are selected like any other test). The next plain run removes the data.
 
 A fresh `git worktree` has no Python environment and no build directory: run `scripts/tools/setup_worktree.sh` first, or CMake picks a Python without numpy and the Python-checked tests all fail.
 
@@ -377,8 +377,12 @@ These files follow the same rule as the rest of the repository: nothing in them 
 | `/pr-open` | Draft a pull request to `develop` (title, body, labels, milestone), show it, create it after approval |
 | `/review-reply <url>` | Read every review thread, judge and fix the findings, draft the replies; commit, push and post after approval |
 | `/post-merge <N>` | After the maintainer merged: update `develop`, list what can be removed, bring the tracker up to date |
+| `/milestone-status [version]` | Where a version stands: left to do, done and waiting for the release, open pull requests, CHANGELOG entries missing |
+| `/handoff` | A document from which another session or host can continue the work |
+| `/release <version>` | The four stages of §8 with the checks around them |
+| `/byte-compare [base]` | Outputs byte-identical to a base revision on the deterministic build: the evidence for "no positioning change" |
 
-The last three act on GitHub or on branches, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
+`/pr-open`, `/review-reply`, `/post-merge`, `/handoff` and `/release` act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
 
 ### Tool discipline
 
