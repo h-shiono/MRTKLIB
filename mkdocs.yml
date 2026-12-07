@@ -89,6 +89,7 @@ nav:
   - Home: index.md
   - Getting Started:
     - Installation: getting-started/install.md
+    - Running in the Browser: getting-started/browser.md
     - First Run: getting-started/first-run.md
   - User Guide:
     - CLI Reference: guide/cli.md

@@ -1,0 +1,15 @@
+Third-party software in mrtk.wasm and mrtk.js
+=============================================
+
+MRTKLIB itself is distributed under the BSD 2-clause licence in LICENSE.
+The WebAssembly build also contains the following code, each under its own
+licence. The licence texts follow below.
+
+- tomlc99 (TOML parser, src/core/tomlc99): MIT licence
+- Emscripten runtime and JavaScript glue: MIT licence or University of
+  Illinois/NCSA Open Source License
+- musl libc, as shipped with Emscripten: MIT licence
+- LLVM compiler-rt, as shipped with Emscripten: Apache License 2.0 with LLVM
+  exceptions
+- dlmalloc (memory allocator, as shipped with Emscripten): public domain
+  (CC0), no licence text required
