@@ -145,6 +145,16 @@ target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
+# Coverage builds: atomic gcov counters for the code that tests run on several
+# threads. utest_geoid_threads calls geoidh() from four threads; with plain
+# counters concurrent increments are lost and gcovr fails on the negative
+# counts GCC derives from them. Atomic counters for every file made the test
+# run 6.5 times slower (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
+# are limited to these files. Add a file here when a test runs it on threads.
+if(CMAKE_C_FLAGS MATCHES "--coverage")
+    set_source_files_properties(src/models/mrtk_geoid.c
+        PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
+endif()
 target_compile_definitions(mrtklib PUBLIC
     ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
 )
@@ -222,7 +232,7 @@ else()
 endif()
 
 # ── mrtk (unified CLI) ────────────────────────────────────────────────────────
-add_executable(mrtk
+set(_MRTK_APP_SOURCES
     apps/mrtk/mrtk_main.c
     apps/rnx2rtkp/rnx2rtkp.c
     apps/rtkrcv/rtkrcv.c
@@ -237,8 +247,43 @@ add_executable(mrtk
     apps/cssr2rtcm3/cssr2rtcm3.c
     apps/l6extract/l6extract.c
 )
+add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+
+# ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
+# `emcmake cmake --preset wasm` builds the same sources twice over:
+# - every executable (mrtk, the unit tests) as a Node program reading the host
+#   file system directly, so the test suite runs unchanged under ctest; the #!
+#   line makes mrtk.js executable, which the regression tests need because
+#   they start $<TARGET_FILE:mrtk> themselves and CMake prefixes the
+#   cross-compiling emulator only to a bare target name;
+# - mrtk_web (web/mrtk.js + web/mrtk.wasm): the browser build, a module
+#   factory for a Web Worker with WORKERFS to mount the user's files.
+# Only the JavaScript glue differs: the .wasm of the two is the same file,
+# which the release workflow checks, so the tests cover what is shipped.
+# 128 MB initial memory: the static data alone needs 63 MB plus the 8 MB
+# stack, which the main thread of a native build also has.
+if(EMSCRIPTEN)
+    set(_MRTK_WASM_COMMON
+        -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB
+        -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1)
+    target_link_options(mrtklib INTERFACE
+        ${_MRTK_WASM_COMMON}
+        "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
+
+    add_executable(mrtk_web ${_MRTK_APP_SOURCES})
+    target_include_directories(mrtk_web PRIVATE apps/rtkrcv)
+    target_link_libraries(mrtk_web PRIVATE mrtklib)
+    set_target_properties(mrtk_web PROPERTIES
+        MRTK_WASM_WEB ON
+        OUTPUT_NAME mrtk
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
+    target_link_options(mrtk_web PRIVATE
+        -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
+        -sINVOKE_RUN=0 -lworkerfs.js
+        -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.

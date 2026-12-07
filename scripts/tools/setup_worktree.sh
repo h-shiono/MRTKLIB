@@ -16,9 +16,13 @@
 #                   copy the local files listed in .worktreeinclude from the
 #                   main checkout, then run the checks
 #   --check         only run the checks; create and change nothing
-#   --install       also install the pinned formatters as uv tools
-#                   (clang-format, ruff) and taplo into ~/.local/bin
+#   --install       also install the pinned formatters into ~/.local/bin
+#                   (clang-format and ruff through uv, or through a venv of
+#                   their own when there is no uv; taplo from its release,
+#                   checksum verified, on Linux x86_64).  Without uv the
+#                   Python environment is a plain venv as well.
 #   --no-configure  skip the CMake configure step
+#   --print-pins    print the pinned formatter versions and exit
 #
 # Exit status: 0 when every check passes, 1 otherwise.
 set -u
@@ -38,8 +42,15 @@ for arg in "$@"; do
     --check) check_only=1 ;;
     --install) install=1 ;;
     --no-configure) configure=0 ;;
+    --print-pins)
+        # One line per tool, for CI to compare with the other places that pin.
+        echo "clang-format $CLANG_FORMAT_VERSION"
+        echo "ruff $RUFF_VERSION"
+        echo "taplo $TAPLO_VERSION $TAPLO_SHA256_LINUX_X86_64"
+        exit 0
+        ;;
     -h | --help)
-        sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -54,6 +65,16 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     exit 2
 }
 cd "$root" || exit 2
+
+# Tools installed by --install (and by uv) live in ~/.local/bin, which a fresh
+# container does not have on PATH.
+case ":$PATH:" in
+*":$HOME/.local/bin:"*) local_bin_on_path=1 ;;
+*)
+    local_bin_on_path=0
+    PATH="$HOME/.local/bin:$PATH"
+    ;;
+esac
 
 failures=0
 ok() { printf '  ok    %s\n' "$1"; }
@@ -82,11 +103,24 @@ if [ "$check_only" -eq 0 ]; then
         done <"$root/.worktreeinclude"
     fi
 
-    if [ ! -x "$venv_python" ]; then
+    # Also when the environment is there but incomplete: an install that
+    # failed half-way (no network, say) leaves a Python without the packages,
+    # and the next run must finish the job, not skip it.
+    if ! { [ -x "$venv_python" ] && "$venv_python" -c 'import numpy' 2>/dev/null; }; then
         if command -v uv >/dev/null 2>&1; then
             (cd "$root/scripts" && uv sync --quiet) || bad "uv sync in scripts/ failed"
         else
-            bad "uv is not installed: cannot create scripts/.venv (https://docs.astral.sh/uv/)"
+            # No uv (a bare container, for one): a plain venv with the
+            # dependencies that scripts/pyproject.toml lists.
+            deps="$(python3 -c 'import sys, tomllib
+print("\n".join(tomllib.load(open(sys.argv[1], "rb"))["project"]["dependencies"]))' \
+                "$root/scripts/pyproject.toml" 2>/dev/null)"
+            if [ -n "$deps" ] && { [ -x "$venv_python" ] || python3 -m venv "$root/scripts/.venv" 2>/dev/null; }; then
+                printf '%s\n' "$deps" | xargs "$venv_python" -m pip install --quiet --disable-pip-version-check ||
+                    bad "pip install into scripts/.venv failed (run this script again to retry)"
+            else
+                bad "cannot create scripts/.venv: install uv (https://docs.astral.sh/uv/), or python3 >= 3.12 with the venv module"
+            fi
         fi
     fi
 
@@ -97,12 +131,28 @@ if [ "$check_only" -eq 0 ]; then
     fi
 
     if [ "$install" -eq 1 ]; then
-        if command -v uv >/dev/null 2>&1; then
-            uv tool install --quiet --force "clang-format==$CLANG_FORMAT_VERSION" || bad "clang-format install failed"
-            uv tool install --quiet --force "ruff==$RUFF_VERSION" || bad "ruff install failed"
-        else
-            python3 -m pip install --quiet "clang-format==$CLANG_FORMAT_VERSION" "ruff==$RUFF_VERSION" ||
-                bad "pip install of clang-format / ruff failed"
+        mkdir -p "$HOME/.local/bin"
+        need=""
+        clang-format --version 2>/dev/null | grep -q "$CLANG_FORMAT_VERSION" || need="$need clang-format==$CLANG_FORMAT_VERSION"
+        ruff --version 2>/dev/null | grep -q "$RUFF_VERSION" || need="$need ruff==$RUFF_VERSION"
+        if [ -n "$need" ]; then
+            if command -v uv >/dev/null 2>&1; then
+                for spec in $need; do
+                    uv tool install --quiet --force "$spec" || bad "install of $spec failed"
+                done
+            else
+                # No uv: a venv of its own (a system Python refuses pip
+                # installs on current distributions), linked into ~/.local/bin.
+                tools="${XDG_DATA_HOME:-$HOME/.local/share}/mrtklib-tools"
+                # shellcheck disable=SC2086
+                if python3 -m venv "$tools" 2>/dev/null && "$tools/bin/python" -m pip install --quiet --disable-pip-version-check $need; then
+                    for t in clang-format ruff; do
+                        [ -x "$tools/bin/$t" ] && ln -sf "$tools/bin/$t" "$HOME/.local/bin/$t"
+                    done
+                else
+                    bad "install of$need failed (python3 -m venv + pip)"
+                fi
+            fi
         fi
         if ! taplo --version 2>/dev/null | grep -q "$TAPLO_VERSION"; then
             if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
@@ -110,7 +160,6 @@ if [ "$check_only" -eq 0 ]; then
                 url="https://github.com/tamasfe/taplo/releases/download/$TAPLO_VERSION/taplo-linux-x86_64.gz"
                 if curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$tmp" "$url" &&
                     echo "$TAPLO_SHA256_LINUX_X86_64  $tmp" | sha256sum -c - >/dev/null; then
-                    mkdir -p "$HOME/.local/bin"
                     gunzip -c "$tmp" >"$HOME/.local/bin/taplo" && chmod +x "$HOME/.local/bin/taplo"
                 else
                     bad "taplo download or checksum failed"
@@ -174,6 +223,10 @@ if [ "$free_gb" -ge "$MIN_FREE_GB" ]; then
     ok "disk: ${free_gb} GB free"
 else
     bad "disk: only ${free_gb} GB free (a build plus the test data cache needs about ${MIN_FREE_GB} GB)"
+fi
+
+if [ "$local_bin_on_path" -eq 0 ] && [ -d "$HOME/.local/bin" ]; then
+    note "$HOME/.local/bin is not on PATH: add it, or the formatters above are not found outside this script"
 fi
 
 if [ "$failures" -eq 0 ]; then

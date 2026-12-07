@@ -239,9 +239,10 @@ if pgrep -f "$MRTK_RUN_PATTERN" >/dev/null 2>&1; then
 fi
 
 export MRTK_EXCLUSIVE_HELD=1
-# exec: the command takes over this PID, which is the one in the lock.  A
-# background job would get /dev/null as stdin and ignore SIGINT / SIGQUIT
-# (`mrtk run` under the real-time replay tests then behaves differently), and
-# a child process could outlive a killed wrapper and run without a lock.
+# exec: the command takes over this PID, which is the one in the lock, so a
+# child process cannot outlive a killed wrapper and run without a lock.
+# stdin, signal dispositions and the exit status are the caller's and the
+# command's own (a background job would get /dev/null as stdin and ignore
+# SIGINT / SIGQUIT).
 trap - EXIT
 exec "$@"

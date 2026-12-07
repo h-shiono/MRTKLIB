@@ -64,6 +64,17 @@
         "BLA_VENDOR": "OpenBLAS",
         "BLA_STATIC": "ON"
       }
+    },
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly (Emscripten)",
+      "description": "Run as `emcmake cmake --preset wasm`. Node build of mrtk and the tests plus the browser build web/mrtk.js; internal LU solver (#709)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-wasm",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_DISABLE_FIND_PACKAGE_LAPACK": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -86,6 +97,10 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "wasm",
+      "configurePreset": "wasm"
     }
   ]
 }
