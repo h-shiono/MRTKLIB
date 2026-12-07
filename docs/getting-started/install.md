@@ -27,7 +27,10 @@ cd "mrtk-$VER-linux-$ARCH"
 
 The archive holds `mrtk`, the sample configurations in `conf/`, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Copy `mrtk` to a directory on your `PATH` (for example `~/.local/bin`) to call it from anywhere.
 
-Each binary passed the regression suite on its own architecture before it was attached to the release. On a Raspberry Pi, `uname -m` must print `aarch64`: a 32-bit OS (`armv7l`) cannot run it. macOS and native Windows binaries are not provided; build from source below.
+Each binary passed the regression suite on its own architecture before it was attached to the release. On a Raspberry Pi, `uname -m` must print `aarch64`: a 32-bit OS (`armv7l`) cannot run it.
+
+!!! note "Raspberry Pi Zero 2 W"
+    The aarch64 binary was checked on a Raspberry Pi Zero 2 W (Cortex-A53, 512 MB) with 64-bit Raspberry Pi OS. CLAS PPP-RTK in real time (`mrtk run`, two L6 channels merged, 1 Hz) used about 14 % of one core and 74 MiB of memory; post-processing one hour of 1 Hz CLAS data took 6 to 8 minutes with at most 98 MiB. macOS and native Windows binaries are not provided; build from source below.
 
 ## Prerequisites
 
