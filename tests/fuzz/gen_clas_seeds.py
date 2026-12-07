@@ -277,8 +277,8 @@ def main():
         st6(b, rng, m40, tow, iod, 1, 1, 1, 3)
         st7(b, rng, m40, tow, iod, 1)
         st8(b, rng, m40, tow, iod, 1, 3, 2, 20)
-        st12(b, rng, m40, tow, iod, 1, 3, 3, 3, 6, 20)
-        st10(b, rng, 0, 2)  # last: the decoder reads one block less than ST10 has
+        st10(b, rng, 1, 2)
+        st12(b, rng, m40, tow, iod, 0, 3, 3, 3, 6, 20)
 
     def b40(b):
         st9(b, rng, m40, tow, iod, 1, 5, 1, 0, 5, 24)
@@ -321,7 +321,7 @@ def main():
         st5(b, rng, m16, tow, iod, 1)
         st6(b, rng, m16, tow, iod, 0, 1, 1, 0)
 
-    build("mask40_st3_6_7_8_12_10", m40, a40)
+    build("mask40_st3_6_7_8_10_12", m40, a40)
     build("mask40_st9_11_4_5", m40, b40, ch=1)
     build("mask64_st2_3_6_8_7", m64, a64)
     build("mask64_st11_12_9", m64, b64, ch=1)

@@ -2708,7 +2708,11 @@ static int decode_cssr_si(clas_ctx_t* ctx, int ch, clas_l6buf_t* l6, int i0) {
     cssr->si_sz = getbitu(l6->buff, i, 2);
     i += 2;
 
-    for (j = 0; j < cssr->si_sz; j++) {
+    /* The data size is the number of 40-bit blocks minus one (IS-QZSS-L6
+     * Table 4.1.2-31), as check_bit_width_si() counts. Upstream claslib reads
+     * one block less, which leaves the cursor 40 bits short and loses the
+     * messages after an ST10 in the subframe. */
+    for (j = 0; j <= cssr->si_sz; j++) {
         cssr->si_data[j] = (uint64_t)getbitu(l6->buff, i, 8) << 32;
         i += 8;
         cssr->si_data[j] |= getbitu(l6->buff, i, 32);

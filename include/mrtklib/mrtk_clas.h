@@ -322,8 +322,8 @@ typedef struct {                                /* CSSR main decoder state */
     int l6facility;                             /* L6 facility */
     ssrn_t ssrn[CSSR_MAX_NET];                  /* per-network correction data */
     int si_cnt;                                 /* service information count */
-    int si_sz;                                  /* service information size */
-    uint64_t si_data[4];                        /* service information data */
+    int si_sz;                                  /* service information data size: 40-bit blocks - 1 */
+    uint64_t si_data[4];                        /* service information data, si_sz + 1 blocks */
 } cssr_t;
 
 /*============================================================================
