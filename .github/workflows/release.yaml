@@ -34,6 +34,14 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run (a release build takes
+# up to 90 min). A release run is never cancelled: it uploads the assets, and a
+# cancelled one would leave the Release with some of them missing. Every run
+# other than a pull request has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   OPENBLAS_VERSION: 0.3.29
   OPENBLAS_SHA256: 38240eee1b29e2bde47ebb5d61160207dc68668a54cac62c076bb5032013b1eb
