@@ -1,0 +1,137 @@
+# Experimental WebAssembly build attached to each GitHub Release (#709, part
+# of #114): mrtk.js + mrtk.wasm for a Web Worker, with an example worker and
+# page. Publishing a Release (§8 step 3, by hand) starts the run, like the
+# Linux binaries (release.yaml); this is a separate file so that either can
+# change without the other, and it writes its own checksum file.
+#
+# Decisions (#709):
+# - Emscripten pinned to one version: the numbers depend on its libc (musl
+#   libm), so a change of version is a change to review, not a drift.
+# - Internal LU solver: no LAPACK for wasm32. Measured on the prototype: the
+#   solution status matches the native internal-LU build epoch by epoch and
+#   positions agree within about 1 mm (MADOCA PPP / PPP-AR, CLAS PPP-RTK).
+# - The gate is the existing test suite run under Node: the preset links every
+#   executable for Node as well as the browser build, and the .wasm of the two
+#   links must be the same file (checked below), so the tests exercise what is
+#   shipped. Only the browser's file access (WORKERFS) is not covered.
+#
+# A pull request that changes this file, the preset or packaging/wasm runs the
+# same build and tests without uploading.
+name: Release WebAssembly
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - .github/workflows/release-wasm.yaml
+      - CMakePresets.json
+      - packaging/wasm/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: emscripten/emsdk:7.0.2
+    timeout-minutes: 90
+    env:
+      XDG_CACHE_HOME: /github/home/.cache
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git describe needs the tags for `mrtk --version`
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Python test dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq python3-numpy
+
+      - name: Configure
+        run: |
+          emcc --version | head -1
+          emcmake cmake --preset wasm -DPython3_EXECUTABLE=/usr/bin/python3
+
+      - name: Build
+        run: cmake --build build-wasm -j"$(nproc)"
+
+      - name: Same .wasm for the tests and the browser
+        run: |
+          cmp build-wasm/mrtk.wasm build-wasm/web/mrtk.wasm
+          ls -l build-wasm/web
+          build-wasm/mrtk.js --version
+
+      - name: Cache test datasets
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/mrtklib-data
+          key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+      # The real-time replays need sockets and threads. The tests in
+      # MRTK_WASM_SKIP exercise what WebAssembly does not have, and run in the
+      # native jobs: utest_nf_reject starts mrtk with fork(), the stream tests
+      # open a serial port or a TCP server, utest_geoid_threads needs threads,
+      # and utest_t_misc expands a relative path of about 1 KB of "./", which
+      # the Node file-system layer does not resolve as the C library does.
+      - name: Test
+        run: ctest --test-dir build-wasm --output-on-failure -j"$(nproc)" -LE realtime -E "$MRTK_WASM_SKIP"
+        timeout-minutes: 60
+        env:
+          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_stream_serial|stream_tcpsvr_rebind|utest_geoid_threads|utest_t_misc)$"
+
+      - name: Package
+        run: |
+          ref="${GITHUB_REF_NAME}"
+          case "$ref" in v*) ver="$ref" ;; *) ver="$(git describe --always --tags --match 'v*')" ;; esac
+          name="mrtk-${ver}-wasm"
+          mkdir -p "dist/$name"
+          cp build-wasm/web/mrtk.js build-wasm/web/mrtk.wasm "dist/$name/"
+          cp packaging/wasm/worker.js packaging/wasm/index.html packaging/wasm/README.txt "dist/$name/"
+          cp LICENSE "dist/$name/LICENSE"
+          em="$EMSDK/upstream/emscripten"
+          {
+            cat packaging/wasm/THIRD_PARTY_NOTICES.txt
+            for f in src/core/tomlc99/LICENSE "$em/LICENSE" "$em/system/lib/libc/musl/COPYRIGHT" "$em/system/lib/compiler-rt/LICENSE.TXT"; do
+              printf '\n\n==== %s ====\n\n' "${f#"$em"/}"
+              cat "$f"
+            done
+          } > "dist/$name/THIRD_PARTY_NOTICES.txt"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: dist/*.tar.gz
+          retention-days: 7
+
+  upload:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm
+          path: dist
+
+      # Its own checksum file: release.yaml writes SHA256SUMS for the Linux
+      # archives with --clobber.
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS-wasm
+          cat SHA256SUMS-wasm
+          gh release upload "$TAG" *.tar.gz SHA256SUMS-wasm --clobber --repo "$GITHUB_REPOSITORY"

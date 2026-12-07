@@ -232,7 +232,7 @@ else()
 endif()
 
 # ── mrtk (unified CLI) ────────────────────────────────────────────────────────
-add_executable(mrtk
+set(_MRTK_APP_SOURCES
     apps/mrtk/mrtk_main.c
     apps/rnx2rtkp/rnx2rtkp.c
     apps/rtkrcv/rtkrcv.c
@@ -247,8 +247,43 @@ add_executable(mrtk
     apps/cssr2rtcm3/cssr2rtcm3.c
     apps/l6extract/l6extract.c
 )
+add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+
+# ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
+# `emcmake cmake --preset wasm` builds the same sources twice over:
+# - every executable (mrtk, the unit tests) as a Node program reading the host
+#   file system directly, so the test suite runs unchanged under ctest; the #!
+#   line makes mrtk.js executable, which the regression tests need because
+#   they start $<TARGET_FILE:mrtk> themselves and CMake prefixes the
+#   cross-compiling emulator only to a bare target name;
+# - mrtk_web (web/mrtk.js + web/mrtk.wasm): the browser build, a module
+#   factory for a Web Worker with WORKERFS to mount the user's files.
+# Only the JavaScript glue differs: the .wasm of the two is the same file,
+# which the release workflow checks, so the tests cover what is shipped.
+# 128 MB initial memory: the static data alone needs 63 MB plus the 8 MB
+# stack, which the main thread of a native build also has.
+if(EMSCRIPTEN)
+    set(_MRTK_WASM_COMMON
+        -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB
+        -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1)
+    target_link_options(mrtklib INTERFACE
+        ${_MRTK_WASM_COMMON}
+        "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
+
+    add_executable(mrtk_web ${_MRTK_APP_SOURCES})
+    target_include_directories(mrtk_web PRIVATE apps/rtkrcv)
+    target_link_libraries(mrtk_web PRIVATE mrtklib)
+    set_target_properties(mrtk_web PROPERTIES
+        MRTK_WASM_WEB ON
+        OUTPUT_NAME mrtk
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
+    target_link_options(mrtk_web PRIVATE
+        -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
+        -sINVOKE_RUN=0 -lworkerfs.js
+        -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.
