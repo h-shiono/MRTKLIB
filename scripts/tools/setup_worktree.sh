@@ -22,6 +22,7 @@
 #                   checksum verified, on Linux x86_64).  Without uv the
 #                   Python environment is a plain venv as well.
 #   --no-configure  skip the CMake configure step
+#   --print-pins    print the pinned formatter versions and exit
 #
 # Exit status: 0 when every check passes, 1 otherwise.
 set -u
@@ -41,8 +42,15 @@ for arg in "$@"; do
     --check) check_only=1 ;;
     --install) install=1 ;;
     --no-configure) configure=0 ;;
+    --print-pins)
+        # One line per tool, for CI to compare with the other places that pin.
+        echo "clang-format $CLANG_FORMAT_VERSION"
+        echo "ruff $RUFF_VERSION"
+        echo "taplo $TAPLO_VERSION $TAPLO_SHA256_LINUX_X86_64"
+        exit 0
+        ;;
     -h | --help)
-        sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -95,7 +103,10 @@ if [ "$check_only" -eq 0 ]; then
         done <"$root/.worktreeinclude"
     fi
 
-    if [ ! -x "$venv_python" ]; then
+    # Also when the environment is there but incomplete: an install that
+    # failed half-way (no network, say) leaves a Python without the packages,
+    # and the next run must finish the job, not skip it.
+    if ! { [ -x "$venv_python" ] && "$venv_python" -c 'import numpy' 2>/dev/null; }; then
         if command -v uv >/dev/null 2>&1; then
             (cd "$root/scripts" && uv sync --quiet) || bad "uv sync in scripts/ failed"
         else
@@ -104,9 +115,9 @@ if [ "$check_only" -eq 0 ]; then
             deps="$(python3 -c 'import sys, tomllib
 print("\n".join(tomllib.load(open(sys.argv[1], "rb"))["project"]["dependencies"]))' \
                 "$root/scripts/pyproject.toml" 2>/dev/null)"
-            if [ -n "$deps" ] && python3 -m venv "$root/scripts/.venv" 2>/dev/null; then
+            if [ -n "$deps" ] && { [ -x "$venv_python" ] || python3 -m venv "$root/scripts/.venv" 2>/dev/null; }; then
                 printf '%s\n' "$deps" | xargs "$venv_python" -m pip install --quiet --disable-pip-version-check ||
-                    bad "pip install into scripts/.venv failed"
+                    bad "pip install into scripts/.venv failed (run this script again to retry)"
             else
                 bad "cannot create scripts/.venv: install uv (https://docs.astral.sh/uv/), or python3 >= 3.12 with the venv module"
             fi
