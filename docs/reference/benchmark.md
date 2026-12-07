@@ -219,6 +219,9 @@ was added in v0.7.7, so the earlier tables below do not carry it.
 **TTFF column:**
 - CLAS / RTK: first epoch of a ≥30-consecutive Q=4 run (shown on FIX row)
 - MADOCA: first epoch of a ≥30-consecutive sub-30 cm run (shown on PPP row)
+- single: first epoch of a ≥30-consecutive sub-2 m run (shown on SPP row), so
+  a 0 there means the first evaluated epochs were already within 2 m, not a
+  fix or a sub-30 cm convergence
 
 ### PPC official score
 
