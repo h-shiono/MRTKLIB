@@ -54,13 +54,10 @@
     {
       "name": "release",
       "displayName": "Release binary",
-      "description": "Prebuilt binaries (#708): default optimisation (-O2, asserts kept, as in the default preset) without debug info; OpenBLAS linked statically, found through CMAKE_PREFIX_PATH",
+      "description": "Prebuilt binaries (#708): the compile flags of the default preset (the global -O3 -g of CMakeLists.txt, NDEBUG from RelWithDebInfo), so the release binary differs from the builds the suite runs on only in the matrix backend: OpenBLAS linked statically, found through CMAKE_PREFIX_PATH. The archive strips the debug information",
       "inherits": "default",
       "binaryDir": "${sourceDir}/build-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS_RELEASE": "-O2",
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2",
         "BLA_VENDOR": "OpenBLAS",
         "BLA_STATIC": "ON"
       }
