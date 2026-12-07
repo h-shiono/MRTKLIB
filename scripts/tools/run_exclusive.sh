@@ -88,7 +88,9 @@ holder_pid() {
 # Start time of a process as ps prints it; with the PID it identifies the
 # process even after the PID has been reused.
 proc_start() {
-    ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
+    # Fixed time zone and locale: two terminals with different TZ or LANG
+    # must read the same string for the same process.
+    LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
 }
 
 holder_alive() {

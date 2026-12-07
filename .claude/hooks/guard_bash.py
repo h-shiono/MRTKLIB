@@ -132,6 +132,9 @@ def simple_commands(text):
                 if current:
                     commands.append(current)
                 current = []
+                # Parentheses open and close a subshell: keep them as markers,
+                # so that a `cd` inside does not count for what follows.
+                commands.extend([ch] for ch in tok if ch in "()")
             else:
                 current.append(tok)
         if current:
@@ -169,15 +172,26 @@ def expand_nested(commands):
         prog = os.path.basename(w[0])
         if prog in SHELLS:
             # The script follows the first option group that contains `c`
-            # (-c, -lc, -ec, ...).
-            for idx in range(1, len(w)):
+            # (-c, -lc, -ec, ...). `-o <name>`, `-O <name>` and the long
+            # options with a file take the next word as their value.
+            idx = 1
+            while idx < len(w):
                 opt = w[idx]
-                if opt.startswith("-") and not opt.startswith("--") and "c" in opt[1:]:
+                if opt in ("--rcfile", "--init-file"):
+                    idx += 2
+                    continue
+                if opt[:1] not in "-+" or len(opt) < 2:
+                    break
+                if opt.startswith("--"):
+                    idx += 1
+                    continue
+                if opt[0] == "-" and "c" in opt[1:]:
                     if idx + 1 < len(w):
-                        result.extend(expand_nested(simple_commands(w[idx + 1])))
+                        # It runs in its own process: scope it like a subshell.
+                        nested = expand_nested(simple_commands(w[idx + 1]))
+                        result.extend([["("], *nested, [")"]])
                     break
-                if not opt.startswith("-"):
-                    break
+                idx += 2 if opt[-1] in "oO" else 1
         elif prog == "xargs":
             rest = [x for x in w[1:] if not x.startswith("-")]
             if rest:
@@ -287,7 +301,15 @@ def check_git(words, cwd):
 def check_command(command, cwd=""):
     """Return (decision, reason) for a Bash command, or None to let it pass."""
     findings = []
+    saved = []
     for words in expand_nested(simple_commands(command)):
+        if words == ["("]:
+            saved.append(cwd)
+            continue
+        if words == [")"]:
+            if saved:
+                cwd = saved.pop()
+            continue
         w = strip_prefix(words)
         if not w:
             continue
@@ -346,6 +368,10 @@ SELFTEST = [
     ("bash -lc 'ctest --test-dir build -j16'", "deny"),
     ("sh -ec 'cd build; git commit --no-verify -m x'", "deny"),
     ("zsh -c 'gh pr merge 1'", "deny"),
+    ("bash -o pipefail -c 'ctest -j8'", "deny"),
+    ("bash -euo pipefail -c 'ctest --test-dir build'", "deny"),
+    ("bash --norc -O extglob -c 'git commit -n -m x'", "deny"),
+    ("(cd build && ctest -j4)", "deny"),
     # the marker turns a deny into a question to the user
     ("MRTK_GUARD_ASK=1 ctest --test-dir build -R utest_foo", "ask"),
     ("gh pr merge 123 --merge", "deny"),
@@ -370,6 +396,8 @@ SELFTEST = [
     ("git commit -m -n", None),
     ("git commit --author 'n <n@example.org>' -m 'x'", None),
     ("bash -l script.sh", None),
+    ("bash -o pipefail script.sh -c", None),
+    ("x=$((1 + 2)); echo $x", None),
     ("timeout 60 ctest --test-dir build -N", None),
     ("git push -u origin docs/claude-md-refresh", None),
     ("git push origin v0.7.20", None),
