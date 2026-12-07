@@ -45,6 +45,24 @@ PREFIX_WORDS = {
 }
 # Short options of `git commit` that take a value, attached or as the next word.
 COMMIT_VALUE_FLAGS = set("mFCctuS")
+# Of those, the ones whose value may be the next word (-u and -S only take an
+# attached value).
+COMMIT_NEXT_WORD_FLAGS = set("mFCct")
+# Long options of `git commit` whose value is the next word.
+COMMIT_LONG_VALUE_OPTS = {
+    "--message",
+    "--file",
+    "--reuse-message",
+    "--reedit-message",
+    "--fixup",
+    "--squash",
+    "--author",
+    "--date",
+    "--template",
+    "--cleanup",
+    "--trailer",
+    "--pathspec-from-file",
+}
 SHELLS = {"sh", "bash", "zsh", "dash"}
 # ctest invocations that list or describe tests without running any.
 CTEST_READ_ONLY = {"-N", "--show-only", "--print-labels", "--help", "-h", "--version", "-version"}
@@ -149,10 +167,17 @@ def expand_nested(commands):
         if not w:
             continue
         prog = os.path.basename(w[0])
-        if prog in SHELLS and "-c" in w[1:]:
-            idx = w.index("-c", 1)
-            if idx + 1 < len(w):
-                result.extend(expand_nested(simple_commands(w[idx + 1])))
+        if prog in SHELLS:
+            # The script follows the first option group that contains `c`
+            # (-c, -lc, -ec, ...).
+            for idx in range(1, len(w)):
+                opt = w[idx]
+                if opt.startswith("-") and not opt.startswith("--") and "c" in opt[1:]:
+                    if idx + 1 < len(w):
+                        result.extend(expand_nested(simple_commands(w[idx + 1])))
+                    break
+                if not opt.startswith("-"):
+                    break
         elif prog == "xargs":
             rest = [x for x in w[1:] if not x.startswith("-")]
             if rest:
@@ -164,7 +189,7 @@ def current_branch(cwd):
     """Name of the checked-out branch in cwd, or '' when it cannot be told."""
     try:
         res = subprocess.run(
-            ["git", "-C", cwd or ".", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-C", cwd or ".", "symbolic-ref", "--quiet", "--short", "HEAD"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -175,19 +200,25 @@ def current_branch(cwd):
         return ""
 
 
-def git_subcommand(words):
-    """Return (subcommand, args, global_options) of a git command line."""
+def git_subcommand(words, cwd=""):
+    """Return (subcommand, args, global_options, directory) of a git command line.
+
+    The directory is where git will run: cwd with every `-C <dir>` applied.
+    """
     i = 1
     global_opts = []
+    directory = cwd
     while i < len(words) and words[i].startswith("-"):
         global_opts.append(words[i])
         if words[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(words):
             global_opts.append(words[i + 1])
+            if words[i] == "-C":
+                directory = os.path.join(directory or ".", os.path.expanduser(words[i + 1]))
             i += 1
         i += 1
     if i >= len(words):
-        return "", [], global_opts
-    return words[i], words[i + 1 :], global_opts
+        return "", [], global_opts, directory
+    return words[i], words[i + 1 :], global_opts, directory
 
 
 def pushes_to_main(args, cwd):
@@ -220,7 +251,7 @@ def pushes_to_main(args, cwd):
 
 def check_git(words, cwd):
     """Reason to stop a git command, or None."""
-    sub, args, global_opts = git_subcommand(words)
+    sub, args, global_opts, cwd = git_subcommand(words, cwd)
     joined = " ".join(global_opts + args)
     if re.search(r"commit\.gpgsign=(false|0|no|off)", joined, re.I):
         return REASON_NO_VERIFY
@@ -228,25 +259,26 @@ def check_git(words, cwd):
         if "--no-verify" in args or "--no-gpg-sign" in args:
             return REASON_NO_VERIFY
     if sub == "commit":
+        skip_value = False
         for a in args:
+            if skip_value:
+                # The value of the option before it (a message, a file name).
+                skip_value = False
+                continue
             if a == "--":
                 break
-            if a in ("--message", "--file"):
-                break
-            if a.startswith("-") and not a.startswith("--"):
-                # Walk the cluster: -n is --no-verify, but the letters after a
-                # value-taking option are its value (-uno, -m"n"), not options.
-                value_flag = ""
-                for letter in a[1:]:
-                    if letter in COMMIT_VALUE_FLAGS:
-                        value_flag = letter
-                        break
+            if a in COMMIT_LONG_VALUE_OPTS:
+                skip_value = True
+            elif a.startswith("-") and not a.startswith("--"):
+                # Walk the cluster: -n is --no-verify. The letters after an
+                # option that takes a value are that value (-uno, -m"n"); when
+                # the option ends the cluster, its value is the next word.
+                for pos, letter in enumerate(a[1:], start=1):
                     if letter == "n":
                         return REASON_NO_VERIFY
-                if value_flag and value_flag in "mFCc" and a.endswith(value_flag):
-                    # The value is the next word (a message or a file): what
-                    # follows is not an option list.
-                    break
+                    if letter in COMMIT_VALUE_FLAGS:
+                        skip_value = letter in COMMIT_NEXT_WORD_FLAGS and pos == len(a) - 1
+                        break
     if sub == "push" and pushes_to_main(args, cwd):
         return REASON_PUSH_MAIN
     return None
@@ -260,6 +292,10 @@ def check_command(command, cwd=""):
         if not w:
             continue
         prog = os.path.basename(w[0])
+        if prog == "cd" and len(w) > 1:
+            # Later commands of the line run there (`cd other && git push`).
+            cwd = os.path.join(cwd or ".", os.path.expanduser(w[1]))
+            continue
         if prog == "ctest" and not (set(w[1:]) & CTEST_READ_ONLY):
             findings.append(("deny", REASON_CTEST))
         elif prog == "git":
@@ -304,6 +340,12 @@ SELFTEST = [
     ("timeout 600 ctest --test-dir build -j16", "deny"),
     ("nice -n 10 ctest -j4", "deny"),
     ("git commit -nm 'x'", "deny"),
+    ("git commit -m 'message' -n", "deny"),
+    ("git commit --message 'message' -n", "deny"),
+    ("git commit -F msg.txt --no-verify", "deny"),
+    ("bash -lc 'ctest --test-dir build -j16'", "deny"),
+    ("sh -ec 'cd build; git commit --no-verify -m x'", "deny"),
+    ("zsh -c 'gh pr merge 1'", "deny"),
     # the marker turns a deny into a question to the user
     ("MRTK_GUARD_ASK=1 ctest --test-dir build -R utest_foo", "ask"),
     ("gh pr merge 123 --merge", "deny"),
@@ -325,6 +367,9 @@ SELFTEST = [
     ("git commit -am 'docs: note'", None),
     ("git commit -uno -m 'docs: note'", None),
     ("git commit -m '-n is not an option here'", None),
+    ("git commit -m -n", None),
+    ("git commit --author 'n <n@example.org>' -m 'x'", None),
+    ("bash -l script.sh", None),
     ("timeout 60 ctest --test-dir build -N", None),
     ("git push -u origin docs/claude-md-refresh", None),
     ("git push origin v0.7.20", None),

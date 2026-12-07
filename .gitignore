@@ -75,16 +75,21 @@ __pycache__/
 .DS_Store
 
 # Claude Code: the shared harness is committed, everything else is local.
-# Un-ignore one path at a time, so that a local file does not become addable.
+# Each committed file is un-ignored by name: un-ignoring a directory would
+# make every local file below it addable.
 .claude/*
 !.claude/settings.json
 !.claude/hooks/
+.claude/hooks/*
+!.claude/hooks/guard_bash.py
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/test-summarizer.md
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/test/
+.claude/skills/test/*
+!.claude/skills/test/SKILL.md
 CLAUDE.local.md
 
 # Build/tool caches

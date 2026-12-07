@@ -23,10 +23,13 @@
 #   scripts/tools/run_exclusive.sh python scripts/benchmark/run_benchmark.py ...
 #
 # The lock is a directory (mkdir is atomic everywhere; macOS has no flock(1)).
-# It records the holder's PID, and a lock whose holder is gone is taken over.
-# The command runs in the foreground with stdin and signals untouched, and
-# the exit status is the command's.  A command started from inside a locked
-# run (MRTK_EXCLUSIVE_HELD set) runs directly, so nesting does not deadlock.
+# Once it holds the lock, the wrapper replaces itself with the command
+# (exec), so the PID recorded in the lock is the command's own: the lock is
+# held exactly as long as that process lives, whatever signal ends it, and
+# stdin, signals and the exit status are the command's.  Nothing removes the
+# lock at exit; the next run sees that the holder is gone and takes it over.
+# A command started from inside a locked run (MRTK_EXCLUSIVE_HELD set) runs
+# directly, so nesting does not deadlock.
 #
 # Environment:
 #   MRTK_LOCK_DIR    lock directory (default /tmp/mrtklib-exclusive.lock)
@@ -82,18 +85,23 @@ holder_pid() {
     sed -n 's/^pid=//p' "$LOCK_DIR/owner" 2>/dev/null | head -n 1
 }
 
+# Start time of a process as ps prints it; with the PID it identifies the
+# process even after the PID has been reused.
+proc_start() {
+    ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
+}
+
 holder_alive() {
-    local pid
+    local pid recorded
     pid="$(holder_pid)"
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+    recorded="$(sed -n 's/^lstart=//p' "$LOCK_DIR/owner" 2>/dev/null | head -n 1)"
+    [ -z "$recorded" ] || [ "$recorded" = "$(proc_start "$pid")" ]
 }
 
 describe_holder() {
-    if [ -f "$LOCK_DIR/owner" ]; then
-        sed 's/^/    /' "$LOCK_DIR/owner"
-    else
-        echo "    (holder is still writing its record)"
-    fi
+    # The lock can change hands while this runs: no file is not an error.
+    sed 's/^/    /' "$LOCK_DIR/owner" 2>/dev/null || echo "    (the lock is changing hands)"
 }
 
 if [ "$status_only" -eq 1 ]; then
@@ -115,24 +123,37 @@ if [ -n "${MRTK_EXCLUSIVE_HELD:-}" ]; then
     exec "$@"
 fi
 
-# Take over a lock whose holder is gone.  The rename is atomic, so when two
-# waiters see the same stale lock only one of them removes it.
+# Take over a lock whose holder is gone (this is also how the lock of a run
+# that has finished is released).  Only one waiter at a time may do it: two
+# waiters that both saw the dead holder would otherwise race, and the slower
+# one would remove the lock the faster one had just taken.  The second
+# directory serialises them, and the holder is checked again inside it.
+REAP_DIR="$LOCK_DIR.reap"
 reap_stale() {
-    local grave="$LOCK_DIR.stale.$$"
+    holder_alive && return 1
+    if ! mkdir "$REAP_DIR" 2>/dev/null; then
+        # Another waiter is at it.  A reap directory older than a minute was
+        # left by a waiter that was killed in the few milliseconds it holds it.
+        if [ -n "$(find "$REAP_DIR" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+            rmdir "$REAP_DIR" 2>/dev/null
+        fi
+        return 1
+    fi
+    local reaped=1
     # A lock directory without an owner file is a holder between mkdir and its
     # first write: give it a moment before calling it stale.
-    if [ ! -f "$LOCK_DIR/owner" ]; then
+    if [ -d "$LOCK_DIR" ] && [ ! -f "$LOCK_DIR/owner" ]; then
         sleep 1
-        [ -f "$LOCK_DIR/owner" ] && return 1
     fi
-    holder_alive && return 1
-    if mv "$LOCK_DIR" "$grave" 2>/dev/null; then
-        echo "run_exclusive: removed a stale lock (holder gone):" >&2
-        [ -f "$grave/owner" ] && sed 's/^/    /' "$grave/owner" >&2
-        rm -rf "$grave"
-        return 0
+    if [ -d "$LOCK_DIR" ] && ! holder_alive; then
+        local grave="$LOCK_DIR.stale.$$"
+        if mv "$LOCK_DIR" "$grave" 2>/dev/null; then
+            rm -rf "$grave"
+            reaped=0
+        fi
     fi
-    return 1
+    rmdir "$REAP_DIR" 2>/dev/null
+    return "$reaped"
 }
 
 waited=0
@@ -156,27 +177,27 @@ while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         describe_holder >&2
         last_report=$waited
     fi
-    sleep "$POLL_SEC"
-    waited=$((waited + POLL_SEC))
+    nap=$POLL_SEC
+    if [ "$timeout_sec" -gt 0 ] && [ $((timeout_sec - waited)) -lt "$nap" ]; then
+        nap=$((timeout_sec - waited))
+    fi
+    sleep "$nap"
+    waited=$((waited + nap))
 done
 
+# Until the command starts, this shell is the holder and must give the lock
+# back if it stops early (--no-wait, --timeout, a signal).  After the exec
+# below there is no shell left to run this.
 release() {
-    # Only the holder removes the lock.
     if [ "$(holder_pid)" = "$$" ]; then
         rm -rf "$LOCK_DIR"
     fi
 }
 trap release EXIT
-# With a handler set, the shell finishes waiting for the command before it
-# acts on a signal, so the lock is held for as long as the command runs.  The
-# command itself gets the default disposition.  To stop a run, signal the
-# command or the process group, not only this wrapper.
-trap 'echo "run_exclusive: got SIGTERM, waiting for the command to end" >&2' TERM
-trap 'echo "run_exclusive: got SIGINT, waiting for the command to end" >&2' INT
-trap 'echo "run_exclusive: got SIGHUP, waiting for the command to end" >&2' HUP
 
 {
     echo "pid=$$"
+    echo "lstart=$(proc_start $$)"
     echo "started=$(date '+%Y-%m-%d %H:%M:%S')"
     echo "cwd=$PWD"
     echo "command=$*"
@@ -216,8 +237,9 @@ if pgrep -f "$MRTK_RUN_PATTERN" >/dev/null 2>&1; then
 fi
 
 export MRTK_EXCLUSIVE_HELD=1
-# Run in the foreground: a background job of a non-interactive shell gets
-# /dev/null as stdin and ignores SIGINT / SIGQUIT, and `mrtk run` under the
-# real-time replay tests then behaves differently from a direct ctest run.
-"$@"
-exit $?
+# exec: the command takes over this PID, which is the one in the lock.  A
+# background job would get /dev/null as stdin and ignore SIGINT / SIGQUIT
+# (`mrtk run` under the real-time replay tests then behaves differently), and
+# a child process could outlive a killed wrapper and run without a lock.
+trap - EXIT
+exec "$@"
