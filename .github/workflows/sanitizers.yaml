@@ -63,7 +63,7 @@ jobs:
             select: -L realtime -E "$SPLIT_REALTIME"
 
     env:
-      SPLIT_VRS: claslib_vrs_rtk_(2ch|slip|l1cl5|interval)
+      SPLIT_VRS: claslib_vrs_rtk_(2ch|slip|l1cl5|interval)|claslib_ssr2obs_l1cl5
       SPLIT_OTHER: ^claslib_(vrs|ppp_rtk_(2ch|l6mrg|2023|l1cl5|st12|health|slip|regularly))
       SPLIT_REALTIME: rtkrcv_rt_clas_(2ch|sf1gap)|rtkrcv_has|rtkrcv_handover|post_handover
       # Every report is fatal (-fno-sanitize-recover=all in the asan preset)
@@ -99,6 +99,23 @@ jobs:
 
     - name: Build
       run: cmake --build build-asan -j4
+
+    # ctest adds the setup tests of a required fixture to a selection, but not
+    # a test named in DEPENDS: that only orders tests that are both selected.
+    # A test whose DEPENDS producer is in another shard reads a missing file,
+    # so fail here, naming the pair. Cleanup tests are skipped (their DEPENDS
+    # lists every test for ordering only).
+    - name: Check the shard holds every DEPENDS producer
+      run: |
+        all=$(ctest --test-dir build-asan -N --show-only=json-v1 | jq -c '[.tests[].name]')
+        miss=$(ctest --test-dir build-asan -N --show-only=json-v1 ${{ matrix.select }} | jq -r --argjson all "$all" '
+          [.tests[] | {name, p: ((.properties // []) | map({(.name): .value}) | add // {})}] as $t
+          | ($t | map(.name)) as $sel
+          | $t[] | select(.p.FIXTURES_CLEANUP == null) | .name as $n
+          | (.p.DEPENDS // [])[] | select(. as $d | ($all | index($d)) and ($sel | index($d) | not))
+          | "\($n) depends on \(.), which is not in this shard"')
+        if [ -n "$miss" ]; then echo "$miss"; echo "::error::DEPENDS producer outside the shard; adjust SPLIT_*"; exit 1; fi
+        echo "every DEPENDS producer is in this shard"
 
     - name: Cache test datasets
       uses: actions/cache@v4
