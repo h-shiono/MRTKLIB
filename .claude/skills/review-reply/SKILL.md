@@ -15,7 +15,7 @@ The URL points at one comment; the review is usually more than that. Read all th
 - review summaries: `gh api --paginate repos/{owner}/{repo}/pulls/<N>/reviews`
 - conversation comments, where review bots put their summary: `gh api --paginate repos/{owner}/{repo}/issues/<N>/comments`
 
-Note which threads have no reply yet and which arrived after the last push. A summary that was edited in place carries a new round of findings under the same URL.
+Note which threads have no reply yet and which arrived after the last push, and for each finding where it came from: the reply goes back the same way (see "After approval"). A summary that was edited in place carries a new round of findings under the same URL.
 
 ## Judge each finding
 
@@ -54,7 +54,10 @@ A reply says what changed, the commit, and how it was checked; or, for a finding
 ## After approval
 
 1. Commit (a new commit; never amend or force-push a branch under review) and push.
-2. Post each reply in its thread (`gh api repos/{owner}/{repo}/pulls/<N>/comments/<id>/replies`).
+2. Post each reply where its finding was made:
+   - a finding in an inline thread: in that thread, `gh api repos/{owner}/{repo}/pulls/<N>/comments/<id>/replies` (the id of the thread's first comment);
+   - a finding that exists only in a review summary or a conversation comment: those cannot be replied to in place, and their ids do not work with the endpoint above. Post one conversation comment (`gh pr comment <N> --body-file <file>`) that links the summary and answers its findings by their numbers or titles.
+   A summary whose findings all have inline threads needs no extra comment.
 3. Update the pull request description where it no longer matches.
 4. Do not resolve threads and do not merge; both are the maintainer's.
 

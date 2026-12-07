@@ -3,12 +3,13 @@ name: pre-pr
 description: "Self-review of a branch before a pull request is opened: the checks that reviewers have had to ask for afterwards. Use when the work on a branch is finished and before /pr-open."
 ---
 
-Review the branch against its base (`git diff origin/develop...HEAD`, plus anything uncommitted) before a pull request is opened. Every item below is something a reviewer found after the fact at least once. The aim is that the review finds nothing of this kind.
+Review the branch against its base (`git diff origin/develop...HEAD`) before a pull request is opened. Every item below is something a reviewer found after the fact at least once. The aim is that the review finds nothing of this kind.
 
 Run each check; do not answer from memory of what was done earlier in the session. Where a check does not apply, say why in the table.
 
 ## Checks
 
+0. **Everything is committed.** `git status --short` shows no modified, staged or untracked file that belongs to the work. A pull request carries commits: what is not committed is not in it, and the checks below, the test run and the final `/review` of the range do not see it either. If something is uncommitted, the result is `NOT READY`; list the files. Go on with the other checks on the committed state, and say that they do not cover those files.
 1. **Read the whole issue.** `gh issue view <N> --comments` for every issue the branch refers to. Decisions and changed requirements are in the comments more often than in the body. State what the issue asks for and whether the branch does all of it.
 2. **The new test tests the library.** Each new test calls the implementation. A test that re-implements the rule in the test file passes whatever the library does. For a bug fix: does the test fail without the fix? Say whether that was run.
 3. **Scripts and tests work from another directory.** Run a new script or test from somewhere other than the repository root (ctest runs tests from the build tree, the real-time replays from a temporary directory). Relative paths are the usual failure.
@@ -23,7 +24,7 @@ Run each check; do not answer from memory of what was done earlier in the sessio
 12. **Tests.** The full suite passed through `scripts/tools/run_exclusive.sh` on the final state of the branch (`/test`), or the change is documentation only and the docs gate of `CLAUDE.md` section 9.5 applies. Say which commit was tested.
 13. **Claims.** Every statement planned for the pull request ("byte-identical", "no positioning change", "N/N tests") is backed by something run on the final state. List what was not verified; that list goes into the pull request.
 
-Then run `/review origin/develop...HEAD` for the algorithm-safety verdict on the whole branch, unless it already ran on this state. Without the range, `/review` looks at the staged diff, which is empty once the work is committed.
+Then run `/review origin/develop...HEAD` for the algorithm-safety verdict on the whole branch, unless it already ran on this state. Without the range, `/review` looks at the staged diff, which is empty once the work is committed. The range covers committed work only, which is why check 0 comes first: do not report `READY` on the strength of a review that could not see uncommitted code.
 
 ## Report
 
@@ -32,6 +33,7 @@ PRE-PR: <READY | NOT READY>
 Branch: <name> at <short sha>, base <ref>, <N files, +A -D>
 
  #  Check                          Result   Evidence
+ 0  Everything committed           pass     git status clean
  1  Issue read with comments       pass     #649: body + 4 comments; all three items done
  2  Test calls the implementation  fail     utest_x re-implements the slot rule (tests/utest/t_x.c:40)
  ...
