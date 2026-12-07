@@ -307,8 +307,7 @@ static void printver(void) {
 }
 /* external stop signal ------------------------------------------------------*/
 static void sigshut(int sig) {
-    trace(NULL, 3, "sigshut: sig=%d\n", sig);
-
+    (void)sig;
     intflg = 1;
 }
 /* SIGSEGV handler (best-effort, async-signal-safe only) ---------------------*/

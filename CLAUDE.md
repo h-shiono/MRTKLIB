@@ -210,7 +210,7 @@ Its 256 L6D regions are pointers as well (`re[rid]`, NULL until that region is d
 
 The repeatable pitfall patterns are catalogued in [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md). Topics covered:
 
-- Build & toolchain (global `-ansi` flag, `BLA_SIZEOF_INTEGER` hint vs. guarantee, `trace()` no-op)
+- Build & toolchain (global `-ansi` flag, `BLA_SIZEOF_INTEGER` hint vs. guarantee, `trace()` output destinations)
 - Memory & allocation (`MAXSAT` vs `MAXOBS`, `glorbit()` non-convergence, satellite number 0 as an index, `antmodel()` output width)
 - GNSS algorithm pitfalls (frequency slot hardcoding, `nav->eph[]` direct indexing, GAL F/NAV slot, MSM signal-ID tables, MSM encoder semantics, CLAS `nf=2`, per-channel CLAS state, sibling copies across engines, Joseph-form covariance update)
 - Platform & runtime (macOS `cu.*` serial, diagnosing stuck daemons, which decoder owns `nav->ssr_ch[0]`)

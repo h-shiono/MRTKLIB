@@ -146,13 +146,14 @@ set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
 # Coverage builds: atomic gcov counters for the code that tests run on several
-# threads. utest_geoid_threads calls geoidh() from four threads; with plain
-# counters concurrent increments are lost and gcovr fails on the negative
-# counts GCC derives from them. Atomic counters for every file made the test
-# run 6.5 times slower (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
+# threads. utest_geoid_threads calls geoidh() from four threads and
+# utest_trace_sink traces from several threads; with plain counters concurrent
+# increments are lost and gcovr fails on the negative counts GCC derives from
+# them. Atomic counters for every file made the test run 6.5 times slower
+# (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
 # are limited to these files. Add a file here when a test runs it on threads.
 if(CMAKE_C_FLAGS MATCHES "--coverage")
-    set_source_files_properties(src/models/mrtk_geoid.c
+    set_source_files_properties(src/models/mrtk_geoid.c src/core/mrtk_trace.c
         PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
 endif()
 target_compile_definitions(mrtklib PUBLIC
@@ -866,6 +867,18 @@ foreach(case start_state stop_after_start start_failure_cleanup stop_without_sta
     set_tests_properties(utest_rtksvr_lifecycle_${case} PROPERTIES LABELS "utest" TIMEOUT 30)
 endforeach()
 set_tests_properties(utest_rtksvr_lifecycle_small_buffer PROPERTIES SKIP_RETURN_CODE 77)
+
+# Trace sink: one process per case, including stream credential checks.
+add_executable(utest_trace_sink ${_UTEST_DIR}/utest_trace_sink.c)
+target_compile_options(utest_trace_sink PRIVATE -std=c11)
+target_link_libraries(utest_trace_sink PRIVATE mrtklib)
+foreach(case levels_without_file levels_with_file level_change register_rules tracet_no_prefix
+             truncation long_with_file nul_in_message file_threads dumps_not_delivered threads
+             ntripc_secret ftp_secret)
+    add_test(NAME utest_trace_sink_${case} COMMAND utest_trace_sink ${case})
+    set_tests_properties(utest_trace_sink_${case} PROPERTIES LABELS "utest" TIMEOUT 30)
+endforeach()
+set_tests_properties(utest_trace_sink_ftp_secret PROPERTIES SKIP_RETURN_CODE 77)
 
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
