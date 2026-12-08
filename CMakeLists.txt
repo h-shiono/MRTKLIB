@@ -817,6 +817,14 @@ target_link_libraries(utest_ntrip_server_response PRIVATE mrtklib)
 add_test(NAME utest_ntrip_server_response COMMAND utest_ntrip_server_response)
 set_tests_properties(utest_ntrip_server_response PROPERTIES LABELS "utest")
 
+# NTRIP caster: rejected requests trace fixed text at level 2 with no request
+# text. Includes mrtk_stream.c to reach the private rsp_ntripc().
+add_executable(utest_ntripc_request ${_UTEST_DIR}/utest_ntripc_request.c)
+target_compile_options(utest_ntripc_request PRIVATE -std=c11)
+target_link_libraries(utest_ntripc_request PRIVATE mrtklib)
+add_test(NAME utest_ntripc_request COMMAND utest_ntripc_request)
+set_tests_properties(utest_ntripc_request PROPERTIES LABELS "utest")
+
 # SBF QZSS SVID 181-190 -> J01-J10 (#471) in MeasEpoch, QZSRawL1CA and QZSNav.
 # Fixtures tests/utest/sbfqzs_*: real SBF blocks
 # (scripts/tests/make_sbf_qzss_svid_fixtures.py).

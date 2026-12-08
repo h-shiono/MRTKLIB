@@ -2344,7 +2344,8 @@ static void rsp_ntripc(ntripc_t* ntripc, int i) {
     }
     /* test protocol */
     if (sscanf(p, "GET %255s %255s", url, proto) < 2 || (strcmp(proto, "HTTP/1.0") && strcmp(proto, "HTTP/1.1"))) {
-        tracet(NULL, 2, "rsp_ntripc: NTRIP request error proto=%s\n", proto);
+        /* A URL longer than url[] continues into proto, with any query; L5 dumps con->buff. */
+        tracet(NULL, 2, "rsp_ntripc: NTRIP request error: no HTTP/1.0 or HTTP/1.1\n");
         discon_ntripc(ntripc, i);
         return;
     }
@@ -2369,7 +2370,8 @@ static void rsp_ntripc(ntripc_t* ntripc, int i) {
     if (strcmp(mntpnt, ntripc->mntpnt)) {
         send_rsp_err(ntripc, ver, 404, ntripc->tcp->cli[i].sock);
         discon_ntripc(ntripc, i);
-        tracet(NULL, 2, "rsp_ntripc: no mountpoint %s\n", mntpnt);
+        /* The request text may carry a client's credentials; L5 dumps con->buff. */
+        tracet(NULL, 2, "rsp_ntripc: no mountpoint\n");
         return;
     }
     /* test authentication */
@@ -2839,9 +2841,8 @@ static void* ftpthread(void* arg) {
     /* execute download command */
     if ((ret = execcmd(cmd))) {
         remove(local);
-        /* The URL may carry credentials in its query: level 3 and above only. */
+        /* execcmd() already logs cmd at level 3; keep credentials out of level 2. */
         tracet(NULL, 2, "execcmd error: %s ret=%d\n", ftp->proto ? "http" : "ftp", ret);
-        tracet(NULL, 3, "execcmd error: %s://%s/%s\n", ftp->proto ? "http" : "ftp", ftp->addr, remote);
         ftp->error = ret;
         ftp->state = 3;
         return 0;
@@ -2855,7 +2856,8 @@ static void* ftpthread(void* arg) {
             remove(local);
             strcpy(local, tmpfile);
         } else {
-            tracet(NULL, 2, "file uncompact error: %s\n", local);
+            /* rtk_uncompress() already logs local at level 3; keep URL queries out of level 2. */
+            tracet(NULL, 2, "file uncompact error\n");
             ftp->error = 12;
             ftp->state = 3;
             return 0;
