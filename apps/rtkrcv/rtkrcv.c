@@ -307,8 +307,7 @@ static void printver(void) {
 }
 /* external stop signal ------------------------------------------------------*/
 static void sigshut(int sig) {
-    trace(NULL, 3, "sigshut: sig=%d\n", sig);
-
+    (void)sig;
     intflg = 1;
 }
 /* SIGSEGV handler (best-effort, async-signal-safe only) ---------------------*/
@@ -623,7 +622,8 @@ static int startsvr(vt_t* vt) {
 
     /* execute start command */
     if (*startcmd && (ret = system(startcmd))) {
-        trace(NULL, 2, "command exec error: %s (%d)\n", startcmd, ret);
+        trace(NULL, 2, "start command exec error (%d)\n", ret);
+        trace(NULL, 3, "start command exec error: %s (%d)\n", startcmd, ret);
         vt_printf(vt, "command exec error: %s (%d)\n", startcmd, ret);
     }
     solopt[0].posf = strfmt[3];
@@ -706,7 +706,8 @@ static void stopsvr(vt_t* vt) {
 
     /* execute stop command */
     if (*stopcmd && (ret = system(stopcmd))) {
-        trace(NULL, 2, "command exec error: %s (%d)\n", stopcmd, ret);
+        trace(NULL, 2, "stop command exec error (%d)\n", ret);
+        trace(NULL, 3, "stop command exec error: %s (%d)\n", stopcmd, ret);
         vt_printf(vt, "command exec error: %s (%d)\n", stopcmd, ret);
     }
     if (solopt[0].geoid > 0) {
