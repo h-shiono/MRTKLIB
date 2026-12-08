@@ -70,6 +70,12 @@ file opened by the program, at the level selected with `tracelevel()`, or to
 an independently enabled sink registered with `tracesink()`. Dump functions
 remain file-only. Without `TRACE`, all trace functions are no-ops.
 
+A sink may show levels 1 and 2 to end users or a monitoring UI, so keep raw
+stream paths, shell commands and client request text, which can carry
+credentials or tokens, at level 3 or above; at level 2, write fixed text or
+fields that are safe to show. This is log hygiene for whoever writes a trace
+call, not a guarantee that a check enforces.
+
 For CLI debugging, use `mrtk run --trace 2` (writes
 `rtkrcv_YYYYMMDDhhmm.trace`) or `mrtk relay --trace 2` (writes
 `str2str.trace` by default); see the [CLI guide](../guide/cli.md).
