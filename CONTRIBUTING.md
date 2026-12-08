@@ -328,7 +328,7 @@ preserved regardless. Force-push only when a maintainer asks you to rebase.
 
 Every pull request also gets an automated review from Greptile, an AI reviewer, and maintainers may ask other AI reviewers as well. Treat their findings as you would a maintainer's:
 
-- **Reply to every thread.** Say what you changed, with the commit, or why the finding does not apply, then resolve the thread. A fix pushed without a reply leaves the maintainer to work out which findings are still open.
+- **Reply to every thread.** Say what you changed, with the commit, or why the finding does not apply, and leave the thread open: maintainers resolve threads. A fix pushed without a reply leaves the maintainer to work out which findings are still open.
 - **A finding is a suggestion, not an order.** When it would add code the change does not need, such as handling for input no real file contains, decline it in the thread with your reason instead of coding around it. The [coding standards](#4-follow-the-coding-standards) still apply.
 - **Maintainer review starts once every automated thread has a reply.**
 
