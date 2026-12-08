@@ -2745,7 +2745,6 @@ static void decodeftppath(const char* path, char* addr, char* file, char* user, 
                 strcpy(passwd, q + 1);
             }
         }
-        *q = '\0';
         if (user) {
             strcpy(user, buff);
         }
