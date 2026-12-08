@@ -125,7 +125,8 @@ jobs:
       - name: Install zlib
         run: |
           yum install -y zlib-devel zlib-static
-          lic=$(rpm -ql zlib-devel | grep -E '/(README|LICENSE)$' | head -1)
+          # The license text is shipped by zlib, not by zlib-devel.
+          lic=$(rpm -ql zlib zlib-devel | grep -E '/(README|LICENSE)$' | head -1)
           test -n "$lic"
           cp "$lic" /opt/zlib-license.txt
 
