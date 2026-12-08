@@ -1,0 +1,7 @@
+# Test overlay for the GEONET 3034 cases (#619): the RINEX header names the
+# antenna "TRM159900.00    GSI6", a radome code with no IGS calibration, so
+# no receiver PCO/PCV was found and the solutions carried a ~+9 cm vertical
+# bias. The station is processed with the NONE calibration of the same
+# antenna (in igs20_trim.atx). ANTENNA: DELTA H/E/N is 0, so no delta is set.
+[antenna.rover]
+type = "TRM159900.00    NONE"
