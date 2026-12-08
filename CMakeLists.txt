@@ -3747,10 +3747,15 @@ set_tests_properties(utest_t_preceph PROPERTIES
     FIXTURES_REQUIRED igs_data
 )
 
+# The RINEX header of 3034 names the antenna TRM159900.00 GSI6, which has no
+# IGS calibration: without this overlay no receiver PCO/PCV is applied (#619).
+set(_IGS_3034_ANTENNA ${CMAKE_SOURCE_DIR}/tests/cmake/igs_3034_antenna.toml)
+
 # ── rnx2rtkp conventional IGS float PPP ──────────────────────────────────────
 add_test(NAME igs_ppp
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_ppp.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
         ${_IGSDATA}/30340210.26o
@@ -3766,11 +3771,13 @@ set_tests_properties(igs_ppp PROPERTIES
 )
 
 # ── absolute-accuracy check vs published GSI F5 coordinate ────────────────────
+# The float IFLC solution is the one 3034 check that sees the receiver antenna
+# model: 3D 95% 0.76 cm with it, 8.25 cm without (#619). Tolerance 0.05 m.
 add_test(NAME igs_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
-        --tolerance 0.15
+        --tolerance 0.05
         --skip-epochs 30
         --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
@@ -3792,11 +3799,17 @@ set_tests_properties(igs_ppp_check PROPERTIES
 # (semicodeless_code_factor, #616); with equal C1C/C2W weights the WL-only
 # output is ~5 cm off on the sparse Fujisawa geometry. igs_pppar_ge and the
 # shipped configs keep the default (1.0, upstream-identical).
+# The GPS-only checks skip the first 30 min (60 epochs): with 6 satellites the
+# float Up is about -19 cm until the 7th satellite rises at 00:30 and the
+# narrow-lane fixes (TTFF 1830 s). Without the receiver antenna model (#619) a
+# +9 cm antenna error cancelled half of it and skip 30 passed (95% 11.5 cm);
+# with the model skip 30 gives 20 cm and skip 60 gives 10.0-10.2 cm.
 set(_IGS_GPS_SEMICODELESS ${CMAKE_SOURCE_DIR}/tests/cmake/igs_pppar_semicodeless.toml)
 add_test(NAME igs_pppar_gps
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
         ${_IGSDATA}/30340210.26o
@@ -3816,8 +3829,8 @@ add_test(NAME igs_pppar_gps_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3830,6 +3843,7 @@ set_tests_properties(igs_pppar_gps_check PROPERTIES
 add_test(NAME igs_pppar_ge
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge.pos
         ${_IGSDATA}/30340210.26o
@@ -3869,6 +3883,7 @@ set_tests_properties(igs_pppar_ge_check PROPERTIES
 add_test(NAME igs_pppar_ge_tsonly
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_tsonly.pos
         ${_IGSDATA}/30340210.26o
@@ -3915,6 +3930,7 @@ add_test(NAME igs_pppar_gps_recvbias
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps_recvbias.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
         ${_IGSDATA}/30340210.26o
@@ -3934,8 +3950,8 @@ add_test(NAME igs_pppar_gps_recvbias_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3954,6 +3970,7 @@ add_test(NAME igs_pppar_gps_recvbias_unbias
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps_unbias.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
         ${_IGSDATA}/30340210.26o
@@ -3973,8 +3990,8 @@ add_test(NAME igs_pppar_gps_recvbias_unbias_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3993,6 +4010,7 @@ add_test(NAME igs_pppar_gps_unbias_missing
         -x 4
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps.toml
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_unbias.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias_missing.pos
         ${_IGSDATA}/30340210.26o
