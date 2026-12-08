@@ -121,6 +121,14 @@ jobs:
           path: /opt/openblas
           key: ${{ steps.openblas-cache.outputs.cache-primary-key }}
 
+      # zlib-static: the glibc-only check below rejects libz.so.1.
+      - name: Install zlib
+        run: |
+          yum install -y zlib-devel zlib-static
+          lic=$(rpm -ql zlib-devel | grep -E '/(README|LICENSE)$' | head -1)
+          test -n "$lic"
+          cp "$lic" /opt/zlib-license.txt
+
       - name: Install Python test dependencies
         run: '"$PYTHON" -m pip install --quiet numpy'
 
@@ -131,6 +139,7 @@ jobs:
         run: |
           cmake --preset release -DCMAKE_PREFIX_PATH=/opt/openblas \
             "-DLAPACK_LIBRARIES=/opt/openblas/lib/libopenblas.a;m;Threads::Threads" \
+            -DZLIB_USE_STATIC_LIBS=ON \
             -DPython3_EXECUTABLE="$PYTHON" | tee configure.log
           grep -q 'Matrix backend: LAPACK/BLAS (/opt/openblas/lib/libopenblas.a' configure.log \
             || { echo "::error::OpenBLAS is not the matrix backend"; exit 1; }
@@ -182,7 +191,7 @@ jobs:
           cp LICENSE "dist/$name/LICENSE"
           {
             cat packaging/THIRD_PARTY_NOTICES.txt
-            for f in src/core/tomlc99/LICENSE /opt/openblas/share/licenses/OpenBLAS.txt /opt/openblas/share/licenses/LAPACK.txt; do
+            for f in src/core/tomlc99/LICENSE /opt/openblas/share/licenses/OpenBLAS.txt /opt/openblas/share/licenses/LAPACK.txt /opt/zlib-license.txt; do
               printf '\n\n==== %s ====\n\n' "${f##*/}"
               cat "$f"
             done

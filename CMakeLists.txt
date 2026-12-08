@@ -173,6 +173,15 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(mrtklib PUBLIC Threads::Threads)
 
+# gzopen is called from the library, so zlib is linked here.
+if(EMSCRIPTEN)
+    target_compile_options(mrtklib PUBLIC -sUSE_ZLIB=1)
+    target_link_options(mrtklib INTERFACE -sUSE_ZLIB=1)
+else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(mrtklib PUBLIC ZLIB::ZLIB)
+endif()
+
 # ── System LAPACK/BLAS integration for fast matrix operations ────────────────
 # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
@@ -564,6 +573,18 @@ target_compile_options(utest_sta_limit PRIVATE -std=c11)
 target_link_libraries(utest_sta_limit PRIVATE mrtklib)
 add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
 set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
+
+# fork() and execl() are unavailable under Emscripten. The wasm job skips this
+# test the same way as utest_nf_reject (MRTK_WASM_SKIP).
+# A .gz RINEX must be processed with no gzip command on PATH.
+add_executable(utest_gzip_zlib ${_UTEST_DIR}/utest_gzip_zlib.c)
+target_compile_options(utest_gzip_zlib PRIVATE -std=c11)
+target_link_libraries(utest_gzip_zlib PRIVATE mrtklib)
+add_test(NAME utest_gzip_zlib
+    COMMAND utest_gzip_zlib $<TARGET_FILE:mrtk>
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(utest_gzip_zlib PROPERTIES LABELS "utest")
 
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
