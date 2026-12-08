@@ -558,6 +558,13 @@ target_link_libraries(utest_nf_reject PRIVATE mrtklib)
 add_test(NAME utest_nf_reject COMMAND utest_nf_reject $<TARGET_FILE:mrtk>)
 set_tests_properties(utest_nf_reject PROPERTIES LABELS "utest")
 
+# Full station table: a message, and the stored biases stay the same.
+add_executable(utest_sta_limit ${_UTEST_DIR}/utest_sta_limit.c)
+target_compile_options(utest_sta_limit PRIVATE -std=c11)
+target_link_libraries(utest_sta_limit PRIVATE mrtklib)
+add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
+set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
+
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)

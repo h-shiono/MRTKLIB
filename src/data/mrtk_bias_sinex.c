@@ -35,6 +35,32 @@ extern uint8_t obs2code(const char* obs);
 extern char* code2obs(uint8_t code);
 extern char* time_str(gtime_t t, int n);
 
+/* One station holds many records, so the warning counts stations the 255-slot table could not store. */
+static void note_sta_drop(char*** names, int* n, int* nmax, const char* sta) {
+    int k;
+    char** grown;
+
+    for (k = 0; k < *n; k++) {
+        if (strcmp((*names)[k], sta) == 0) {
+            return;
+        }
+    }
+    if (*n >= *nmax) {
+        grown = (char**)realloc(*names, sizeof(char*) * (size_t)(*nmax + 32));
+        if (!grown) {
+            return;
+        }
+        *names = grown;
+        *nmax += 32;
+    }
+    (*names)[*n] = (char*)malloc(strlen(sta) + 1);
+    if (!(*names)[*n]) {
+        return;
+    }
+    strcpy((*names)[*n], sta);
+    (*n)++;
+}
+
 static biass_t biass_ = {0};
 static char syscode[] = "GREJCIS";
 static char typeid[][5] = {"DSB ", "ISB ", "OSB "};
@@ -136,6 +162,8 @@ int readbsnx(const char* file) {
     char satid[] = "   ", sta[] = "         ", sig1[] = "   ", sig2[] = "   ";
     char buff[256], *p, *dscrpt[4];
     int i, j, n, sat, state = 0, ret = 0;
+    char** dropped = NULL;
+    int n_drop = 0, n_drop_max = 0;
     FILE* fp;
     bia_t bia;
 
@@ -252,6 +280,7 @@ int readbsnx(const char* file) {
                     }
                     if (i >= MAXSTA) {
                         trace(NULL, 2, "readbsnx %s has exceeded the station limit of %d.\n", sta, MAXSTA);
+                        note_sta_drop(&dropped, &n_drop, &n_drop_max, sta);
                         continue;
                     }
                     if (i >= biass_.nsta) {
@@ -280,6 +309,14 @@ int readbsnx(const char* file) {
         }
     }
     fclose(fp);
+    /* A newline: the progress line ends with CR and would erase this warning. */
+    if (n_drop > 0) {
+        fprintf(stderr, "warning : %d stations discarded, station table full (%d)\n", n_drop, MAXSTA);
+    }
+    for (i = 0; i < n_drop; i++) {
+        free(dropped[i]);
+    }
+    free(dropped);
     return ret;
 }
 
