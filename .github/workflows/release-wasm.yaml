@@ -85,7 +85,7 @@ jobs:
       # The real-time replays need sockets and threads. The tests in
       # MRTK_WASM_SKIP exercise what WebAssembly does not have, and run in the
       # native jobs: utest_nf_reject starts mrtk with fork(), utest_sta_limit
-      # forks, the stream tests
+      # forks, utest_bias_incoherent starts mrtk with fork(), the stream tests
       # open a serial port or a TCP server, utest_geoid_threads,
       # utest_rtksvr_lifecycle_* and three utest_trace_sink cases need threads
       # (ftp_secret: the download thread), and utest_t_misc expands a relative
@@ -95,7 +95,7 @@ jobs:
         run: ctest --test-dir build-wasm --output-on-failure -j"$(nproc)" -LE realtime -E "$MRTK_WASM_SKIP"
         timeout-minutes: 60
         env:
-          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_stream_serial|stream_tcpsvr_rebind|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc)$"
+          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_bias_incoherent|utest_stream_serial|stream_tcpsvr_rebind|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc)$"
 
       - name: Package
         run: |

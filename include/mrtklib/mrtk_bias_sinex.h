@@ -103,7 +103,7 @@ void addbia(const bia_t* bia, bia_t** ary, int* n, int* nmax);
 /**
  * @brief Read BIAS-SINEX file.
  * @param[in] file  SINEX file path
- * @return Number of biases read (0: error)
+ * @return Number of biases read, 0 when the file cannot be opened, -1 when the file structure is rejected
  */
 int readbsnx(const char* file);
 
