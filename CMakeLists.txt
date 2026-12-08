@@ -855,6 +855,18 @@ target_link_libraries(utest_geoid_threads PRIVATE mrtklib)
 add_test(NAME utest_geoid_threads COMMAND utest_geoid_threads)
 set_tests_properties(utest_geoid_threads PROPERTIES LABELS "utest" TIMEOUT 60)
 
+# RTK server lifecycle: isolate crashes and hangs to one case per process.
+add_executable(utest_rtksvr_lifecycle ${_UTEST_DIR}/utest_rtksvr_lifecycle.c)
+target_compile_options(utest_rtksvr_lifecycle PRIVATE -std=c11)
+target_link_libraries(utest_rtksvr_lifecycle PRIVATE mrtklib)
+foreach(case start_state stop_after_start start_failure_cleanup stop_without_start double_stop small_buffer)
+    add_test(NAME utest_rtksvr_lifecycle_${case}
+             COMMAND utest_rtksvr_lifecycle ${case} ${_UTEST_DIR}/l6_frames.bin
+             WORKING_DIRECTORY ${_UTEST_DIR})
+    set_tests_properties(utest_rtksvr_lifecycle_${case} PROPERTIES LABELS "utest" TIMEOUT 30)
+endforeach()
+set_tests_properties(utest_rtksvr_lifecycle_small_buffer PROPERTIES SKIP_RETURN_CODE 77)
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)
