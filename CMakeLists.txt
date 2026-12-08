@@ -3748,14 +3748,17 @@ set_tests_properties(utest_t_preceph PROPERTIES
 )
 
 # The RINEX header of 3034 names the antenna TRM159900.00 GSI6, which has no
-# IGS calibration: without this overlay no receiver PCO/PCV is applied (#619).
+# IGS calibration. The shipped configs take the type from the header
+# (type = "*"), and searchpcv() then falls back to the first receiver_atx
+# entry of the same antenna name. This overlay pins NONE so that the tests do
+# not depend on the entry order (#619). igs_ppp runs without it, so that
+# igs_ppp_check guards the shipped default: the two give identical outputs.
 set(_IGS_3034_ANTENNA ${CMAKE_SOURCE_DIR}/tests/cmake/igs_3034_antenna.toml)
 
 # ── rnx2rtkp conventional IGS float PPP ──────────────────────────────────────
 add_test(NAME igs_ppp
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_ppp.toml
-        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
         ${_IGSDATA}/30340210.26o
@@ -3773,6 +3776,8 @@ set_tests_properties(igs_ppp PROPERTIES
 # ── absolute-accuracy check vs published GSI F5 coordinate ────────────────────
 # The float IFLC solution is the one 3034 check that sees the receiver antenna
 # model: 3D 95% 0.76 cm with it, 8.25 cm without (#619). Tolerance 0.05 m.
+# igs_ppp uses the shipped config alone (type = "*"), so this check fails if
+# the receiver antenna type is removed from conf/igs/rnx2rtkp_ppp.toml.
 add_test(NAME igs_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --f5 ${_IGSDATA}/93034.26.pos
