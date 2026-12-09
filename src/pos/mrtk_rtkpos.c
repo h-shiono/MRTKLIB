@@ -2588,10 +2588,10 @@ static void udstacb(gtime_t gt, nav_t* nav, osb_t* biaosb, const prcopt_t* popt)
 }
 
 /* update biass --------------------------------------------------------------*/
-static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
+static int udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     char path[1024];
     osb_t *biaosb = NULL, *fcbosb = NULL;
-    int ret;
+    int ret, bias_bad = 0;
 
     /* heap-allocate osb_t (~700KB each) to avoid thread stack overflow */
     biaosb = (osb_t*)calloc(1, sizeof(osb_t));
@@ -2599,14 +2599,20 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     if (!biaosb || !fcbosb) {
         free(biaosb);
         free(fcbosb);
-        return;
+        return 0;
     }
 
     /* update bia file data */
     if (strlen(nav->biapath) > 0) {
         reppath(nav->biapath, path, gt, "", "");
         if (strcmp(nav->pr_biapath, path)) {
-            if (readbsnx(path) != 0) {
+            int nbs = readbsnx(path);
+
+            if (nbs < 0) {
+                strncpy(nav->pr_biapath, path, sizeof(nav->pr_biapath) - 1);
+                nav->pr_biapath[sizeof(nav->pr_biapath) - 1] = '\0';
+                bias_bad = 1;
+            } else if (nbs != 0) {
                 trace(NULL, 3, "update bias sinex file data %s -> %s\n", nav->pr_biapath, path);
                 strncpy(nav->pr_biapath, path, sizeof(nav->pr_biapath));
             }
@@ -2680,6 +2686,7 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
 
     free(biaosb);
     free(fcbosb);
+    return bias_bad ? -1 : 0;
 }
 
 /* The CLAS engines report SOLQ_SINGLE whenever they give no Fix or Float (no
@@ -2782,7 +2789,9 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     time = rtk->sol.time; /* previous epoch */
 
     /* update code/phase bias */
-    udbiass(obs[0].time, opt, nav);
+    if (udbiass(obs[0].time, opt, nav) < 0) {
+        trace(NULL, 2, "rtkpos: bias sinex rejected\n");
+    }
 
     /* rover position by single point positioning */
     {

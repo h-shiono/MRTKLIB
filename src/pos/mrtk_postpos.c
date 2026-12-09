@@ -2234,6 +2234,8 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
     char *ifile[MAXINFILE], ofile[1024], *ext;
 
     trace(ctx, 3, "postpos : ti=%.0f tu=%.0f n=%d outfile=%s\n", ti, tu, n, outfile);
+    /* A second postpos() in this process must read the bias file again. */
+    navs.pr_biapath[0] = '\0';
 
     /* Per-frequency arrays are NFREQ long. Reject the value before any processing. */
     if (popt->nf < 1 || popt->nf > NFREQ) {

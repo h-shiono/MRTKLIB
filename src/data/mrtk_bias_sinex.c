@@ -124,6 +124,8 @@ static void freebiass(void) {
             }
         }
     }
+    /* Station names are not pointers: clear them too. */
+    memset(&biass_, 0, sizeof(biass_));
 }
 
 /* add bias to array ----------------------------------------------------------
@@ -152,6 +154,109 @@ void addbia(const bia_t* bia, bia_t** ary, int* n, int* nmax) {
     *n += 1;
 }
 
+/* A blank line is legal in the block; it is not a broken record. */
+static int line_blank(const char* s) {
+    for (; *s; s++) {
+        if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* SINEX time field, fixed as yyyy:doy:sssss. */
+static int field_yds(const char* s) {
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+    }
+    if (s[4] != ':') {
+        return 0;
+    }
+    for (i = 5; i < 8; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+    }
+    if (s[8] != ':') {
+        return 0;
+    }
+    for (i = 9; i < 14; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* SINEX pads the fixed-width value with spaces. */
+static int field_number(const char* s, int width) {
+    int i = 0, digit = 0, expd = 0;
+
+    while (i < width && s[i] == ' ') {
+        i++;
+    }
+    if (i < width && (s[i] == '+' || s[i] == '-')) {
+        i++;
+    }
+    while (i < width && s[i] >= '0' && s[i] <= '9') {
+        digit = 1;
+        i++;
+    }
+    if (i < width && s[i] == '.') {
+        i++;
+        while (i < width && s[i] >= '0' && s[i] <= '9') {
+            digit = 1;
+            i++;
+        }
+    }
+    if (i < width && (s[i] == 'e' || s[i] == 'E' || s[i] == 'd' || s[i] == 'D')) {
+        i++;
+        if (i < width && (s[i] == '+' || s[i] == '-')) {
+            i++;
+        }
+        while (i < width && s[i] >= '0' && s[i] <= '9') {
+            expd = 1;
+            i++;
+        }
+        if (!expd) {
+            return 0;
+        }
+    }
+    while (i < width && s[i] == ' ') {
+        i++;
+    }
+    return digit && i == width;
+}
+
+/* One product repeats the same skip on every record, and mrtk run reads the file once a day. */
+static void note_skip(int* count, int* first, int lineno) {
+    if (*count == 0) {
+        *first = lineno;
+    }
+    (*count)++;
+}
+
+static void report_skips(const char* file, const int* count, const int* first) {
+    static const char* why[] = {
+        "is shorter than a solution record",   "is not DSB, ISB or OSB",
+        "has a time that is not year:doy:sod", "has an estimated value that is not a number",
+        "has a non-finite estimated value",    "names an unknown satellite",
+    };
+    int k;
+
+    for (k = 0; k < 6; k++) {
+        if (count[k] == 0) {
+            continue;
+        }
+        fprintf(stderr, "warning : bias sinex %s: %d record%s skipped (%s), first at line %d\n", file, count[k],
+                count[k] == 1 ? "" : "s", why[k], first[k]);
+    }
+}
+
 /* read BIAS-SINEX file -------------------------------------------------------
  * read bias information from a SINEX file and store it in the bias structure
  * args   : char   *file     I   SINEX file path
@@ -164,6 +269,9 @@ int readbsnx(const char* file) {
     int i, j, n, sat, state = 0, ret = 0;
     char** dropped = NULL;
     int n_drop = 0, n_drop_max = 0;
+    int lineno = 0, saw_bia = 0, saw_sol = 0, saw_end = 0, closed = 0, bad = 0;
+    int skipn[6] = {0}, skipl[6] = {0};
+    char why[160] = "";
     FILE* fp;
     bia_t bia;
 
@@ -176,6 +284,19 @@ int readbsnx(const char* file) {
     freebiass();
 
     while (fgets(buff, sizeof(buff), fp)) {
+        lineno++;
+        /* A line longer than the buffer stays one record. */
+        if (!strchr(buff, '\n') && !feof(fp)) {
+            int ch;
+            while ((ch = fgetc(fp)) != EOF && ch != '\n') {
+            }
+        }
+        if (strncmp(buff, "%=BIA", 5) == 0) {
+            saw_bia = 1;
+        }
+        if (strncmp(buff, "%=ENDBIA", 8) == 0) {
+            saw_end = 1;
+        }
         if (buff[0] == '*') {
             continue;
         }
@@ -189,10 +310,12 @@ int readbsnx(const char* file) {
         }
         if (strstr(buff, "+BIAS/SOLUTION")) {
             state = 2;
+            saw_sol = 1;
             continue;
         }
         if (strstr(buff, "-BIAS/SOLUTION")) {
             state = 0;
+            closed = 1;
             continue;
         }
 
@@ -210,7 +333,12 @@ int readbsnx(const char* file) {
                 break;
 
             case 2: /* BIAS/SOLUTION */
+                if (line_blank(buff)) {
+                    continue;
+                }
+                /* No length ceiling: slope fields may follow the value. */
                 if (strlen(buff) < 92) {
+                    note_skip(&skipn[0], &skipl[0], lineno);
                     continue;
                 }
                 for (i = 0; i < 3; i++) {
@@ -220,6 +348,15 @@ int readbsnx(const char* file) {
                     }
                 }
                 if (i >= 3) {
+                    note_skip(&skipn[1], &skipl[1], lineno);
+                    continue;
+                }
+                if (!field_yds(buff + 35) || !field_yds(buff + 50)) {
+                    note_skip(&skipn[2], &skipl[2], lineno);
+                    continue;
+                }
+                if (!field_number(buff + 70, 21)) {
+                    note_skip(&skipn[3], &skipl[3], lineno);
                     continue;
                 }
                 strncpy(satid, buff + 11, 3); /* PRN */
@@ -251,6 +388,10 @@ int readbsnx(const char* file) {
                 }
                 /* __ESTIMATED_VALUE____ */
                 bia.val = str2num(buff, 70, 21) * unit;
+                if (!isfinite(bia.val)) {
+                    note_skip(&skipn[4], &skipl[4], lineno);
+                    continue;
+                }
                 if (strlen(buff) > 92) {
                     /* _STD_DEV___ */
                     bia.valstd = str2num(buff, 92, 11) * unit;
@@ -265,6 +406,7 @@ int readbsnx(const char* file) {
                 }
                 if (strlen(sta) == 0) { /* satellite */
                     if (sat == 0) {
+                        note_skip(&skipn[5], &skipl[5], lineno);
                         continue;
                     }
                     if (sig1[0] == 'C') { /* code bias */
@@ -309,6 +451,7 @@ int readbsnx(const char* file) {
         }
     }
     fclose(fp);
+    report_skips(file, skipn, skipl);
     /* A newline: the progress line ends with CR and would erase this warning. */
     if (n_drop > 0) {
         fprintf(stderr, "warning : %d stations discarded, station table full (%d)\n", n_drop, MAXSTA);
@@ -317,6 +460,27 @@ int readbsnx(const char* file) {
         free(dropped[i]);
     }
     free(dropped);
+    if (!bad && !saw_bia) {
+        snprintf(why, sizeof(why), "missing %%=BIA header");
+        bad = 1;
+    } else if (!bad && !saw_sol) {
+        snprintf(why, sizeof(why), "missing +BIAS/SOLUTION");
+        bad = 1;
+    } else if (!bad && !closed) {
+        snprintf(why, sizeof(why), "solution block is not closed");
+        bad = 1;
+    } else if (!bad && !saw_end) {
+        snprintf(why, sizeof(why), "missing %%=ENDBIA");
+        bad = 1;
+    } else if (!bad && ret <= 0) {
+        snprintf(why, sizeof(why), "no bias record");
+        bad = 1;
+    }
+    if (bad) {
+        freebiass();
+        fprintf(stderr, "warning : bias sinex %s: %s\n", file, why);
+        return -1;
+    }
     return ret;
 }
 
