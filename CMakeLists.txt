@@ -1004,6 +1004,12 @@ add_test(NAME stream_tcpsvr_rebind
         $<TARGET_FILE:mrtk>)
 set_tests_properties(stream_tcpsvr_rebind PROPERTIES TIMEOUT 60 LABELS "utest;stream")
 
+# mrtk run reclaims the slot of a remote console dropped without `exit`.
+add_test(NAME rtkrcv_console_slots
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_slots.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
 add_test(NAME benchmark_reliability_metrics
