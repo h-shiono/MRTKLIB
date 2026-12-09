@@ -1,6 +1,7 @@
 /* A damaged Bias-SINEX is reported by the reader. mrtk post keeps running.
  * A healthy file must yield exactly the same biases. */
 #define _POSIX_C_SOURCE 200809L /* mkdtemp(), rmdir() under -std=c11 */
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -386,7 +387,140 @@ static void expect_nonfinite(const char* dir) {
     }
 }
 
-/* A second postpos() in this process must read the bias file again. */
+static void write_osb_line(FILE* fp, const char* sat) {
+    char line[128];
+
+    memset(line, ' ', 103);
+    line[103] = '\0';
+    memcpy(line + 1, "OSB ", 4);
+    memcpy(line + 11, sat, 3);
+    memcpy(line + 25, "C1C", 3);
+    memcpy(line + 35, "2026:021:00000", 14);
+    memcpy(line + 50, "2026:022:00000", 14);
+    memcpy(line + 65, "ns", 2);
+    memcpy(line + 70, "              -6.1961", 21);
+    fprintf(fp, "%s\n", line);
+}
+
+/* Several copies of one skipped record are one summary, not one line each. */
+static void expect_skip_summary(const char* dir) {
+    char path[256], errpath[256], buf[4096];
+    FILE* fp;
+    int saved, fd, n, hits;
+    char* p;
+    size_t got;
+
+    snprintf(path, sizeof path, "%s/sum.bia", dir);
+    snprintf(errpath, sizeof errpath, "%s/sum.err", dir);
+    fp = fopen(path, "w");
+    if (!fp) {
+        printf("FAIL writing the repeated unknown-satellite file\n");
+        failed++;
+        return;
+    }
+    fputs("%=BIA 1.00 COD 2026:021:00000 COD 2026:021:00000 2026:022:00000 R 00000000\n", fp);
+    fputs("+BIAS/SOLUTION\n", fp);
+    write_osb_line(fp, "G99");
+    write_osb_line(fp, "G99");
+    write_osb_line(fp, "G99");
+    write_osb_line(fp, "G01");
+    fputs("-BIAS/SOLUTION\n", fp);
+    fputs("%=ENDBIA\n", fp);
+    fclose(fp);
+
+    saved = dup(STDERR_FILENO);
+    fd = open(errpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (saved < 0 || fd < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        printf("FAIL capturing the skip summary\n");
+        failed++;
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (saved >= 0) {
+            close(saved);
+        }
+        return;
+    }
+    close(fd);
+    n = readbsnx(path);
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+
+    fp = fopen(errpath, "r");
+    got = fp ? fread(buf, 1, sizeof buf - 1, fp) : 0;
+    if (fp) {
+        fclose(fp);
+    }
+    buf[got] = '\0';
+    hits = 0;
+    for (p = buf; (p = strstr(p, "names an unknown satellite")) != NULL; p++) {
+        hits++;
+    }
+    if (n != 1 || hits != 1 || strstr(buf, "3 records skipped (names an unknown satellite), first at line 3") == NULL) {
+        printf("FAIL skip summary: n=%d hits=%d\n%s\n", n, hits, buf);
+        failed++;
+    }
+}
+
+/* A file readbsnx() rejects with -1 is a read error for mrtk bias. */
+static void expect_rejected_read_error(const char* bin, const char* obs, const char* nav, const char* dir) {
+    char bia[256], out[256], trace[300], buf[65536];
+    char* av[20];
+    char err[1024];
+    FILE* fp;
+    size_t got;
+
+    snprintf(bia, sizeof bia, "%s/rej.bia", dir);
+    snprintf(out, sizeof out, "%s/rej-out.bia", dir);
+    snprintf(trace, sizeof trace, "%s.trace", out);
+    fp = fopen(bia, "w");
+    if (!fp) {
+        printf("FAIL writing the rejected bias file\n");
+        failed++;
+        return;
+    }
+    fputs("%=BIA 1.00 COD 2026:021:00000 COD 2026:021:00000 2026:022:00000 R 00000000\n", fp);
+    fputs("+BIAS/SOLUTION\n", fp);
+    fputs("-BIAS/SOLUTION\n", fp);
+    fclose(fp);
+    if (readbsnx(bia) != -1) {
+        printf("FAIL rejected file: readbsnx did not return -1\n");
+        failed++;
+        return;
+    }
+    av[0] = "mrtk";
+    av[1] = "bias";
+    av[2] = "-td";
+    av[3] = "2005/04/02";
+    av[4] = "-nav";
+    av[5] = (char*)nav;
+    av[6] = "-tec";
+    av[7] = out;
+    av[8] = "-scb";
+    av[9] = bia;
+    av[10] = "-pos";
+    av[11] = "-3976219.5082,3382372.5671,3652512.9849";
+    av[12] = "-out";
+    av[13] = out;
+    av[14] = "-bds2prn";
+    av[15] = "";
+    av[16] = "-t";
+    av[17] = "2";
+    av[18] = (char*)obs;
+    av[19] = NULL;
+    run_post(bin, av, err, sizeof err);
+    fp = fopen(trace, "r");
+    got = fp ? fread(buf, 1, sizeof buf - 1, fp) : 0;
+    if (fp) {
+        fclose(fp);
+    }
+    buf[got] = '\0';
+    if (strstr(buf, "read bia file error") == NULL) {
+        printf("FAIL rejected file was not reported as a read error\n");
+        failed++;
+    }
+}
 static void expect_reload(const char* obs, const char* nav, const char* bia, const char* dir) {
     prcopt_t popt = prcopt_default;
     solopt_t sopt = solopt_default;
@@ -436,12 +570,13 @@ static void expect_reload(const char* obs, const char* nav, const char* bia, con
 /* private directory: concurrent runs cannot collide and no pre-existing
  * (possibly symlinked) path in a shared temp folder is written to */
 static void cleanup_dir(const char* dir) {
-    static const char* names[] = {"long.bia", "sta.bia", "bad.bia",    "bad.pos",
-                                  "unk.bia",  "inf.bia", "poison.bia", "reload.pos"};
-    char path[256];
+    static const char* names[] = {"long.bia", "sta.bia",     "bad.bia",          "bad.pos", "unk.bia",
+                                  "inf.bia",  "poison.bia",  "reload.pos",       "sum.bia", "sum.err",
+                                  "rej.bia",  "rej-out.bia", "rej-out.bia.trace"};
+    char path[300];
     int i;
 
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 13; i++) {
         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
         remove(path);
     }
@@ -472,6 +607,8 @@ int main(int argc, char** argv) {
     expect_station_then_healthy(argv[2], dir);
     expect_unknown_sat(dir);
     expect_nonfinite(dir);
+    expect_skip_summary(dir);
+    expect_rejected_read_error(argv[1], argv[3], argv[4], dir);
     expect_cli(argv[1], argv[3], argv[4], bad, dir);
     expect_reload(argv[3], argv[4], argv[2], dir);
     cleanup_dir(dir);
