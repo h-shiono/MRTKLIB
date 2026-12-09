@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include "mrtklib/mrtk_sys.h"
+
 static int failed = 0;
 
 static int copy_file(const char* src, const char* dst) {
@@ -175,13 +177,82 @@ static int reject_vacuous(const char* dir) {
 
 /* private directory: concurrent runs cannot collide and no pre-existing
  * (possibly symlinked) path in a shared temp folder is written to */
+static int file_is(const char* path, const char* text) {
+    FILE* fp = fopen(path, "r");
+    char buf[64];
+    size_t n;
+
+    if (!fp) {
+        return 0;
+    }
+    n = fread(buf, 1, sizeof buf - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    return strcmp(buf, text) == 0;
+}
+
+/* A damaged .gz must not replace the file of the same name in the working directory. */
+static void expect_corrupt_keeps_cwd(void) {
+    static const unsigned char junk[] = {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 'b', 'a', 'd'};
+    char unc[1024];
+    FILE* fp;
+    int rc;
+
+    fp = fopen("in/side.obs.gz", "wb");
+    if (!fp) {
+        printf("FAIL writing the corrupt .gz\n");
+        failed++;
+        return;
+    }
+    fwrite(junk, 1, sizeof junk, fp);
+    fclose(fp);
+    fp = fopen("side.obs", "w");
+    if (!fp) {
+        printf("FAIL writing the working-directory file\n");
+        failed++;
+        return;
+    }
+    fputs("KEEP\n", fp);
+    fclose(fp);
+    unc[0] = '\0';
+    rc = rtk_uncompress("in/side.obs.gz", unc);
+    if (rc != -1 || strchr(unc, '/') == NULL || !file_is("side.obs", "KEEP\n")) {
+        printf("FAIL corrupt .gz changed the working-directory file: rc=%d unc=%s\n", rc, unc);
+        failed++;
+    }
+}
+
+/* gzread() would copy this file unchanged. gzip -d rejects it. */
+static void expect_plain_gz_fails(void) {
+    char unc[1024];
+    FILE* fp;
+    int rc;
+
+    fp = fopen("in/plain.gz", "w");
+    if (!fp) {
+        printf("FAIL writing the plain file named .gz\n");
+        failed++;
+        return;
+    }
+    fputs("not gzip\n", fp);
+    fclose(fp);
+    unc[0] = '\0';
+    rc = rtk_uncompress("in/plain.gz", unc);
+    if (rc != -1) {
+        printf("FAIL plain file named .gz was accepted: rc=%d\n", rc);
+        failed++;
+    }
+}
+
 static void cleanup_dir(const char* dir) {
-    static const char* files[] = {"bin/gzip",  "in/07590920.05o", "in/07590920.05o.gz", "in/07590920.05n",
-                                  "plain.pos", "gz.pos",          "empty-a.pos",        "empty-b.pos"};
+    static const char* files[] = {"bin/gzip",   "in/07590920.05o", "in/07590920.05o.gz", "in/07590920.05n",
+                                  "plain.pos",  "gz.pos",          "empty-a.pos",        "empty-b.pos",
+                                  "side.obs",   "in/side.obs",     "in/side.obs.gz",     "in/plain",
+                                  "in/plain.gz"};
     char path[256];
     int i;
 
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < (int)(sizeof files / sizeof files[0]); i++) {
         snprintf(path, sizeof path, "%s/%s", dir, files[i]);
         remove(path);
     }
@@ -255,6 +326,21 @@ int main(int argc, char** argv) {
     if (status != 0 || !body_equal(pos_plain, pos_gz)) {
         printf("FAIL mrtk post .gz without gzip: status %d\n", status);
         failed++;
+    }
+    {
+        char prev[4096];
+
+        if (!getcwd(prev, sizeof prev) || chdir(dir) != 0) {
+            printf("FAIL entering the temporary directory\n");
+            failed++;
+        } else {
+            expect_corrupt_keeps_cwd();
+            expect_plain_gz_fails();
+            if (chdir(prev) != 0) {
+                printf("FAIL leaving the temporary directory\n");
+                failed++;
+            }
+        }
     }
     cleanup_dir(dir);
     if (failed) {
