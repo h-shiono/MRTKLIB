@@ -816,6 +816,14 @@ target_link_libraries(utest_stream_bytes PRIVATE mrtklib)
 add_test(NAME utest_stream_bytes COMMAND utest_stream_bytes)
 set_tests_properties(utest_stream_bytes PROPERTIES LABELS "utest;stream")
 
+# FTP/HTTP path decoding without a password in decodeftppath() / stropen().
+add_executable(utest_stream_ftp_path ${_UTEST_DIR}/utest_stream_ftp_path.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_stream_ftp_path PRIVATE -std=c11)
+target_link_libraries(utest_stream_ftp_path PRIVATE mrtklib)
+add_test(NAME utest_stream_ftp_path COMMAND utest_stream_ftp_path)
+set_tests_properties(utest_stream_ftp_path PROPERTIES LABELS "utest;stream")
+
 # BeiDou PPP-B2b decoder test. Drives the public b2b_input_msg() API with
 # synthetic 61-byte messages (no real signal data); same explicit registration
 # as utest_has_mt1 (source name is utest_b2b.c, not t_*.c).
