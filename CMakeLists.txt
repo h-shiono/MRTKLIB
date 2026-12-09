@@ -173,6 +173,15 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(mrtklib PUBLIC Threads::Threads)
 
+# gzopen is called from the library, so zlib is linked here.
+if(EMSCRIPTEN)
+    target_compile_options(mrtklib PUBLIC -sUSE_ZLIB=1)
+    target_link_options(mrtklib INTERFACE -sUSE_ZLIB=1)
+else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(mrtklib PUBLIC ZLIB::ZLIB)
+endif()
+
 # ── System LAPACK/BLAS integration for fast matrix operations ────────────────
 # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
@@ -557,6 +566,37 @@ target_compile_options(utest_nf_reject PRIVATE -std=c11)
 target_link_libraries(utest_nf_reject PRIVATE mrtklib)
 add_test(NAME utest_nf_reject COMMAND utest_nf_reject $<TARGET_FILE:mrtk>)
 set_tests_properties(utest_nf_reject PROPERTIES LABELS "utest")
+
+# Full station table: a message, and the stored biases stay the same.
+add_executable(utest_sta_limit ${_UTEST_DIR}/utest_sta_limit.c)
+target_compile_options(utest_sta_limit PRIVATE -std=c11)
+target_link_libraries(utest_sta_limit PRIVATE mrtklib)
+add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
+set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
+
+# A damaged Bias-SINEX must make readbsnx and mrtk post fail with a message.
+# A healthy file keeps the same bias fingerprint.
+add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
+target_compile_options(utest_bias_incoherent PRIVATE -std=c11)
+target_link_libraries(utest_bias_incoherent PRIVATE mrtklib)
+add_test(NAME utest_bias_incoherent
+    COMMAND utest_bias_incoherent $<TARGET_FILE:mrtk>
+            ${CMAKE_SOURCE_DIR}/tests/data/igs/COD0MGXFIN_2026021_01D_OSB_recvbias.BIA
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(utest_bias_incoherent PROPERTIES LABELS "utest")
+
+# fork() and execl() are unavailable under Emscripten. The wasm job skips this
+# test the same way as utest_nf_reject (MRTK_WASM_SKIP).
+# A .gz RINEX must be processed with no gzip command on PATH.
+add_executable(utest_gzip_zlib ${_UTEST_DIR}/utest_gzip_zlib.c)
+target_compile_options(utest_gzip_zlib PRIVATE -std=c11)
+target_link_libraries(utest_gzip_zlib PRIVATE mrtklib)
+add_test(NAME utest_gzip_zlib
+    COMMAND utest_gzip_zlib $<TARGET_FILE:mrtk>
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(utest_gzip_zlib PROPERTIES LABELS "utest")
 
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().

@@ -51,7 +51,7 @@ Copying the files into memory (`FS.writeFile`) is the fast path. Mounting them w
 | Results | Validated on MADOCA-PPP (PPP, PPP-AR, with and without L6D ionosphere) and CLAS PPP-RTK (one and two channels): the solution status matched the native build without LAPACK epoch by epoch, and positions agreed within about 1 mm. |
 | Speed | Matrix computations use the internal solver, not LAPACK. One hour of CLAS PPP-RTK at 1 Hz takes about 8 s on an Apple Silicon Mac, about 2× the native binary; MADOCA-PPP PPP-AR about 9×. |
 | Memory | WebAssembly has at most 4 GB. One hour of 1 Hz data needs about 260 MB. `post` keeps the observations of the whole processed period in memory: a full day at 1 Hz does not fit above about 48 satellites on average. Process long 1 Hz files in pieces (`-ts` / `-te`) or at a lower rate (`-ti`). |
-| Compressed input | Not supported (`.gz`, `.Z`, `.zip`, Hatanaka `.crx`, `.tar`): decompress first. A compressed file is reported as missing data. |
+| Compressed input | `.gz` is inflated in process. `memfs` can write the result beside the input. `workerfs` mounts `/in` read-only, so the inflated file is written in the working directory `/out`. `.Z`, `.zip`, Hatanaka `.crx` and `.tar` still need external commands and are not available in the browser. |
 | Browsers | Tested with Chrome on macOS. |
 
 Background, measurements and the follow-up work: [#709](https://github.com/h-shiono/MRTKLIB/issues/709).

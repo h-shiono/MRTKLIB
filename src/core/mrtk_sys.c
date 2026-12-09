@@ -34,6 +34,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <zlib.h>
 
 #include "mrtklib/mrtk_trace.h"
 
@@ -363,13 +364,64 @@ extern int reppaths(const char* path, char* rpath[], int nmax, gtime_t ts, gtime
  * File Compression Functions
  *===========================================================================*/
 
+/* WebAssembly has no gzip command, so a .gz is inflated here.
+ * exclusive uses "wbx": a file that is already there is left untouched.
+ * -2 means the destination could not be opened. That is the only reason to try another path.
+ * Any file removed here was opened by this call. */
+static int ungz_zlib(const char* src, const char* dst, int exclusive) {
+    gzFile in;
+    FILE* out;
+    unsigned char buf[8192];
+    int n = 0, bad = 0, checked = 0;
+
+    in = gzopen(src, "rb");
+    if (!in) {
+        return -1;
+    }
+    out = fopen(dst, exclusive ? "wbx" : "wb");
+    if (!out) {
+        gzclose(in);
+        return exclusive ? -1 : -2;
+    }
+    for (;;) {
+        n = gzread(in, buf, sizeof buf);
+        if (!checked) {
+            checked = 1;
+            /* gzread() copies a file that is not gzip. gzip -d rejects it. */
+            if (gzdirect(in)) {
+                bad = 1;
+                break;
+            }
+        }
+        if (n <= 0) {
+            break;
+        }
+        if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) {
+            fclose(out);
+            gzclose(in);
+            remove(dst);
+            return -1;
+        }
+    }
+    if (ferror(out) || fclose(out) != 0 || n < 0) {
+        bad = 1;
+    }
+    if (gzclose(in) != Z_OK) {
+        bad = 1;
+    }
+    if (bad) {
+        remove(dst);
+        return -1;
+    }
+    return 0;
+}
+
 /* uncompress file -------------------------------------------------------------
  * uncompress (uncompress/unzip/uncompact hatanaka-compression/tar) file
  * args   : char   *file     I   input file
  *          char   *uncfile  O   uncompressed file
  * return : status (-1:error,0:not compressed file,1:uncompress completed)
- * note   : creates uncompressed file in tempolary directory
- *          gzip, tar and crx2rnx commands have to be installed in commands path
+ * note   : .gz goes through zlib. .Z, .zip, tar and Hatanaka stay external commands.
  *-----------------------------------------------------------------------------*/
 extern int rtk_uncompress(const char* file, char* uncfile) {
     int stat = 0;
@@ -382,9 +434,33 @@ extern int rtk_uncompress(const char* file, char* uncfile) {
         return 0;
     }
 
-    /* uncompress by gzip */
-    if (!strcmp(p, ".z") || !strcmp(p, ".Z") || !strcmp(p, ".gz") || !strcmp(p, ".GZ") || !strcmp(p, ".zip") ||
-        !strcmp(p, ".ZIP")) {
+    if (!strcmp(p, ".gz") || !strcmp(p, ".GZ")) {
+        const char* base;
+        int rc;
+
+        strcpy(uncfile, tmpfile);
+        uncfile[p - tmpfile] = '\0';
+        rc = ungz_zlib(tmpfile, uncfile, 0);
+        if (rc == -2) {
+            /* WORKERFS mounts /in read-only; the worker's cwd (/out) can be written.
+             * A relative name is shorter than the path the caller already stored.
+             * A damaged member is not an open failure, so it does not land here. */
+            base = strrchr(uncfile, '/');
+            if (!base) {
+                return -1;
+            }
+            memmove(uncfile, base + 1, strlen(base + 1) + 1);
+            if (ungz_zlib(tmpfile, uncfile, 1) != 0) {
+                return -1;
+            }
+        } else if (rc != 0) {
+            return -1;
+        }
+        strcpy(tmpfile, uncfile);
+        stat = 1;
+    }
+    /* gzopen reads gzip only. */
+    else if (!strcmp(p, ".z") || !strcmp(p, ".Z") || !strcmp(p, ".zip") || !strcmp(p, ".ZIP")) {
         strcpy(uncfile, tmpfile);
         uncfile[p - tmpfile] = '\0';
         sprintf(cmd, "gzip -f -d -c \"%s\" > \"%s\"", tmpfile, uncfile);
