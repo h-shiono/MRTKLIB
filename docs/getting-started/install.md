@@ -55,7 +55,7 @@ Each binary passed the regression suite on its own architecture before it was at
     ```bash
     # Xcode command line tools provide Apple Clang + Accelerate (LAPACK)
     xcode-select --install
-    brew install cmake zlib
+    brew install cmake
     ```
 
 === "macOS (Apple Silicon)"

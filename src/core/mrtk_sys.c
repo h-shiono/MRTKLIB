@@ -364,23 +364,38 @@ extern int reppaths(const char* path, char* rpath[], int nmax, gtime_t ts, gtime
  * File Compression Functions
  *===========================================================================*/
 
-/* WebAssembly has no gzip command, so a .gz is inflated here. */
-static int ungz_zlib(const char* src, const char* dst) {
+/* WebAssembly has no gzip command, so a .gz is inflated here.
+ * exclusive uses "wbx": a file that is already there is left untouched.
+ * -2 means the destination could not be opened. That is the only reason to try another path.
+ * Any file removed here was opened by this call. */
+static int ungz_zlib(const char* src, const char* dst, int exclusive) {
     gzFile in;
     FILE* out;
     unsigned char buf[8192];
-    int n, bad;
+    int n = 0, bad = 0, checked = 0;
 
     in = gzopen(src, "rb");
     if (!in) {
         return -1;
     }
-    out = fopen(dst, "wb");
+    out = fopen(dst, exclusive ? "wbx" : "wb");
     if (!out) {
         gzclose(in);
-        return -1;
+        return exclusive ? -1 : -2;
     }
-    while ((n = gzread(in, buf, sizeof buf)) > 0) {
+    for (;;) {
+        n = gzread(in, buf, sizeof buf);
+        if (!checked) {
+            checked = 1;
+            /* gzread() copies a file that is not gzip. gzip -d rejects it. */
+            if (gzdirect(in)) {
+                bad = 1;
+                break;
+            }
+        }
+        if (n <= 0) {
+            break;
+        }
         if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) {
             fclose(out);
             gzclose(in);
@@ -388,7 +403,9 @@ static int ungz_zlib(const char* src, const char* dst) {
             return -1;
         }
     }
-    bad = ferror(out) || fclose(out) != 0 || n < 0;
+    if (ferror(out) || fclose(out) != 0 || n < 0) {
+        bad = 1;
+    }
     if (gzclose(in) != Z_OK) {
         bad = 1;
     }
@@ -419,22 +436,25 @@ extern int rtk_uncompress(const char* file, char* uncfile) {
 
     if (!strcmp(p, ".gz") || !strcmp(p, ".GZ")) {
         const char* base;
+        int rc;
 
         strcpy(uncfile, tmpfile);
         uncfile[p - tmpfile] = '\0';
-        if (ungz_zlib(tmpfile, uncfile) != 0) {
+        rc = ungz_zlib(tmpfile, uncfile, 0);
+        if (rc == -2) {
             /* WORKERFS mounts /in read-only; the worker's cwd (/out) can be written.
-             * A relative name is shorter than the path the caller already stored. */
+             * A relative name is shorter than the path the caller already stored.
+             * A damaged member is not an open failure, so it does not land here. */
             base = strrchr(uncfile, '/');
             if (!base) {
-                remove(uncfile);
                 return -1;
             }
             memmove(uncfile, base + 1, strlen(base + 1) + 1);
-            if (ungz_zlib(tmpfile, uncfile) != 0) {
-                remove(uncfile);
+            if (ungz_zlib(tmpfile, uncfile, 1) != 0) {
                 return -1;
             }
+        } else if (rc != 0) {
+            return -1;
         }
         strcpy(tmpfile, uncfile);
         stat = 1;
