@@ -87,8 +87,8 @@ jobs:
       # native jobs: utest_nf_reject starts mrtk with fork(), utest_sta_limit
       # forks, utest_bias_incoherent and utest_gzip_zlib start mrtk with fork(), the stream tests
       # open a serial port or a TCP server, rtkrcv_console_slots,
-      # rtkrcv_status_rtcm and rtkrcv_console_reset need the TCP console of
-      # mrtk run, utest_geoid_threads,
+      # rtkrcv_status_rtcm, rtkrcv_console_reset and rtkrcv_console_stop
+      # need the consoles of mrtk run, utest_geoid_threads,
       # utest_rtksvr_lifecycle_* and three utest_trace_sink cases need threads
       # (ftp_secret: the download thread), and utest_t_misc expands a relative
       # path of about 1 KB of "./", which the Node file-system layer does not
@@ -97,7 +97,7 @@ jobs:
         run: ctest --test-dir build-wasm --output-on-failure -j"$(nproc)" -LE realtime -E "$MRTK_WASM_SKIP"
         timeout-minutes: 60
         env:
-          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_bias_incoherent|utest_gzip_zlib|utest_stream_serial|stream_tcpsvr_rebind|rtkrcv_console_slots|rtkrcv_status_rtcm|rtkrcv_console_reset|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc)$"
+          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_bias_incoherent|utest_gzip_zlib|utest_stream_serial|stream_tcpsvr_rebind|rtkrcv_console_slots|rtkrcv_status_rtcm|rtkrcv_console_reset|rtkrcv_console_stop|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc)$"
 
       - name: Package
         run: |

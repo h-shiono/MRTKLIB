@@ -260,8 +260,9 @@ set(_MRTK_APP_SOURCES
 add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
-# rtkrcv.c uses C11 atomics for the console state its threads share; override the global -ansi (P-01).
-set_source_files_properties(apps/rtkrcv/rtkrcv.c PROPERTIES
+# rtkrcv.c and vt.c use C11 atomics for the console state and stop request
+# their threads share; override the global -ansi (P-01).
+set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c PROPERTIES
     COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
 )
 
@@ -1035,6 +1036,12 @@ add_test(NAME rtkrcv_console_reset
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_reset.py
         $<TARGET_FILE:mrtk>)
 set_tests_properties(rtkrcv_console_reset PROPERTIES TIMEOUT 60 LABELS "utest")
+
+# mrtk run exits on SIGTERM while its local console waits for input.
+add_test(NAME rtkrcv_console_stop
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_stop.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_stop PROPERTIES TIMEOUT 60 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).

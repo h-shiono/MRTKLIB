@@ -16,6 +16,7 @@
  *-----------------------------------------------------------------------------*/
 #ifndef VT_H
 #define VT_H
+#include <stdatomic.h>
 #include <termios.h>
 
 #include "rtklib.h"
@@ -38,6 +39,9 @@ typedef struct vt_tag {  /* virtual console type */
     char esc[8];         /* escape buffer */
     char* hist[MAXHIST]; /* history buffer */
     FILE* logfp;         /* log file pointer */
+    /* stop request set by another thread (NULL: none): input returns as on a
+     * closed console. The flag must outlive the vt. */
+    const atomic_int* stop;
 } vt_t;
 
 /* function prototypes -------------------------------------------------------*/
