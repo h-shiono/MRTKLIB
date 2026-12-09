@@ -1553,7 +1553,11 @@ static int reqntrip_s(ntrip_t* ntrip, char* msg) {
         BUFADD(p, rem, "Host: %s\r\n", ntrip->host);
         BUFADD(p, rem, "Ntrip-Version: Ntrip/2.0\r\n");
         BUFADD(p, rem, "User-Agent: NTRIP %s\r\n", NTRIP_AGENT);
-        if (*ntrip->user) {
+        /* An NTRIP server authenticates with a mountpoint password and an
+         * empty user name (SOURCE in v1). Send Basic auth whenever a password
+         * is set, otherwise a v2 POST carries no credentials and the caster
+         * replies 401. */
+        if (*ntrip->user || *ntrip->passwd) {
             snprintf(user, sizeof(user), "%s:%s", ntrip->user, ntrip->passwd);
             BUFADD(p, rem, "Authorization: Basic ");
             if (rem > 0) {
