@@ -107,6 +107,8 @@ Branch naming conventions used in this repo:
 
 ### 3. Build and test locally
 
+The native build requires zlib (`zlib1g-dev` on Debian/Ubuntu, `zlib-devel` on Fedora/RHEL, `zlib` from Homebrew). The WebAssembly build uses Emscripten's zlib port and does not need the host library.
+
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
