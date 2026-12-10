@@ -1017,6 +1017,14 @@ add_test(NAME rtkrcv_console_slots
         $<TARGET_FILE:mrtk>)
 set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# mrtk run closes a console connection that fails to open (reset by the client).
+# Open-file limit 32, 80 resets. Measured on Linux without the fix: 80 of 80
+# resets leaked a descriptor (3 runs), and the test failed after 34 resets.
+add_test(NAME rtkrcv_console_reset
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_reset.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_reset PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
 add_test(NAME benchmark_reliability_metrics

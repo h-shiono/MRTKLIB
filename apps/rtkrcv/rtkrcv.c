@@ -1938,19 +1938,16 @@ static void* con_thread(void* arg) {
     return 0;
 }
 /* open console --------------------------------------------------------------*/
-static con_t* con_open(int sock, const char* dev) {
+static con_t* con_open(vt_t* vt) {
     con_t* con;
 
-    trace(NULL, 3, "con_open: sock=%d dev=%s\n", sock, dev);
+    trace(NULL, 3, "con_open:\n");
 
     if (!(con = (con_t*)malloc(sizeof(con_t)))) {
         return NULL;
     }
+    con->vt = vt;
 
-    if (!(con->vt = vt_open(sock, dev))) {
-        free(con);
-        return NULL;
-    }
     /* start console thread */
     atomic_init(&con->state, 1);
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
@@ -2000,6 +1997,7 @@ static void accept_sock(int ssock, con_t** con) {
     struct sockaddr_in addr;
     socklen_t len = sizeof(addr);
     fd_set rs;
+    vt_t* vt;
     int i, sock;
 
     if (ssock <= 0) {
@@ -2028,9 +2026,15 @@ static void accept_sock(int ssock, con_t** con) {
             continue;
         }
 
-        con[i] = con_open(sock, "");
-
-        trace(NULL, 3, "remote console connected: addr=%s\n", inet_ntoa(addr.sin_addr));
+        if (!(vt = vt_open(sock, ""))) {
+            close(sock);
+        } else if (!(con[i] = con_open(vt))) {
+            vt_close(vt);
+        } else {
+            trace(NULL, 3, "remote console connected: addr=%s\n", inet_ntoa(addr.sin_addr));
+            return;
+        }
+        trace(NULL, 2, "remote console open error. addr=%s\n", inet_ntoa(addr.sin_addr));
         return;
     }
     close(sock);
@@ -2143,6 +2147,7 @@ static void accept_sock(int ssock, con_t** con) {
  *-----------------------------------------------------------------------------*/
 int mrtk_run(int argc, char** argv) {
     con_t* con[MAXCON] = {0};
+    vt_t* vt;
     int i, start = 0, port = 0, outstat = 0, trace = 0, sock = 0;
     char *dev = "", file[MAXSTR] = "";
     double ee[] = {2000, 12, 31, 23, 59, 59};
@@ -2268,7 +2273,10 @@ int mrtk_run(int argc, char** argv) {
         }
     } else {
         /* open device for local console */
-        if (!(con[0] = con_open(0, dev))) {
+        if (!(vt = vt_open(0, dev)) || !(con[0] = con_open(vt))) {
+            if (vt) {
+                vt_close(vt);
+            }
             fprintf(stderr, "console open error dev=%s\n", dev);
             if (moniport > 0) {
                 closemoni();
