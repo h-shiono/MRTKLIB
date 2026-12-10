@@ -998,6 +998,12 @@ add_test(NAME qgc_tools
         ${CMAKE_BINARY_DIR}/qgc_tools)
 set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# `status` of mrtk run lists more RTCM 3 message types than fit a line buffer.
+add_test(NAME rtkrcv_status_rtcm
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_status_rtcm.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_status_rtcm PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind

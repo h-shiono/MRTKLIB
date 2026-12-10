@@ -846,7 +846,8 @@ static void prstatus(vt_t* vt) {
     uint32_t nmsg2[3][100] = {{0}}, nmsg3[3][400] = {{0}};
     int i, j, n, thread, cycle, state, rtkstat, nsat0, nsat1, prcout, nave;
     int cputime, nb[3] = {0}, nmsg[3][10] = {{0}};
-    char tstr[64], s[1024], *p, tmp[64];
+    char tstr[64], s[1024], tmp[64];
+    const char* sep;
     double runtime, rt[3] = {0}, dop[4] = {0}, rr[3], bl1 = 0.0, bl2 = 0.0;
     double azel[MAXSAT * 2], pos[3], vel[3], *del;
     double x3[3] = {0}, P_diag[3] = {0}, xa3[3] = {0}, Pa_diag[3] = {0};
@@ -944,28 +945,33 @@ static void prstatus(vt_t* vt) {
                   nmsg[i][9]);
     }
     for (i = 0; i < 3; i++) {
-        p = s;
-        *p = '\0';
+        /* write the counts one by one: the list of up to 400 types does not fit a line buffer
+         * (s, or the MAXBUFF buffer of vt_printf()) */
+        sprintf(tmp, "# of rtcm%d messages", i + 1);
+        vt_printf(vt, "%-28s: ", tmp);
+        sep = "";
         for (j = 1; j < 100; j++) {
             if (nmsg2[i][j] == 0) {
                 continue;
             }
-            p += sprintf(p, "%s%d(%d)", p > s ? "," : "", j, nmsg2[i][j]);
+            vt_printf(vt, "%s%d(%u)", sep, j, nmsg2[i][j]);
+            sep = ",";
         }
         if (nmsg2[i][0] > 0) {
-            sprintf(p, "%sother2(%d)", p > s ? "," : "", nmsg2[i][0]);
+            vt_printf(vt, "%sother2(%u)", sep, nmsg2[i][0]);
+            sep = ",";
         }
         for (j = 1; j < 300; j++) {
             if (nmsg3[i][j] == 0) {
                 continue;
             }
-            p += sprintf(p, "%s%d(%d)", p > s ? "," : "", j + 1000, nmsg3[i][j]);
+            vt_printf(vt, "%s%d(%u)", sep, j + 1000, nmsg3[i][j]);
+            sep = ",";
         }
         if (nmsg3[i][0] > 0) {
-            sprintf(p, "%sother3(%d)", p > s ? "," : "", nmsg3[i][0]);
+            vt_printf(vt, "%sother3(%u)", sep, nmsg3[i][0]);
         }
-        sprintf(tmp, "# of rtcm%d messages", i + 1);
-        vt_printf(vt, "%-28s: %s\n", tmp, s);
+        vt_puts(vt, "\n");
     }
     vt_printf(vt, "%-28s: %s\n", "solution status", sol[rtkstat]);
     time2str(rtk.sol.time, tstr, 9);
