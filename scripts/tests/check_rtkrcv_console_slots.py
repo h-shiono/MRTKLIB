@@ -22,12 +22,17 @@ SESSIONS = 40  # more than the 31 remote console slots
 PROMPT = b"rtkrcv> "
 START_WAIT = 5.0  # seconds for mrtk run to open the console port
 CONFIG = "inpstr1-type = off\ninpstr2-type = off\ninpstr3-type = off\npos1-posmode = single\n"
+REPLAY_PORTS = range(52003, 52028)  # console ports of the real-time replay tests
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port outside REPLAY_PORTS, which a replay started next to this test would open."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in REPLAY_PORTS:
+            return port
 
 
 def connect(port, timeout):
