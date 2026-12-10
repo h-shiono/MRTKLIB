@@ -574,7 +574,8 @@ target_link_libraries(utest_sta_limit PRIVATE mrtklib)
 add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
 set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
 
-# A damaged Bias-SINEX must make readbsnx and mrtk post fail with a message.
+# A damaged Bias-SINEX must make readbsnx report it and skip or reject it, while
+# mrtk post keeps processing.
 # A healthy file keeps the same bias fingerprint.
 add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
 target_compile_options(utest_bias_incoherent PRIVATE -std=c11)

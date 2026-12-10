@@ -260,7 +260,8 @@ static void report_skips(const char* file, const int* count, const int* first) {
 /* read BIAS-SINEX file -------------------------------------------------------
  * read bias information from a SINEX file and store it in the bias structure
  * args   : char   *file     I   SINEX file path
- * return : int              O   status (1:ok, 0:error)
+ * return : int              O   number of biases read, 0 when the file cannot be
+ *                                 opened, -1 when the file structure is rejected
  *-----------------------------------------------------------------------------*/
 int readbsnx(const char* file) {
     double ep[6] = {0, 1, 1, 0, 0, 0}, doy, tod, unit;
