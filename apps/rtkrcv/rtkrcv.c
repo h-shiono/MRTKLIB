@@ -1256,7 +1256,7 @@ static void prnavidata(vt_t* vt, int sys) {
             strcpy(s2, "-");
         }
         vt_printf(vt, "%3s %3s %3d %3d %3d %3d  %02X %19s %19s %19s %3d %3d\n", id, valid ? "OK" : "-",
-                  geph[prn - 1].iode, 0, geph[prn - 1].frq, geph[prn - 1].age, geph[prn].svh, s1, "-", s2, 0, 0);
+                  geph[prn - 1].iode, 0, geph[prn - 1].frq, geph[prn - 1].age, geph[prn - 1].svh, s1, "-", s2, 0, 0);
     }
     vt_printf(vt, "ION: %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E\n", ion[0], ion[1], ion[2], ion[3], ion[4],
               ion[5], ion[6], ion[7]);
