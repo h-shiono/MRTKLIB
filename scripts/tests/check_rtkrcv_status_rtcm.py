@@ -25,6 +25,7 @@ PROMPT = b"rtkrcv> "
 START_WAIT = 5.0  # seconds for mrtk run to open the console port
 READ_WAIT = 30.0  # seconds for mrtk run to read the file
 LABEL = "# of rtcm1 messages"
+REPLAY_PORTS = range(52003, 52028)  # console ports of the real-time replay tests
 
 
 def crc24q(data):
@@ -45,9 +46,13 @@ def frame(msg_type):
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port outside REPLAY_PORTS, which a replay started next to this test would open."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in REPLAY_PORTS:
+            return port
 
 
 def connect(port, timeout):
