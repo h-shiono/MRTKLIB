@@ -260,6 +260,10 @@ set(_MRTK_APP_SOURCES
 add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+# rtkrcv.c uses C11 atomics for the console state its threads share; override the global -ansi (P-01).
+set_source_files_properties(apps/rtkrcv/rtkrcv.c PROPERTIES
+    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+)
 
 # ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
 # `emcmake cmake --preset wasm` builds the same sources twice over:
@@ -574,7 +578,8 @@ target_link_libraries(utest_sta_limit PRIVATE mrtklib)
 add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
 set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
 
-# A damaged Bias-SINEX must make readbsnx and mrtk post fail with a message.
+# A damaged Bias-SINEX must make readbsnx report it and skip or reject it, while
+# mrtk post keeps processing.
 # A healthy file keeps the same bias fingerprint.
 add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
 target_compile_options(utest_bias_incoherent PRIVATE -std=c11)
@@ -999,6 +1004,12 @@ add_test(NAME stream_tcpsvr_rebind
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_tcpsvr_rebind.py
         $<TARGET_FILE:mrtk>)
 set_tests_properties(stream_tcpsvr_rebind PROPERTIES TIMEOUT 60 LABELS "utest;stream")
+
+# mrtk run reclaims the slot of a remote console dropped without `exit`.
+add_test(NAME rtkrcv_console_slots
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_slots.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).

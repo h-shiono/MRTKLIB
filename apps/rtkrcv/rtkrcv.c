@@ -67,6 +67,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -108,7 +109,7 @@
 /* type defintions -----------------------------------------------------------*/
 
 typedef struct {      /* console type */
-    int state;        /* state (0:stop,1:run) */
+    atomic_int state; /* state (0:stop,1:run); read by main to reclaim the slot */
     vt_t* vt;         /* virtual terminal */
     pthread_t thread; /* console thread */
 } con_t;
@@ -1820,10 +1821,10 @@ static void* con_thread(void* arg) {
 
     if (!login(con->vt)) {
         vt_close(con->vt);
-        con->state = 0;
+        atomic_store(&con->state, 0);
         return 0;
     }
-    while (con->state) {
+    while (atomic_load(&con->state)) {
         /* output prompt */
         if (!vt_puts(con->vt, CMDPROMPT)) {
             break;
@@ -1909,7 +1910,7 @@ static void* con_thread(void* arg) {
                 break;
             case 18: /* exit */
                 if (con->vt->type) {
-                    con->state = 0;
+                    atomic_store(&con->state, 0);
                 }
                 break;
             case 19: /* shutdown */
@@ -1917,7 +1918,7 @@ static void* con_thread(void* arg) {
                     vt_printf(con->vt, "rtk server shutdown ...\n");
                     sleepms(1000);
                     intflg = 1;
-                    con->state = 0;
+                    atomic_store(&con->state, 0);
                 }
                 break;
             default:
@@ -1926,6 +1927,8 @@ static void* con_thread(void* arg) {
         }
     }
     vt_close(con->vt);
+    /* also after a disconnect without exit, or the slot is never reclaimed */
+    atomic_store(&con->state, 0);
     return 0;
 }
 /* open console --------------------------------------------------------------*/
@@ -1943,7 +1946,7 @@ static con_t* con_open(int sock, const char* dev) {
         return NULL;
     }
     /* start console thread */
-    con->state = 1;
+    atomic_init(&con->state, 1);
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
         free(con);
         return NULL;
@@ -1957,7 +1960,7 @@ static void con_close(con_t* con) {
     if (!con) {
         return;
     }
-    con->state = 0;
+    atomic_store(&con->state, 0);
     pthread_join(con->thread, NULL);
     free(con);
 }
@@ -2000,7 +2003,7 @@ static void accept_sock(int ssock, con_t** con) {
     trace(NULL, 4, "accept_sock: ssock=%d\n", ssock);
 
     for (i = 1; i < MAXCON; i++) {
-        if (!con[i] || con[i]->state) {
+        if (!con[i] || atomic_load(&con[i]->state)) {
             continue;
         }
         con_close(con[i]);
