@@ -1868,14 +1868,20 @@ static int outhead(const char* outfile, char** infile, int n, const prcopt_t* po
 }
 /* open output file for append -----------------------------------------------*/
 static FILE* openfile(const char* outfile) {
+    FILE* fp;
+
     trace(NULL, 3, "openfile: outfile=%s\n", outfile);
 
-    return !*outfile ? stdout : fopen(outfile, "ab");
+    if (!(fp = !*outfile ? stdout : fopen(outfile, "ab"))) {
+        showmsg("error : open output file %s", outfile);
+    }
+    return fp;
 }
 /* execute processing session ------------------------------------------------*/
 static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prcopt_t* popt, const solopt_t* sopt,
                    const filopt_t* fopt, int flag, char** infile, const int* index, int n, char* outfile) {
     FILE* fp;
+    int err = 0;
     prcopt_t popt_ = *popt;
     char tracefile[1024], statfile[1024], path[1024], *ext;
 
@@ -1914,7 +1920,7 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
     /* read obs and nav data */
     if (!readobsnav(ts, te, ti, infile, index, n, &popt_, &obss, &navs, stas)) {
         freeobsnav(&obss, &navs);
-        return 0;
+        return -1;
     }
     /* read dcb parameters */
     if (*fopt->dcb) {
@@ -1964,12 +1970,12 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
     if (popt_.mode == PMODE_FIXED) {
         if (!antpos(ctx, &popt_, 1, &obss, &navs, stas, fopt->stapos)) {
             freeobsnav(&obss, &navs);
-            return 0;
+            return -1;
         }
     } else if ((PMODE_DGPS <= popt_.mode && popt_.mode <= PMODE_STATIC) || popt_.mode == PMODE_VRS_RTK) {
         if (!antpos(ctx, &popt_, 2, &obss, &navs, stas, fopt->stapos)) {
             freeobsnav(&obss, &navs);
-            return 0;
+            return -1;
         }
     }
     /* open solution statistics */
@@ -1982,7 +1988,7 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
     /* write header to output file */
     if (flag && !outhead(outfile, infile, n, &popt_, sopt)) {
         freeobsnav(&obss, &navs);
-        return 0;
+        return -1;
     }
     iobsu = iobsr = iobsr2 = isbs = ipvs = revs = aborts = 0;
 
@@ -1996,6 +2002,8 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
         if ((fp = openfile(outfile))) {
             procpos(ctx, fp, &popt_, sopt, 0); /* forward */
             fclose(fp);
+        } else {
+            err = -1;
         }
     } else if (popt_.soltype == 1) {
         if ((fp = openfile(outfile))) {
@@ -2004,6 +2012,8 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
             isbs = sbss.n - 1;
             procpos(ctx, fp, &popt_, sopt, 0); /* backward */
             fclose(fp);
+        } else {
+            err = -1;
         }
     } else { /* combined */
         solf = (sol_t*)malloc(sizeof(sol_t) * nepoch);
@@ -2020,12 +2030,17 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
             procpos(ctx, NULL, &popt_, sopt, 1); /* backward */
 
             /* combine forward/backward solutions */
-            if (!aborts && (fp = openfile(outfile))) {
-                combres(fp, &popt_, sopt);
-                fclose(fp);
+            if (!aborts) {
+                if ((fp = openfile(outfile))) {
+                    combres(fp, &popt_, sopt);
+                    fclose(fp);
+                } else {
+                    err = -1;
+                }
             }
         } else {
             showmsg("error : memory allocation");
+            err = -1;
         }
         free(solf);
         free(solb);
@@ -2035,8 +2050,11 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
     /* free obs and nav data */
     freeobsnav(&obss, &navs);
 
-    return aborts ? 1 : 0;
+    return aborts ? 1 : err;
 }
+/* status of a run of sessions: an abort (1) ends the run, and an error (<0) of
+ * any session is kept, so that a later session that works does not hide it */
+static int sesstat(int acc, int stat) { return stat == 1 ? 1 : stat < 0 ? stat : acc; }
 /* execute processing session for each rover ---------------------------------*/
 static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prcopt_t* popt, const solopt_t* sopt,
                      const filopt_t* fopt, int flag, char** infile, const int* index, int n, char* outfile,
@@ -2055,7 +2073,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
 
     if (i < n) { /* include rover keywords */
         if (!(rov_ = (char*)malloc(strlen(rov) + 1))) {
-            return 0;
+            return -1;
         }
         strcpy(rov_, rov);
 
@@ -2065,7 +2083,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
                 for (; i >= 0; i--) {
                     free(ifile[i]);
                 }
-                return 0;
+                return -1;
             }
         }
         for (p = rov_;; p = q + 1) { /* for each rover */
@@ -2090,7 +2108,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
                 reppath(outfile, ofile, t0, p, "");
 
                 /* execute processing session */
-                stat = execses(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile);
+                stat = sesstat(stat, execses(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile));
             }
             if (stat == 1 || !q) {
                 break;
@@ -2102,7 +2120,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
         }
     } else {
         /* execute processing session */
-        stat = execses(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile);
+        stat = sesstat(stat, execses(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile));
     }
     return stat;
 }
@@ -2128,7 +2146,7 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
     if (i < n) { /* include base station keywords */
         if (!(base_ = (char*)malloc(strlen(base) + 1))) {
             freepreceph(&navs, &sbss);
-            return 0;
+            return -1;
         }
         strcpy(base_, base);
 
@@ -2139,7 +2157,7 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
                     free(ifile[i]);
                 }
                 freepreceph(&navs, &sbss);
-                return 0;
+                return -1;
             }
         }
         for (p = base_;; p = q + 1) { /* for each base station */
@@ -2163,7 +2181,7 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
                 }
                 reppath(outfile, ofile, t0, "", p);
 
-                stat = execses_r(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile, rov);
+                stat = sesstat(stat, execses_r(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile, rov));
             }
             if (stat == 1 || !q) {
                 break;
@@ -2174,7 +2192,7 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
             free(ifile[i]);
         }
     } else {
-        stat = execses_r(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile, rov);
+        stat = sesstat(stat, execses_r(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile, rov));
     }
     /* free prec ephemeris and sbas data */
     freepreceph(&navs, &sbss);
@@ -2196,6 +2214,10 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
  *          char   *rov      I   rover id list        (separated by " ")
  *          char   *base     I   base station id list (separated by " ")
  * return : status (0:ok,0>:error,1:aborted)
+ *          an error is a session that could not run: no observation or
+ *          navigation data, no rover or base station position, no output file. With
+ *          several sessions the other sessions still run, and the error is
+ *          returned at the end.
  * notes  : input files should contain observation data, navigation data, precise
  *          ephemeris/clock (optional), sbas log file (optional), ssr message
  *          log file (optional) and tec grid file (optional). only the first
@@ -2268,7 +2290,7 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
         if (timediff(te, ts) < 0.0) {
             showmsg("error : no period");
             closeses(ctx, &navs, &pcvss, &pcvsr);
-            return 0;
+            return -1;
         }
         for (i = 0; i < MAXINFILE; i++) {
             if (!(ifile[i] = (char*)malloc(1024))) {
@@ -2335,7 +2357,8 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
             }
 
             /* execute processing session */
-            stat = execses_b(ctx, tts, tte, ti, popt, sopt, fopt, flag, ifile, index, nf, ofile, rov, base);
+            stat =
+                sesstat(stat, execses_b(ctx, tts, tte, ti, popt, sopt, fopt, flag, ifile, index, nf, ofile, rov, base));
 
             if (stat == 1) {
                 break;
@@ -2358,7 +2381,7 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
         reppath(outfile, ofile, ts, "", "");
 
         /* execute processing session */
-        stat = execses_b(ctx, ts, te, ti, popt, sopt, fopt, 1, ifile, index, n, ofile, rov, base);
+        stat = sesstat(stat, execses_b(ctx, ts, te, ti, popt, sopt, fopt, 1, ifile, index, n, ofile, rov, base));
 
         for (i = 0; i < n && i < MAXINFILE; i++) {
             free(ifile[i]);
@@ -2369,7 +2392,7 @@ extern int postpos(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, double tu
         }
 
         /* execute processing session */
-        stat = execses_b(ctx, ts, te, ti, popt, sopt, fopt, 1, infile, index, n, outfile, rov, base);
+        stat = sesstat(stat, execses_b(ctx, ts, te, ti, popt, sopt, fopt, 1, infile, index, n, outfile, rov, base));
     }
     /* close processing session */
     closeses(ctx, &navs, &pcvss, &pcvsr);

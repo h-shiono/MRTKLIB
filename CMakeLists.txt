@@ -1128,6 +1128,29 @@ set_tests_properties(rnx2rtkp_spp_check PROPERTIES
     LABELS            "regression;spp"
 )
 
+# ── mrtk post: a session that cannot run is an error (#646) ──────────────────
+# Without observation or navigation data mrtk post used to print the error and
+# exit 0, so a test whose inputs were missing passed. The exit status must be
+# an error of mrtk post itself (255 natively), not a signal (128 + n), and the
+# message must name the cause.
+set(_POST_NOINPUT_SH [=[out=$("$0" post -p 0 -o "$1" "$2" "$3" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -ne 0 ] && { [ $rc -lt 128 ] || [ $rc -eq 255 ]; } && grep -q "$4" <<<"$out"]=])
+add_test(NAME post_no_obs_exit
+    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_post_no_obs.pos
+        ${CMAKE_BINARY_DIR}/no_such_file.obs
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n
+        "error : no obs data")
+add_test(NAME post_no_nav_exit
+    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_post_no_nav.pos
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+        ${CMAKE_BINARY_DIR}/no_such_file.nav
+        "error : no nav data")
+set_tests_properties(post_no_obs_exit post_no_nav_exit PROPERTIES
+    TIMEOUT 60
+    LABELS  "regression;spp"
+)
+
 # ── recvbias regression ──────────────────────────────────────────────────────
 # Note: recvbias returns exit code 1 on success (non-standard).
 # The bash wrapper normalises this so CTest sees exit code 0.
@@ -4321,7 +4344,7 @@ add_test(NAME has_extract
 )
 set_tests_properties(has_extract PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -4335,12 +4358,14 @@ add_test(NAME has_convert
 )
 set_tests_properties(has_convert PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
 
 # ── post: Galileo HAS float PPP ───────────────────────────────────────────────
+# has_extract and has_convert are the setup of the fixture has_inputs, so that
+# `ctest -R '^has_ppp$'` runs them as well (#646).
 add_test(NAME has_ppp
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/has/ppp_gal_has.toml
@@ -4352,8 +4377,7 @@ add_test(NAME has_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has_ppp PROPERTIES
-    FIXTURES_REQUIRED has_data
-    DEPENDS           "has_convert;has_extract"
+    FIXTURES_REQUIRED "has_data;has_inputs"
     TIMEOUT           180
     LABELS            "regression;has;ppp"
 )
