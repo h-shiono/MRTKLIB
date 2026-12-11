@@ -585,6 +585,66 @@ static void ppp_note_autosig(int sys, uint8_t code) {
             code2obs(code));
     trace(NULL, 1, "corr_meas: auto IFLC 2nd band sys=%s code=L%s\n", name, code2obs(code));
 }
+/* tell once per satellite, code and bias type that another code's OSB is used.
+ * noted[][] lives for the whole process: the warning is given only once per
+ * process, not once per computation. */
+static void osb_note_fallback(int sat, uint8_t code, uint8_t used, int phase) {
+    static uint8_t noted[MAXSAT][MAXCODE]; /* bit 0: code bias, bit 1: phase bias */
+    uint8_t bit = phase ? 2 : 1;
+    char satid[8];
+
+    if (noted[sat - 1][code - 1] & bit) {
+        return;
+    }
+    noted[sat - 1][code - 1] |= bit;
+    satno2id(sat, satid);
+    fprintf(stderr, "warning : Bias-SINEX has no %s bias %s%s for %s, the bias of %s%s is used\n",
+            phase ? "phase" : "code", phase ? "L" : "C", code2obs(code), satid, phase ? "L" : "C", code2obs(used));
+    trace(NULL, 2, "osb_sel_code: %s %s%s bias taken from %s%s\n", satid, phase ? "L" : "C", code2obs(code),
+          phase ? "L" : "C", code2obs(used));
+}
+/* select the Bias-SINEX satellite OSB for an observation code --------------
+ * A Bias-SINEX product gives the satellite OSB for the codes its analysis
+ * centre processed, which need not be the code the receiver logged: GFZ MGEX
+ * gives Galileo C1X/L1X, C5X/L5X only, while a Septentrio or Leica receiver
+ * logs C1C/C5Q. Take the observed code when the product has it, then the other
+ * codes of the same signal (combined first, has_sel_biascode()), as the HAS
+ * path does (#473). Each fallback is reported once per process, not once per
+ * computation (osb_note_fallback()).
+ *
+ * Phase: one bias per signal; COD MGEX final 2026/021 and 2026/121, which give
+ * both, have L1C = L1X and L5Q = L5X for every Galileo satellite.
+ * Code: an approximation. The same COD products give C1C - C1X and C5Q - C5X
+ * of zero mean but up to 0.46 ns (0.14 m) per satellite (sd 0.09-0.21 ns,
+ * 3-6 cm). That error enters the pseudorange and the Melbourne-Wubbena
+ * wide-lane; a product with the observed code is always preferred.
+ * Returns the code index (code - 1) of a valid bias, or -1 if none.
+ *-----------------------------------------------------------------------------*/
+static int osb_sel_code(const nav_t* nav, int sat, int sys, uint8_t code, int phase) {
+    const int* valid = phase ? nav->osb.vspb[sat - 1] : nav->osb.vscb[sat - 1];
+    int sig, c;
+
+    if (code == CODE_NONE) {
+        return -1;
+    }
+    if (valid[code - 1]) {
+        return code - 1;
+    }
+    if ((sig = has_sel_biascode(sys, code)) == CODE_NONE) {
+        return -1; /* no signal grouping for this system / code */
+    }
+    if (valid[sig - 1]) {
+        osb_note_fallback(sat, code, (uint8_t)sig, phase);
+        return sig - 1;
+    }
+    for (c = 1; c <= MAXCODE; c++) {
+        if (valid[c - 1] && has_sel_biascode(sys, (uint8_t)c) == sig) {
+            osb_note_fallback(sat, code, (uint8_t)c, phase);
+            return c - 1;
+        }
+    }
+    return -1;
+}
 /* antenna corrected measurements --------------------------------------------
  * pair (optional): slot of the 2nd frequency of the iono-free LC (Lc/Pc) */
 static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, const prcopt_t* opt, const double* dantr,
@@ -653,11 +713,13 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
                  * (same consumer convention as the OSR engine). */
                 int c = code - 1;
                 if (c >= 0) {
-                    if (nav->osb.vspb[obs->sat - 1][c]) {
-                        L[i] += nav->osb.spb[obs->sat - 1][c];
+                    int cp = osb_sel_code(nav, obs->sat, sys, code, 1);
+                    int cc = osb_sel_code(nav, obs->sat, sys, code, 0);
+                    if (cp >= 0) {
+                        L[i] += nav->osb.spb[obs->sat - 1][cp];
                     }
-                    if (nav->osb.vscb[obs->sat - 1][c]) {
-                        P[i] += nav->osb.scb[obs->sat - 1][c];
+                    if (cc >= 0) {
+                        P[i] += nav->osb.scb[obs->sat - 1][cc];
                     } else if (opt->unbias) {
                         P[i] = 0.0;
                         trace(NULL, tl > 0 ? 3 : 4,

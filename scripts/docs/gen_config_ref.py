@@ -491,7 +491,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "pos2-pppsatpb": ("PPP", "PPP satellite phase bias source selection."),
     "pos2-uncorrbias": (
         "PPP",
-        "In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable.",
+        "In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable."
+        " A pseudorange corrected with the code bias of another code of the same signal"
+        " (Bias-SINEX fallback) is kept.",
     ),
     "pos2-clkjump": ("PPP", "Reset PPP phase-bias states at a GPS day boundary."),
     "pos2-maxbiasdt": ("PPP", "Maximum age of bias correction data (s) before invalidation."),
@@ -584,7 +586,13 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "file-tempdir": ("All", "Temporary directory for intermediate files."),
     "file-tracefile": ("All", "Debug trace output file path."),
     "file-fcbfile": ("PPP", "Fractional cycle bias file for PPP-AR."),
-    "file-biafile": ("PPP", "Bias SINEX file for PPP satellite bias correction."),
+    "file-biafile": (
+        "PPP",
+        "Bias SINEX file for PPP satellite bias correction."
+        " When the file has no OSB for the observed code, the OSB of another code of the same"
+        " signal is used (GPS and Galileo, grouped as in `has_sel_biascode()`), with a warning once"
+        " per satellite and code; the code bias is then an approximation.",
+    ),
     "file-cssrgridfile": (
         "PPP-RTK, VRS",
         "CLAS CSSR grid definition file. Required for CLAS grid-based corrections.",
