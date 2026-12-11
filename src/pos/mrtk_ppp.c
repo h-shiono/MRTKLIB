@@ -225,6 +225,7 @@ static inline int NT(const prcopt_t* opt) {
 #define NB(opt) (NF(opt) * MAXSAT)
 #define NX(opt) (NR(opt) + NB(opt))
 #define IC(s, opt) (NP(opt) + (s))
+#define NCLK_STAT 7 /* receiver clocks in the $CLK record (values of clk_index()) */
 #define IT(opt) (NP(opt) + NC(opt))
 #define II(s, opt) (NP(opt) + NC(opt) + NT(opt) + (s) - 1)
 #define I3(s, opt) (NP(opt) + NC(opt) + NT(opt) + NI(opt) + (s))
@@ -238,11 +239,31 @@ static double STD(rtk_t* rtk, int i) {
     }
     return SQRT(rtk->P[i + i * rtk->nx]);
 }
+/* receiver clock state of a satellite: 0 GPS, 1 GLO, 2 GAL, 3 BDS-3, 4 IRN,
+ * 5 QZS, 6 BDS-2 ------------------------------------------------------------*/
+static int clk_index(int sat) {
+    switch (satsys_bd2(sat, NULL)) {
+        case SYS_GLO:
+            return 1;
+        case SYS_GAL:
+            return 2;
+        case SYS_CMP:
+            return 3;
+        case SYS_IRN:
+            return 4;
+        case SYS_QZS:
+            return 5;
+        case SYS_BD2:
+            return 6;
+        default:
+            return 0;
+    }
+}
 /* write solution status for PPP ---------------------------------------------*/
 extern int pppoutstat(rtk_t* rtk, char* buff) {
     ssat_t* ssat;
     double tow, pos[3], vel[3], acc[3], *x;
-    int i, j, week;
+    int i, j, week, clk_used[NCLK_STAT] = {0};
     char id[32], *p = buff;
 
     if (!rtk->sol.stat) {
@@ -275,10 +296,33 @@ extern int pppoutstat(rtk_t* rtk, char* buff) {
                      week, tow, rtk->sol.stat, vel[0], vel[1], vel[2], acc[0], acc[1], acc[2], 0.0, 0.0, 0.0, 0.0, 0.0,
                      0.0);
     }
-    /* receiver clocks */
-    i = IC(0, &rtk->opt);
-    p += sprintf(p, "$CLK,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%.3f\n", week, tow, rtk->sol.stat, 1, x[i] * 1E9 / CLIGHT,
-                 x[i + 1] * 1E9 / CLIGHT, STD(rtk, i) * 1E9 / CLIGHT, STD(rtk, i + 1) * 1E9 / CLIGHT);
+    if (rtk->opt.mode > PMODE_PPP_FIXED) {
+        /* SSR2OSR and VRS-RTK come here with their own state layout, which has
+         * no receiver clock: their record is left as it was */
+        i = IC(0, &rtk->opt);
+        p += sprintf(p, "$CLK,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%.3f\n", week, tow, rtk->sol.stat, 1, x[i] * 1E9 / CLIGHT,
+                     x[i + 1] * 1E9 / CLIGHT, STD(rtk, i) * 1E9 / CLIGHT, STD(rtk, i + 1) * 1E9 / CLIGHT);
+    } else {
+        /* receiver clocks of all systems, then their standard deviations. A
+         * system with no satellite in the solution has an unobserved state (the
+         * SPP seed and the initial variance), which is written as 0 (#520). */
+        for (i = 0; i < MAXSAT; i++) {
+            for (j = 0; j < NFREQ; j++) {
+                if (rtk->ssat[i].vsat[j]) {
+                    clk_used[clk_index(i + 1)] = 1;
+                    break;
+                }
+            }
+        }
+        p += sprintf(p, "$CLK,%d,%.3f,%d,%d", week, tow, rtk->sol.stat, 1);
+        for (i = 0; i < NCLK_STAT; i++) {
+            p += sprintf(p, ",%.3f", clk_used[i] ? x[IC(i, &rtk->opt)] * 1E9 / CLIGHT : 0.0);
+        }
+        for (i = 0; i < NCLK_STAT; i++) {
+            p += sprintf(p, ",%.3f", clk_used[i] ? STD(rtk, IC(i, &rtk->opt)) * 1E9 / CLIGHT : 0.0);
+        }
+        p += sprintf(p, "\n");
+    }
 
     /* tropospheric parameters */
     if (rtk->opt.tropopt == TROPOPT_EST || rtk->opt.tropopt == TROPOPT_ESTG) {
@@ -1607,29 +1651,7 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* receiver clock */
-            switch (satsys_bd2(sat, NULL)) {
-                case SYS_GLO:
-                    k = 1;
-                    break;
-                case SYS_GAL:
-                    k = 2;
-                    break;
-                case SYS_CMP:
-                    k = 3;
-                    break; /* BDS-3 */
-                case SYS_IRN:
-                    k = 4;
-                    break;
-                case SYS_QZS:
-                    k = 5;
-                    break;
-                case SYS_BD2:
-                    k = 6;
-                    break; /* BDS-2 */
-                default:
-                    k = 0;
-                    break;
-            }
+            k = clk_index(sat);
             cdtr = x[IC(k, opt)];
             H[IC(k, opt) + nx * nv] = 1.0;
 
