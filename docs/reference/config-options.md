@@ -137,7 +137,7 @@ TOML section: `[positioning.ppp]`
 |:---------|:-----|:------|:------------|
 | `satellite_clock_bias` | integer | PPP | PPP satellite code bias source selection. |
 | `satellite_phase_bias` | integer | PPP | PPP satellite phase bias source selection. |
-| `drop_uncorrected_code` | boolean | PPP | In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable. |
+| `drop_uncorrected_code` | boolean | PPP | In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable. A pseudorange corrected with the code bias of another code of the same signal (Bias-SINEX fallback) is kept. |
 | `clock_jump` | boolean | PPP | Reset PPP phase-bias states at a GPS day boundary. |
 | `max_bias_dt` | integer | PPP | Maximum age of bias correction data (s) before invalidation. |
 | `options` | string | PPP | PPP processing option string (passed to PPP engine). |
@@ -454,7 +454,7 @@ TOML section: `[files]`
 | `temp_dir` | string | All | Temporary directory for intermediate files. |
 | `trace` | string | All | Debug trace output file path. |
 | `fcb` | string | PPP | Fractional cycle bias file for PPP-AR. |
-| `bias_sinex` | string | PPP | Bias SINEX file for PPP satellite bias correction. |
+| `bias_sinex` | string | PPP | Bias SINEX file for PPP satellite bias correction. When the file has no OSB for the observed code, the OSB of another code of the same signal is used (GPS and Galileo, grouped as in `has_sel_biascode()`), with a warning once per satellite and code; the code bias is then an approximation. |
 | `cssr_grid` | string | PPP-RTK, VRS | CLAS CSSR grid definition file. Required for CLAS grid-based corrections. |
 | `isb_table` | string | PPP-RTK, VRS | Inter-system bias correction table file. |
 | `phase_cycle` | string | PPP-RTK, VRS | Phase cycle shift correction table file. |

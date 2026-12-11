@@ -260,6 +260,10 @@ set(_MRTK_APP_SOURCES
 add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+# rtkrcv.c uses C11 atomics for the console state its threads share; override the global -ansi (P-01).
+set_source_files_properties(apps/rtkrcv/rtkrcv.c PROPERTIES
+    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+)
 
 # ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
 # `emcmake cmake --preset wasm` builds the same sources twice over:
@@ -574,7 +578,8 @@ target_link_libraries(utest_sta_limit PRIVATE mrtklib)
 add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
 set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
 
-# A damaged Bias-SINEX must make readbsnx and mrtk post fail with a message.
+# A damaged Bias-SINEX must make readbsnx report it and skip or reject it, while
+# mrtk post keeps processing.
 # A healthy file keeps the same bias fingerprint.
 add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
 target_compile_options(utest_bias_incoherent PRIVATE -std=c11)
@@ -993,12 +998,24 @@ add_test(NAME qgc_tools
         ${CMAKE_BINARY_DIR}/qgc_tools)
 set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# `status` of mrtk run lists more RTCM 3 message types than fit a line buffer.
+add_test(NAME rtkrcv_status_rtcm
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_status_rtcm.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_status_rtcm PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_tcpsvr_rebind.py
         $<TARGET_FILE:mrtk>)
 set_tests_properties(stream_tcpsvr_rebind PROPERTIES TIMEOUT 60 LABELS "utest;stream")
+
+# mrtk run reclaims the slot of a remote console dropped without `exit`.
+add_test(NAME rtkrcv_console_slots
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_slots.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
@@ -3989,6 +4006,70 @@ set_tests_properties(igs_pppar_ge_tsonly_check PROPERTIES
     DEPENDS           igs_pppar_ge_tsonly
     FIXTURES_REQUIRED igs_data
     LABELS            "absolute;igs;ppp;pppar"
+)
+
+# Same case with a Bias-SINEX that gives Galileo only the C / Q codes (C1C,
+# C5Q, L1C, L5Q), while 3034 (Trimble) logs C1X / C5X. The OSB was looked up
+# by the observed code only, so Galileo had no phase bias and the run fixed on
+# GPS alone (Q=1 40.8 % after 30 epochs). The OSB of another code of the same
+# signal is now taken (component <-> combined, as the HAS path, #473): 100 %.
+# Real products give one tracking mode per signal, e.g. GFZ MGEX: Galileo X only.
+add_test(NAME igs_pppar_ge_cqbias
+    COMMAND bash -c "awk '!($1==\"OSB\" && $3 ~ /^E/ && $4 ~ /X$/)' \
+        ${_IGSDATA}/COD0MGXFIN_2026021_01D_OSB.BIA > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA && \
+        printf '[files]\\nbias_sinex = \"%s\"\\n' ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA \
+        > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos \
+        ${_IGSDATA}/30340210.26o \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK \
+        2> ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+# The replay is the setup of igs_pppar_ge_cqbias_out. DEPENDS would only
+# order tests already selected, so `ctest -R igs_pppar_ge_cqbias_warning`
+# alone would read a missing or old log (#659).
+set_tests_properties(igs_pppar_ge_cqbias PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_cqbias_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_cqbias_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 80
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# the fallback is reported, once per satellite and code (the defect was silent).
+# E02 is not in the 3034 window, so a count on that satellite stays 0. No
+# warning line may repeat, whichever satellites are actually tracked.
+add_test(NAME igs_pppar_ge_cqbias_warning
+    COMMAND bash -c "grep -q 'warning : Bias-SINEX has no phase bias L1X for E[0-9]*, the bias of L1C is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        grep -q 'warning : Bias-SINEX has no code bias C5X for E[0-9]*, the bias of C5Q is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        test -z \"$(grep -o 'warning : Bias-SINEX has no .* is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err | sort | uniq -d)\""
+)
+set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "regression;igs;ppp;pppar"
 )
 
 # ── receiver code bias coverage (#263) ───────────────────────────────────────

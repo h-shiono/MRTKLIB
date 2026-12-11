@@ -67,6 +67,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -108,7 +109,7 @@
 /* type defintions -----------------------------------------------------------*/
 
 typedef struct {      /* console type */
-    int state;        /* state (0:stop,1:run) */
+    atomic_int state; /* state (0:stop,1:run); read by main to reclaim the slot */
     vt_t* vt;         /* virtual terminal */
     pthread_t thread; /* console thread */
 } con_t;
@@ -845,7 +846,8 @@ static void prstatus(vt_t* vt) {
     uint32_t nmsg2[3][100] = {{0}}, nmsg3[3][400] = {{0}};
     int i, j, n, thread, cycle, state, rtkstat, nsat0, nsat1, prcout, nave;
     int cputime, nb[3] = {0}, nmsg[3][10] = {{0}};
-    char tstr[64], s[1024], *p, tmp[64];
+    char tstr[64], s[1024], tmp[64];
+    const char* sep;
     double runtime, rt[3] = {0}, dop[4] = {0}, rr[3], bl1 = 0.0, bl2 = 0.0;
     double azel[MAXSAT * 2], pos[3], vel[3], *del;
     double x3[3] = {0}, P_diag[3] = {0}, xa3[3] = {0}, Pa_diag[3] = {0};
@@ -943,28 +945,33 @@ static void prstatus(vt_t* vt) {
                   nmsg[i][9]);
     }
     for (i = 0; i < 3; i++) {
-        p = s;
-        *p = '\0';
+        /* write the counts one by one: the list of up to 400 types does not fit a line buffer
+         * (s, or the MAXBUFF buffer of vt_printf()) */
+        sprintf(tmp, "# of rtcm%d messages", i + 1);
+        vt_printf(vt, "%-28s: ", tmp);
+        sep = "";
         for (j = 1; j < 100; j++) {
             if (nmsg2[i][j] == 0) {
                 continue;
             }
-            p += sprintf(p, "%s%d(%d)", p > s ? "," : "", j, nmsg2[i][j]);
+            vt_printf(vt, "%s%d(%u)", sep, j, nmsg2[i][j]);
+            sep = ",";
         }
         if (nmsg2[i][0] > 0) {
-            sprintf(p, "%sother2(%d)", p > s ? "," : "", nmsg2[i][0]);
+            vt_printf(vt, "%sother2(%u)", sep, nmsg2[i][0]);
+            sep = ",";
         }
         for (j = 1; j < 300; j++) {
             if (nmsg3[i][j] == 0) {
                 continue;
             }
-            p += sprintf(p, "%s%d(%d)", p > s ? "," : "", j + 1000, nmsg3[i][j]);
+            vt_printf(vt, "%s%d(%u)", sep, j + 1000, nmsg3[i][j]);
+            sep = ",";
         }
         if (nmsg3[i][0] > 0) {
-            sprintf(p, "%sother3(%d)", p > s ? "," : "", nmsg3[i][0]);
+            vt_printf(vt, "%sother3(%u)", sep, nmsg3[i][0]);
         }
-        sprintf(tmp, "# of rtcm%d messages", i + 1);
-        vt_printf(vt, "%-28s: %s\n", tmp, s);
+        vt_puts(vt, "\n");
     }
     vt_printf(vt, "%-28s: %s\n", "solution status", sol[rtkstat]);
     time2str(rtk.sol.time, tstr, 9);
@@ -1255,7 +1262,7 @@ static void prnavidata(vt_t* vt, int sys) {
             strcpy(s2, "-");
         }
         vt_printf(vt, "%3s %3s %3d %3d %3d %3d  %02X %19s %19s %19s %3d %3d\n", id, valid ? "OK" : "-",
-                  geph[prn - 1].iode, 0, geph[prn - 1].frq, geph[prn - 1].age, geph[prn].svh, s1, "-", s2, 0, 0);
+                  geph[prn - 1].iode, 0, geph[prn - 1].frq, geph[prn - 1].age, geph[prn - 1].svh, s1, "-", s2, 0, 0);
     }
     vt_printf(vt, "ION: %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E\n", ion[0], ion[1], ion[2], ion[3], ion[4],
               ion[5], ion[6], ion[7]);
@@ -1820,10 +1827,10 @@ static void* con_thread(void* arg) {
 
     if (!login(con->vt)) {
         vt_close(con->vt);
-        con->state = 0;
+        atomic_store(&con->state, 0);
         return 0;
     }
-    while (con->state) {
+    while (atomic_load(&con->state)) {
         /* output prompt */
         if (!vt_puts(con->vt, CMDPROMPT)) {
             break;
@@ -1909,7 +1916,7 @@ static void* con_thread(void* arg) {
                 break;
             case 18: /* exit */
                 if (con->vt->type) {
-                    con->state = 0;
+                    atomic_store(&con->state, 0);
                 }
                 break;
             case 19: /* shutdown */
@@ -1917,7 +1924,7 @@ static void* con_thread(void* arg) {
                     vt_printf(con->vt, "rtk server shutdown ...\n");
                     sleepms(1000);
                     intflg = 1;
-                    con->state = 0;
+                    atomic_store(&con->state, 0);
                 }
                 break;
             default:
@@ -1926,6 +1933,8 @@ static void* con_thread(void* arg) {
         }
     }
     vt_close(con->vt);
+    /* also after a disconnect without exit, or the slot is never reclaimed */
+    atomic_store(&con->state, 0);
     return 0;
 }
 /* open console --------------------------------------------------------------*/
@@ -1943,7 +1952,7 @@ static con_t* con_open(int sock, const char* dev) {
         return NULL;
     }
     /* start console thread */
-    con->state = 1;
+    atomic_init(&con->state, 1);
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
         free(con);
         return NULL;
@@ -1957,7 +1966,7 @@ static void con_close(con_t* con) {
     if (!con) {
         return;
     }
-    con->state = 0;
+    atomic_store(&con->state, 0);
     pthread_join(con->thread, NULL);
     free(con);
 }
@@ -2000,7 +2009,7 @@ static void accept_sock(int ssock, con_t** con) {
     trace(NULL, 4, "accept_sock: ssock=%d\n", ssock);
 
     for (i = 1; i < MAXCON; i++) {
-        if (!con[i] || con[i]->state) {
+        if (!con[i] || atomic_load(&con[i]->state)) {
             continue;
         }
         con_close(con[i]);
