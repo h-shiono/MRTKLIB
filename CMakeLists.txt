@@ -4191,6 +4191,10 @@ set_tests_properties(igs_iflc_ppp_gal_check PROPERTIES
     LABELS            "absolute;igs;ppp;iflc"
 )
 
+add_test(NAME stat_clk_checker_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py --selftest)
+set_tests_properties(stat_clk_checker_selftest PROPERTIES LABELS "utest")
+
 # $CLK of the status file holds the receiver clock of every system in use
 # (#520). The record had the GPS and GLONASS states only: this Galileo-only run
 # reported 0 with the initial standard deviation of 200 ns, not the Galileo
