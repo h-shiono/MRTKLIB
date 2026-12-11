@@ -85,6 +85,7 @@ static const char* help_lines[] = {
     "  -m   DEG                   Elevation mask angle                  [15]",
     "  -sys S[,S...]              Nav systems                           [G,R]",
     "                               (G:GPS,R:GLO,E:GAL,J:QZS,C:BDS,I:IRN)",
+    "                               Replaces the systems of the -k file",
     "  -f,  --freq N              Number of frequencies (relative)      [2]",
     "                               (1..NFREQ; 1:L1, 2:L1+L2, 3:L1+L2+L5)",
     "  -v   THRES                 AR validation threshold (0.0: no AR)  [3.0]",
@@ -137,7 +138,7 @@ int mrtk_post(int argc, char** argv) {
     filopt_t filopt = {""};
     gtime_t ts = {0}, te = {0};
     double tint = 0.0, es[] = {2000, 1, 1, 0, 0, 0}, ee[] = {2000, 12, 31, 23, 59, 59}, pos[3];
-    int i, j, n, ret, obsdef_flags = MRTK_OBSDEF_PPPSIG;
+    int i, j, n, ret, navsys = 0, obsdef_flags = MRTK_OBSDEF_PPPSIG;
     char *infile[MAXFILE], *outfile = "", *p;
     mrtk_ctx_t* ctx;
 
@@ -210,25 +211,38 @@ int mrtk_post(int argc, char** argv) {
             for (p = argv[++i]; *p; p++) {
                 switch (*p) {
                     case 'G':
-                        prcopt.navsys |= SYS_GPS;
+                        navsys |= SYS_GPS;
                         break;
                     case 'R':
-                        prcopt.navsys |= SYS_GLO;
+                        navsys |= SYS_GLO;
                         break;
                     case 'E':
-                        prcopt.navsys |= SYS_GAL;
+                        navsys |= SYS_GAL;
                         break;
                     case 'J':
-                        prcopt.navsys |= SYS_QZS;
+                        navsys |= SYS_QZS;
                         break;
                     case 'C':
-                        prcopt.navsys |= SYS_CMP;
+                        navsys |= SYS_CMP;
                         break;
                     case 'I':
-                        prcopt.navsys |= SYS_IRN;
+                        navsys |= SYS_IRN;
                         break;
+                    default:
+                        fprintf(stderr, "error : unknown navigation system '%c' in -sys %s\n", *p, argv[i]);
+                        mrtk_context_free(g_mrtk_legacy_ctx);
+                        g_mrtk_ctx = NULL;
+                        mrtk_ctx_destroy(ctx);
+                        return -1;
                 }
-                if (!(p = strchr(p, ','))) {
+                if (p[1] && p[1] != ',') {
+                    fprintf(stderr, "error : -sys %s: one letter per system, separated by commas\n", argv[i]);
+                    mrtk_context_free(g_mrtk_legacy_ctx);
+                    g_mrtk_ctx = NULL;
+                    mrtk_ctx_destroy(ctx);
+                    return -1;
+                }
+                if (!*++p) {
                     break;
                 }
             }
@@ -293,6 +307,11 @@ int mrtk_post(int argc, char** argv) {
         } else if (n < MAXFILE) {
             infile[n++] = argv[i];
         }
+    }
+    /* -sys replaces the systems of the configuration file: OR-ing into them
+     * could only add systems, never narrow the set (#522) */
+    if (navsys) {
+        prcopt.navsys = navsys;
     }
     if (!prcopt.navsys) {
         prcopt.navsys = SYS_GPS | SYS_GLO;
