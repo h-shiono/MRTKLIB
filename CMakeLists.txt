@@ -4306,6 +4306,7 @@ add_test(NAME igs_iflc_ppp_gal
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
         -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
+        -y 1
         -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos
         ${_IGSDATA}/ECJ02_26050100_01H.obs
         ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
@@ -4315,6 +4316,7 @@ add_test(NAME igs_iflc_ppp_gal
 )
 set_tests_properties(igs_iflc_ppp_gal PROPERTIES
     FIXTURES_REQUIRED igs_iflc_data
+    FIXTURES_SETUP    igs_iflc_ppp_gal_out
     TIMEOUT           180
     LABELS            "regression;igs;ppp;iflc"
 )
@@ -4331,6 +4333,33 @@ set_tests_properties(igs_iflc_ppp_gal_check PROPERTIES
     DEPENDS           igs_iflc_ppp_gal
     FIXTURES_REQUIRED igs_iflc_data
     LABELS            "absolute;igs;ppp;iflc"
+)
+
+add_test(NAME stat_clk_checker_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py --selftest)
+set_tests_properties(stat_clk_checker_selftest PROPERTIES LABELS "utest")
+
+# $CLK of the status file holds the receiver clock of every system in use
+# (#520). The record had the GPS and GLONASS states only: this Galileo-only run
+# reported 0 with the initial standard deviation of 200 ns, not the Galileo
+# clock. has296_ppp (GPS + Galileo) checks two clocks in one record.
+add_test(NAME igs_iflc_ppp_gal_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos.stat
+        --used E --unused G R C I J C2 --min-records 226
+)
+set_tests_properties(igs_iflc_ppp_gal_clk_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_gal_out
+    LABELS            "regression;igs;ppp;iflc"
+)
+add_test(NAME has296_ppp_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
+        --used G E --unused R C I J C2 --min-records 3300
+)
+set_tests_properties(has296_ppp_clk_check PROPERTIES
+    FIXTURES_REQUIRED has296_ppp_out
+    LABELS            "regression;has;ppp"
 )
 
 # -----------------------------------------------------------------------------

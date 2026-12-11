@@ -151,6 +151,17 @@ static gtime_t time_stat = {0};   /* rtk status file time */
  *          clk3     : receiver clock bias GAL-GPS (ns)
  *          clk4     : receiver clock bias BDS-GPS (ns)
  *
+ *   $CLK,week,tow,stat,rcv,clkG,clkR,clkE,clkC,clkI,clkJ,clkC2,
+ *        stdG,stdR,stdE,stdC,stdI,stdJ,stdC2     (PPP modes 6-8, one line)
+ *          week/tow : gps week no/time of week (s)
+ *          stat     : solution status
+ *          rcv      : receiver (1:rover)
+ *          clk*     : receiver clock of GPS, GLO, GAL, BDS-3, IRN, QZS and
+ *                     BDS-2 (ns), each the estimated state, not an offset to
+ *                     GPS
+ *          std*     : their standard deviations (ns)
+ *                     a system with no satellite in the solution is 0 in both
+ *
  *   $ION,week,tow,stat,sat,az,el,ion,ion-fixed
  *          week/tow : gps week no/time of week (s)
  *          stat     : solution status
