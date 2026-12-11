@@ -323,6 +323,9 @@ int mrtk_post(int argc, char** argv) {
 
     if (!ret) {
         fprintf(stderr, "%40s\r", "");
+    } else if (ret < 0) {
+        /* the message of postpos() ends in \r: keep it on the terminal */
+        fputc('\n', stderr);
     }
     mrtk_context_free(g_mrtk_legacy_ctx);
     g_mrtk_ctx = NULL;
