@@ -1128,6 +1128,27 @@ set_tests_properties(rnx2rtkp_spp_check PROPERTIES
     LABELS            "regression;spp"
 )
 
+# ── mrtk post: -sys replaces the systems of the -k file (#522) ───────────────
+# conf/benchmark/single.toml sets GPS, Galileo, QZSS and BeiDou. -sys G,J was
+# OR-ed into that set and changed nothing; the status file must now name GPS
+# and QZSS satellites only, and both.
+add_test(NAME post_sys_override
+    COMMAND bash -c [=["$0" post -k "$1" -sys G -sys J -y 2 -o "$2" "$3" "$4" || exit 1
+        sys=$(grep '^\$SAT' "$2.stat" | cut -d, -f4 | cut -c1 | sort -u | tr -d '\n')
+        echo "systems in $2.stat: $sys"; [ "$sys" = GJ ]]=]
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_SOURCE_DIR}/conf/benchmark/single.toml
+        ${CMAKE_BINARY_DIR}/out_post_sys_override.pos
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.obs
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.nav
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(post_sys_override PROPERTIES
+    FIXTURES_REQUIRED regression_data
+    TIMEOUT           60
+    LABELS            "regression;spp"
+)
+
 # ── recvbias regression ──────────────────────────────────────────────────────
 # Note: recvbias returns exit code 1 on success (non-standard).
 # The bash wrapper normalises this so CTest sees exit code 0.
