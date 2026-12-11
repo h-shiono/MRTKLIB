@@ -412,6 +412,17 @@ add_test(NAME utest_t_snrmask_post
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_snrmask_post)
 set_tests_properties(utest_t_snrmask_post PROPERTIES LABELS "utest")
 
+# Status of postpos() over several sessions (#646): a session without data is
+# an error at the end, whichever session it is, and the others still write
+# their solutions. Writes .pos files, so it runs in its own directory.
+add_executable(t_postpos_status ${_UTEST_DIR}/t_postpos_status.c)
+target_link_libraries(t_postpos_status PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+add_test(NAME utest_t_postpos_status
+         COMMAND t_postpos_status ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+set_tests_properties(utest_t_postpos_status PROPERTIES LABELS "utest")
+
 # Galileo HAS RS(255,32,224) erasure decoder test. The source is named
 # utest_has_rs.c (not t_*.c) and the test name must be utest_has_rs, so it is
 # registered explicitly rather than via the t_* loop above (which prepends
