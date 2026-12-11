@@ -260,6 +260,10 @@ set(_MRTK_APP_SOURCES
 add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
+# rtkrcv.c uses C11 atomics for the console state its threads share; override the global -ansi (P-01).
+set_source_files_properties(apps/rtkrcv/rtkrcv.c PROPERTIES
+    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+)
 
 # ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
 # `emcmake cmake --preset wasm` builds the same sources twice over:
@@ -407,6 +411,17 @@ add_test(NAME utest_t_snrmask_post
          COMMAND t_snrmask_post ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_snrmask_post)
 set_tests_properties(utest_t_snrmask_post PROPERTIES LABELS "utest")
+
+# Status of postpos() over several sessions (#646): a session without data is
+# an error at the end, whichever session it is, and the others still write
+# their solutions. Writes .pos files, so it runs in its own directory.
+add_executable(t_postpos_status ${_UTEST_DIR}/t_postpos_status.c)
+target_link_libraries(t_postpos_status PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+add_test(NAME utest_t_postpos_status
+         COMMAND t_postpos_status ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+set_tests_properties(utest_t_postpos_status PROPERTIES LABELS "utest")
 
 # Galileo HAS RS(255,32,224) erasure decoder test. The source is named
 # utest_has_rs.c (not t_*.c) and the test name must be utest_has_rs, so it is
@@ -574,7 +589,8 @@ target_link_libraries(utest_sta_limit PRIVATE mrtklib)
 add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
 set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
 
-# A damaged Bias-SINEX must make readbsnx and mrtk post fail with a message.
+# A damaged Bias-SINEX must make readbsnx report it and skip or reject it, while
+# mrtk post keeps processing.
 # A healthy file keeps the same bias fingerprint.
 add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
 target_compile_options(utest_bias_incoherent PRIVATE -std=c11)
@@ -993,12 +1009,32 @@ add_test(NAME qgc_tools
         ${CMAKE_BINARY_DIR}/qgc_tools)
 set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# `status` of mrtk run lists more RTCM 3 message types than fit a line buffer.
+add_test(NAME rtkrcv_status_rtcm
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_status_rtcm.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_status_rtcm PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_tcpsvr_rebind.py
         $<TARGET_FILE:mrtk>)
 set_tests_properties(stream_tcpsvr_rebind PROPERTIES TIMEOUT 60 LABELS "utest;stream")
+
+# mrtk run reclaims the slot of a remote console dropped without `exit`.
+add_test(NAME rtkrcv_console_slots
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_slots.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
+
+# mrtk run closes a console connection that fails to open (reset by the client).
+# Open-file limit 32, 80 resets. Measured on Linux without the fix: 80 of 80
+# resets leaked a descriptor (3 runs), and the test failed after 34 resets.
+add_test(NAME rtkrcv_console_reset
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_reset.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_reset PROPERTIES TIMEOUT 60 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
@@ -1147,6 +1183,29 @@ set_tests_properties(post_sys_override PROPERTIES
     FIXTURES_REQUIRED regression_data
     TIMEOUT           60
     LABELS            "regression;spp"
+)
+
+# ── mrtk post: a session that cannot run is an error (#646) ──────────────────
+# Without observation or navigation data mrtk post used to print the error and
+# exit 0, so a test whose inputs were missing passed. The exit status must be
+# an error of mrtk post itself (255 natively), not a signal (128 + n), and the
+# message must name the cause.
+set(_POST_NOINPUT_SH [=[out=$("$0" post -p 0 -o "$1" "$2" "$3" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -ne 0 ] && { [ $rc -lt 128 ] || [ $rc -eq 255 ]; } && grep -q "$4" <<<"$out"]=])
+add_test(NAME post_no_obs_exit
+    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_post_no_obs.pos
+        ${CMAKE_BINARY_DIR}/no_such_file.obs
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n
+        "error : no obs data")
+add_test(NAME post_no_nav_exit
+    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_post_no_nav.pos
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+        ${CMAKE_BINARY_DIR}/no_such_file.nav
+        "error : no nav data")
+set_tests_properties(post_no_obs_exit post_no_nav_exit PROPERTIES
+    TIMEOUT 60
+    LABELS  "regression;spp"
 )
 
 # ── recvbias regression ──────────────────────────────────────────────────────
@@ -3989,6 +4048,70 @@ set_tests_properties(igs_pppar_ge_tsonly_check PROPERTIES
     LABELS            "absolute;igs;ppp;pppar"
 )
 
+# Same case with a Bias-SINEX that gives Galileo only the C / Q codes (C1C,
+# C5Q, L1C, L5Q), while 3034 (Trimble) logs C1X / C5X. The OSB was looked up
+# by the observed code only, so Galileo had no phase bias and the run fixed on
+# GPS alone (Q=1 40.8 % after 30 epochs). The OSB of another code of the same
+# signal is now taken (component <-> combined, as the HAS path, #473): 100 %.
+# Real products give one tracking mode per signal, e.g. GFZ MGEX: Galileo X only.
+add_test(NAME igs_pppar_ge_cqbias
+    COMMAND bash -c "awk '!($1==\"OSB\" && $3 ~ /^E/ && $4 ~ /X$/)' \
+        ${_IGSDATA}/COD0MGXFIN_2026021_01D_OSB.BIA > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA && \
+        printf '[files]\\nbias_sinex = \"%s\"\\n' ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA \
+        > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos \
+        ${_IGSDATA}/30340210.26o \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK \
+        2> ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+# The replay is the setup of igs_pppar_ge_cqbias_out. DEPENDS would only
+# order tests already selected, so `ctest -R igs_pppar_ge_cqbias_warning`
+# alone would read a missing or old log (#659).
+set_tests_properties(igs_pppar_ge_cqbias PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_cqbias_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_cqbias_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 80
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# the fallback is reported, once per satellite and code (the defect was silent).
+# E02 is not in the 3034 window, so a count on that satellite stays 0. No
+# warning line may repeat, whichever satellites are actually tracked.
+add_test(NAME igs_pppar_ge_cqbias_warning
+    COMMAND bash -c "grep -q 'warning : Bias-SINEX has no phase bias L1X for E[0-9]*, the bias of L1C is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        grep -q 'warning : Bias-SINEX has no code bias C5X for E[0-9]*, the bias of C5Q is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        test -z \"$(grep -o 'warning : Bias-SINEX has no .* is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err | sort | uniq -d)\""
+)
+set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "regression;igs;ppp;pppar"
+)
+
 # ── receiver code bias coverage (#263) ───────────────────────────────────────
 # The COD MGEX bias-sinex product used above has no station-level (receiver)
 # OSB records, so nav->osb.rsatcb/rsyscb are never populated by the tests
@@ -4342,7 +4465,7 @@ add_test(NAME has_extract
 )
 set_tests_properties(has_extract PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -4356,12 +4479,14 @@ add_test(NAME has_convert
 )
 set_tests_properties(has_convert PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
 
 # ── post: Galileo HAS float PPP ───────────────────────────────────────────────
+# has_extract and has_convert are the setup of the fixture has_inputs, so that
+# `ctest -R '^has_ppp$'` runs them as well (#646).
 add_test(NAME has_ppp
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/has/ppp_gal_has.toml
@@ -4373,8 +4498,7 @@ add_test(NAME has_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has_ppp PROPERTIES
-    FIXTURES_REQUIRED has_data
-    DEPENDS           "has_convert;has_extract"
+    FIXTURES_REQUIRED "has_data;has_inputs"
     TIMEOUT           180
     LABELS            "regression;has;ppp"
 )

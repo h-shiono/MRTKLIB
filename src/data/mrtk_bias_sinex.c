@@ -260,7 +260,8 @@ static void report_skips(const char* file, const int* count, const int* first) {
 /* read BIAS-SINEX file -------------------------------------------------------
  * read bias information from a SINEX file and store it in the bias structure
  * args   : char   *file     I   SINEX file path
- * return : int              O   status (1:ok, 0:error)
+ * return : int              O   number of biases read, 0 when the file cannot be
+ *                                 opened, -1 when the file structure is rejected
  *-----------------------------------------------------------------------------*/
 int readbsnx(const char* file) {
     double ep[6] = {0, 1, 1, 0, 0, 0}, doy, tod, unit;
@@ -460,19 +461,19 @@ int readbsnx(const char* file) {
         free(dropped[i]);
     }
     free(dropped);
-    if (!bad && !saw_bia) {
+    if (!saw_bia) {
         snprintf(why, sizeof(why), "missing %%=BIA header");
         bad = 1;
-    } else if (!bad && !saw_sol) {
+    } else if (!saw_sol) {
         snprintf(why, sizeof(why), "missing +BIAS/SOLUTION");
         bad = 1;
-    } else if (!bad && !closed) {
+    } else if (!closed) {
         snprintf(why, sizeof(why), "solution block is not closed");
         bad = 1;
-    } else if (!bad && !saw_end) {
+    } else if (!saw_end) {
         snprintf(why, sizeof(why), "missing %%=ENDBIA");
         bad = 1;
-    } else if (!bad && ret <= 0) {
+    } else if (ret <= 0) {
         snprintf(why, sizeof(why), "no bias record");
         bad = 1;
     }
