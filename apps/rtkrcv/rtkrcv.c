@@ -110,6 +110,7 @@
 
 typedef struct {      /* console type */
     atomic_int state; /* state (0:stop,1:run); read by main to reclaim the slot */
+    atomic_int stop;  /* stop request from main; also ends input waits in vt */
     vt_t* vt;         /* virtual terminal */
     pthread_t thread; /* console thread */
 } con_t;
@@ -1830,7 +1831,7 @@ static void* con_thread(void* arg) {
         atomic_store(&con->state, 0);
         return 0;
     }
-    while (atomic_load(&con->state)) {
+    while (atomic_load(&con->state) && !atomic_load(&con->stop)) {
         /* output prompt */
         if (!vt_puts(con->vt, CMDPROMPT)) {
             break;
@@ -1950,7 +1951,10 @@ static con_t* con_open(vt_t* vt) {
 
     /* start console thread */
     atomic_init(&con->state, 1);
+    atomic_init(&con->stop, 0);
+    con->vt->stop = &con->stop; /* con outlives the vt: con_close() joins before free */
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
+        vt->stop = NULL; /* the caller closes the vt */
         free(con);
         return NULL;
     }
@@ -1963,7 +1967,7 @@ static void con_close(con_t* con) {
     if (!con) {
         return;
     }
-    atomic_store(&con->state, 0);
+    atomic_store(&con->stop, 1);
     pthread_join(con->thread, NULL);
     free(con);
 }

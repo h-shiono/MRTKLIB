@@ -80,6 +80,7 @@ extern vt_t* vt_open(int sock, const char* dev) {
     }
     vt->type = vt->n = vt->nesc = vt->cur = vt->cur_h = vt->brk = vt->blind = 0;
     vt->logfp = NULL;
+    vt->stop = NULL;
     for (i = 0; i < MAXHIST; i++) {
         vt->hist[i] = NULL;
     }
@@ -317,7 +318,7 @@ static int seq_esc(vt_t* vt) {
  * get a character from virtual console with timeout
  * args   : vt_t   *vt       I   virtual console
  *          char   *c        O   character
- * return : status (1:ok,0:error)
+ * return : status (1:ok,0:error or stop requested)
  * notes  : if no input, return ok with *c='\0'
  *-----------------------------------------------------------------------------*/
 extern int vt_getc(vt_t* vt, char* c) {
@@ -327,7 +328,8 @@ extern int vt_getc(vt_t* vt, char* c) {
 
     *c = '\0';
 
-    if (!vt || !vt->state) {
+    /* a stop leaves vt->state to the console thread: confwrite() takes 0 as consent to overwrite */
+    if (!vt || !vt->state || (vt->stop && atomic_load(vt->stop))) {
         return 0;
     }
 
