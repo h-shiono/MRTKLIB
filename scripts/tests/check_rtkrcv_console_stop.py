@@ -11,6 +11,9 @@ wait keeps ``mrtk run`` from exiting. The waits:
 - set: the value prompt of ``set`` without a value
 - save: the overwrite confirmation of ``save`` onto an existing file; the file
   must not be overwritten
+- start: the overwrite confirmation of ``start`` for an existing output file,
+  which holds the start transition the shutdown waits for; the file must not be
+  overwritten
 
 Usage:
     check_rtkrcv_console_stop.py MRTK
@@ -26,7 +29,11 @@ import time
 from pathlib import Path
 
 PROMPT = b"rtkrcv> "
-CONFIG = "inpstr1-type = off\ninpstr2-type = off\ninpstr3-type = off\npos1-posmode = single\n"
+# outstr1 names the options file itself, so start asks to overwrite an existing file.
+CONFIG = (
+    "inpstr1-type = off\ninpstr2-type = off\ninpstr3-type = off\npos1-posmode = single\n"
+    "outstr1-type = file\noutstr1-path = console.conf\n"
+)
 START_WAIT = 5.0  # seconds for the first prompt
 # The console prints its prompt before mrtk run installs its SIGTERM handler.
 SETTLE = 0.5  # seconds
@@ -37,6 +44,7 @@ CASES = [  # name, command, output that shows the console waits
     ("status", b"status 1\r", b"rtk server state"),
     ("set", b"set pos1-posmode\r", b"): "),  # "pos1-posmode (<values>): "
     ("save", b"save console.conf\r", b"(y/n): "),
+    ("start", b"start\r", b"(y/n): "),
 ]
 
 

@@ -246,6 +246,8 @@ set(_MRTK_APP_SOURCES
     apps/mrtk/mrtk_main.c
     apps/rnx2rtkp/rnx2rtkp.c
     apps/rtkrcv/rtkrcv.c
+    apps/rtkrcv/rcvcmd.c
+    apps/rtkrcv/rcvevent.c
     apps/rtkrcv/vt.c
     apps/str2str/str2str.c
     apps/convbin/convbin.c
@@ -261,8 +263,9 @@ add_executable(mrtk ${_MRTK_APP_SOURCES})
 target_include_directories(mrtk PRIVATE apps/rtkrcv)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
 # rtkrcv.c and vt.c use C11 atomics for the console state and stop request
-# their threads share; override the global -ansi (P-01).
-set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c PROPERTIES
+# their threads share, and the command layer uses C11 as the core does;
+# override the global -ansi (P-01).
+set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
     COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
 )
 
@@ -953,6 +956,37 @@ foreach(case levels_without_file levels_with_file level_change register_rules tr
 endforeach()
 set_tests_properties(utest_trace_sink_ftp_secret PROPERTIES SKIP_RETURN_CODE 77)
 
+# Command-layer events: sequential cases share its sole process-global instance.
+add_executable(utest_rcvcmd_events ${_UTEST_DIR}/utest_rcvcmd_events.c
+    apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c)
+target_compile_options(utest_rcvcmd_events PRIVATE -std=c11)
+target_include_directories(utest_rcvcmd_events PRIVATE apps/rtkrcv)
+target_link_libraries(utest_rcvcmd_events PRIVATE mrtklib)
+add_test(NAME utest_rcvcmd_events COMMAND utest_rcvcmd_events)
+set_tests_properties(utest_rcvcmd_events PROPERTIES LABELS "utest" TIMEOUT 30)
+add_test(NAME utest_rcvcmd_events_errbuf COMMAND utest_rcvcmd_events errbuf
+    ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
+set_tests_properties(utest_rcvcmd_events_errbuf PROPERTIES
+    LABELS "utest" TIMEOUT 40 FIXTURES_REQUIRED regression_data)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(utest_rcvcmd_events PRIVATE RCVCMD_TEST_THREADS)
+    target_link_options(utest_rcvcmd_events PRIVATE
+        -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=rtksvrstop)
+    foreach(case close_without_initialize destroy_without_initialize collector_create_failure collector_bounds)
+        add_test(NAME utest_rcvcmd_events_${case} COMMAND utest_rcvcmd_events ${case})
+        set_tests_properties(utest_rcvcmd_events_${case} PROPERTIES LABELS "utest" TIMEOUT 5)
+    endforeach()
+endif()
+
+# Event ring of the rtkrcv command layer: sequence, wraparound and solution reads.
+add_executable(utest_rcvevent ${_UTEST_DIR}/utest_rcvevent.c apps/rtkrcv/rcvevent.c)
+target_compile_options(utest_rcvevent PRIVATE -std=c11)
+target_include_directories(utest_rcvevent PRIVATE apps/rtkrcv)
+target_link_libraries(utest_rcvevent PRIVATE mrtklib)
+add_test(NAME utest_rcvevent COMMAND utest_rcvevent)
+set_tests_properties(utest_rcvevent PROPERTIES LABELS "utest")
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)
@@ -985,7 +1019,13 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_ubx_x20.py
             $<TARGET_FILE:mrtk>)
     set_tests_properties(ubx_x20_signals PROPERTIES LABELS "regression;ubx" TIMEOUT 40)
+    add_test(NAME rtkrcv_console
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console.py
+            $<TARGET_FILE:mrtk> ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
+    set_tests_properties(rtkrcv_console PROPERTIES
+        LABELS "console" TIMEOUT 60 FIXTURES_REQUIRED regression_data)
 endif()
+
 set(_COMPARE_POS      ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos.py)
 set(_COMPARE_POS_ABS  ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos_abs.py)
 set(_COMPARE_NMEA_ABS ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea_abs.py)

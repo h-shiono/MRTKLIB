@@ -130,6 +130,13 @@ mrtk run -s --config conf/claslib/rtkrcv_2ch.toml
 mrtk run -s --config conf/malib/rtkrcv.toml --port 2105
 ```
 
+#### Console commands
+
+- `start`, `stop`, and `restart` are serialized across consoles; competing commands and status/table displays (`status`, `satellite`, `observ`, `navidata`, `stream`, `ssr`) reply `rtk server busy` during a transition.
+- Stop the server before `load` or `set` on non-`console-*` options; `set console-*`, `option`, and `save` remain available while running or transitioning.
+- `solution` and `error` read per-console cursors independently (including during transitions); `solution` skips non-finite values and keeps the run's geoid after `stop`.
+- `shutdown` and termination signals (`SIGINT`, `SIGTERM`, `SIGUSR2`) wait for an active transition to finish before stopping and exiting.
+
 ---
 
 ## Data & Streaming

@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Exercise the mrtk run telnet console with two independent clients."""
+
+import argparse
+import re
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+PROMPT = "rtkrcv> "
+TIMEOUT = 10
+PORT = 52008
+SET_REFUSED = "option not changed: stop rtk server first"
+LOAD_REFUSED = "options not loaded: stop rtk server first"
+SOLUTION = re.compile(r"^\d{4}/\d\d/\d\d .* H:\s*(-?\d+\.\d+)", re.M)
+
+
+def wait_for(check, description):
+    deadline = time.monotonic() + TIMEOUT
+    while not (value := check()):
+        assert time.monotonic() < deadline, description
+        time.sleep(0.025)
+    return value
+
+
+class Console:
+    def __init__(self, sock):
+        self.sock = sock
+        self.sock.settimeout(TIMEOUT)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.pending = b""
+        self.until(PROMPT)
+
+    def read(self, ready):
+        while True:
+            text = re.sub(rb"\xff[\xfb-\xfe].", b"", self.pending, flags=re.S).decode("latin1")
+            text = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text)
+            text = text.replace(" \b", "").replace("\r\n", "\n")
+            if ready(text):
+                self.pending = b""
+                return text
+            chunk = self.sock.recv(65536)
+            assert chunk, f"console closed: {text!r}"
+            self.pending += chunk
+
+    def until(self, suffix):
+        return self.read(lambda text: text.endswith(suffix))[: -len(suffix)]
+
+    def send(self, text):
+        self.sock.sendall(text.encode("ascii") + b"\r")
+
+    def run(self, command, expected=None):
+        self.send(command)
+        text = self.until(PROMPT)
+        assert text.startswith(command + "\n"), text
+        reply = text[len(command) + 1 :].rstrip("\n")
+        if expected is not None:
+            assert expected in reply, (command, expected, reply)
+        return reply
+
+    def interrupt(self):
+        self.sock.sendall(b"\x03")
+        assert "^C" in self.until(PROMPT)
+
+
+@contextmanager
+def server(binary, directory, config):
+    (directory / "console.conf").write_text(config)
+    errors = directory / "stderr"
+    process = None
+    with ExitStack() as stack:
+        try:
+            with errors.open("wb") as log:
+                process = subprocess.Popen(
+                    [binary, "run", "-p", str(PORT), "-w", "", "-t", "2", "-o", "console.conf"],
+                    cwd=directory,
+                    stdin=subprocess.DEVNULL,
+                    stderr=log,
+                )
+
+            def connect():
+                assert process.poll() is None, "mrtk exited before the console listener opened"
+                try:
+                    return socket.create_connection(("127.0.0.1", PORT), timeout=0.2)
+                except ConnectionRefusedError:
+                    return False
+
+            first = stack.enter_context(wait_for(connect, "console listener did not open"))
+            second = stack.enter_context(
+                socket.create_connection(("127.0.0.1", PORT), timeout=TIMEOUT)
+            )
+            yield process, Console(first), Console(second)
+        except BaseException as error:
+            if errors.exists():
+                raise AssertionError(f"{error}\nmrtk stderr:\n{errors.read_text()}") from error
+            raise
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=TIMEOUT)
+
+
+def shutdown_during_confirmation(binary, directory):
+    directory.mkdir()
+    output = directory / "output.pos"
+    output.write_bytes(b"keep\n")
+    config = "inpstr1-type = off\noutstr1-type = file\noutstr1-path = output.pos\n"
+    with server(binary, directory, config) as (process, first, other):
+        # Prove this configuration reaches the file when overwrite is allowed.
+        first.send("start")
+        assert "overwrite output.pos" in first.until("? (y/n): ")
+        first.send("y")
+        assert "rtk server start" in first.until(PROMPT)
+        first.run("stop", "rtk server stop")
+        assert output.read_bytes() != b"keep\n"
+        output.write_bytes(b"keep\n")
+
+        first.send("start")
+        assert "overwrite output.pos" in first.until("? (y/n): ")
+        other.send("shutdown")
+        other.until("rtk server shutdown ...\n")
+        # Keep the first connection open without answering the prompt.
+        assert process.wait(timeout=TIMEOUT) == 0
+        assert output.read_bytes() == b"keep\n"
+
+
+def lifecycle(binary, directory):
+    directory.mkdir()
+    config = """\
+inpstr1-type = off
+inpstr2-type = off
+inpstr3-type = off
+pos1-posmode = single
+outstr1-type = file
+outstr1-path = output-%Y.pos
+logstr1-type = file
+logstr1-path = log-%Y.bin
+misc-startcmd = sh hold-start
+misc-stopcmd = sh hold-stop
+"""
+    for phase in ("start", "stop"):
+        (directory / f"hold-{phase}").write_text(
+            f"touch entered-{phase}\n"
+            "remaining=400\n"
+            f'while [ "$remaining" -gt 0 ]; do [ -f release-{phase} ] && exit 0; '
+            "remaining=$((remaining - 1)); sleep .05; done\n"
+            "exit 1\n"
+        )
+    for name in ("output-%Y.pos", "log-%Y.bin"):
+        (directory / name).write_text("keep\n")
+    with server(binary, directory, config) as (process, first, other):
+        assert first.run("stop") == "rtk server stop"
+        first.run("set pos1-elmask 17", "restart to enable it")
+
+        def transition(state):
+            for command in ("start", "stop", "restart"):
+                assert other.run(command) == f"rtk server busy ({state})"
+            for command in ("status", "satellite", "observ", "navidata -G", "stream", "ssr"):
+                reply = other.run(command)
+                assert reply == "rtk server busy", (command, reply)
+            assert other.run("solution") == ""
+            other.send("error")
+            other.interrupt()
+
+        def config_refusals():
+            assert other.run("set pos1-elmask") == SET_REFUSED
+            assert other.run("set pos1-elmask 5") == SET_REFUSED
+            assert other.run("load console.conf") == LOAD_REFUSED
+            other.run("option pos1-elmask", "=17")
+            other.run("set console-soltype deg", "option console-soltype changed.")
+
+        first.send("start")
+        assert "overwrite output-%Y.pos" in first.until("? (y/n): ")
+        first.send("y")
+        assert "overwrite log-%Y.bin" in first.until("? (y/n): ")
+        first.send("n")
+        first.until(PROMPT)
+        assert other.run("option pos1-elmask").startswith("*")
+        assert all(
+            (directory / name).read_text() == "keep\n" for name in ("output-%Y.pos", "log-%Y.bin")
+        )
+
+        # A second console may already be inside an interactive set.
+        other.send("set pos1-elmask")
+        other.until(": ")
+        first.send("restart")
+        first.until("? (y/n): ")
+        first.send("y")
+        first.until("? (y/n): ")
+        first.send("y")
+        wait_for((directory / "entered-start").exists, "start command did not run")
+        other.send("5")
+        assert SET_REFUSED in other.until(PROMPT)
+        transition("starting")
+        config_refusals()
+        other.run("save staged.toml", "options saved")
+        (directory / "release-start").touch()
+        assert "rtk server restart" in first.until(PROMPT)
+        assert re.search(r"rtk server state\s*: run", other.run("status"))
+        assert not other.run("option pos1-elmask").startswith("*")
+        assert "server already started" in other.run("start")
+        config_refusals()
+
+        first.send("stop")
+        wait_for((directory / "entered-stop").exists, "stop command did not run")
+        transition("stopping")
+        config_refusals()
+        (directory / "release-stop").touch()
+        assert "rtk server stop" in first.until(PROMPT)
+        assert re.search(r"rtk server state\s*: stop", other.run("status"))
+
+        first.run("set pos1-elmask 5", "restart to enable it")
+        first.run("set outstr1-type off", "restart to enable it")
+        first.run("load staged.toml", "options loaded")
+        first.run("option pos1-elmask", "=17")
+        first.run("option outstr1-type", "=file")
+        first.run("set outstr1-type off")
+        first.run("set logstr1-type off")
+        first.run("set inpstr1-format qgc")
+        first.run("log console.log", "log on")
+        first.run("option inpstr1-format", "=qgc")
+        first.run("log off", "log off")
+        assert "inpstr1-format" in (directory / "console.log").read_text()
+
+        # Shutdown must acknowledge before an in-flight start can finish.
+        (directory / "entered-start").unlink()
+        (directory / "release-start").unlink()
+        first.send("start")
+        wait_for((directory / "entered-start").exists, "second start command did not run")
+        with socket.create_connection(other.sock.getpeername(), timeout=TIMEOUT) as sock:
+            shutdown = Console(sock)
+            shutdown.send("shutdown")
+            shutdown.until("rtk server shutdown ...\n")
+            wait_for(
+                lambda: other.run("restart") == "rtk server shutting down",
+                "shutdown request not recorded",
+            )
+            assert process.poll() is None
+            (directory / "release-start").touch()
+            assert process.wait(timeout=TIMEOUT) == 0
+        assert (directory / "rtkrcv.nav").is_file()
+        trace = "".join(p.read_text() for p in directory.glob("*.trace"))
+        assert trace.count("rtk server start error (server already started)\n") == 1
+
+
+def solutions(binary, directory, rover):
+    directory.mkdir()
+    # Constant EGM96 separation (centimetres, big endian).
+    grid = directory / "grid.bin"
+    grid.write_bytes(struct.pack(">h", 1725) * (1440 * 721))
+    config = f"""\
+inpstr1-type = file
+inpstr1-path = {rover}::T::x10
+inpstr1-format = sbf
+pos1-posmode = single
+out-height = geodetic
+out-geoid = egm96
+file-geoidfile = grid.bin
+"""
+    with server(binary, directory, config) as (process, first, other):
+        first.run("start", "rtk server start")
+        live = wait_for(lambda: SOLUTION.search(first.run("solution")), "no live solution")
+        first.send("solution 0.1")
+        first.read(SOLUTION.search)
+        first.interrupt()
+        first.run("stop", "rtk server stop")
+        stopped = other.run("solution")
+        assert live[0] in stopped, "second console lost the first console's solution"
+        final = float(SOLUTION.findall(stopped)[-1])
+        status = other.run("status")
+        height = float(re.search(r"pos llh single .*: [^,]+,[^,]+,([^\n]+)", status)[1])
+        assert abs(height - final - 17.25) <= 0.002, (height, final)
+        assert other.run("solution") == ""
+        # New runs exclude old events, even for a console that has not read any.
+        first.run("set inpstr1-type off")
+        first.run("set file-geoidfile missing.bin")
+        assert "rtk server start" in first.run("start", "geoid data open error: missing.bin")
+        assert first.run("solution") == ""
+        process.send_signal(signal.SIGUSR2)
+        assert process.wait(timeout=TIMEOUT) == 0
+        trace = "".join(p.read_text() for p in directory.glob("*.trace"))
+        assert "geoid data open error: missing.bin" in trace
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("rover", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="rtkrcv-console-") as tmp:
+        root = Path(tmp)
+        shutdown_during_confirmation(args.binary.resolve(), root / "confirmation")
+        lifecycle(args.binary.resolve(), root / "lifecycle")
+        solutions(args.binary.resolve(), root / "solutions", args.rover.resolve())
+    print("Telnet lifecycle, configuration, and solution checks passed")
+
+
+if __name__ == "__main__":
+    main()
