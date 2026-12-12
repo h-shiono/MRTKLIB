@@ -76,11 +76,10 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_context.h"
-#include "mrtklib/mrtk_station.h"
 #include "mrtklib/mrtklib.h"
+#include "rcvcmd.h"
 #include "rtklib.h"
 #include "vt.h"
 
@@ -95,10 +94,7 @@
 #define MAXSTR 1024                         /* max length of a stream */
 #define OPTSDIR "."                         /* default config directory */
 #define OPTSFILE "rtkrcv.conf"              /* default config file */
-#define NAVIFILE "rtkrcv.nav"               /* navigation save file */
-#define STATFILE "rtkrcv_%Y%m%d%h%M.stat"   /* solution status file */
 #define TRACEFILE "rtkrcv_%Y%m%d%h%M.trace" /* debug trace file */
-#define INTKEEPALIVE 1000                   /* keep alive interval (ms) */
 
 #define ESC_CLEAR "\033[H\033[2J" /* ansi/vt100 escape: erase screen */
 #define ESC_RESET "\033[0m"       /* ansi/vt100: reset attribute */
@@ -108,11 +104,12 @@
 
 /* type defintions -----------------------------------------------------------*/
 
-typedef struct {      /* console type */
-    atomic_int state; /* state (0:stop,1:run); read by main to reclaim the slot */
-    atomic_int stop;  /* stop request from main; also ends input waits in vt */
-    vt_t* vt;         /* virtual terminal */
-    pthread_t thread; /* console thread */
+typedef struct {              /* console type */
+    atomic_int state;         /* state (0:stop,1:run); read by main to reclaim the slot */
+    atomic_int stop;          /* stop request from main; also ends input waits in vt */
+    vt_t* vt;                 /* virtual terminal */
+    pthread_t thread;         /* console thread */
+    uint64_t solution_cursor; /* last solution read boundary */
 } con_t;
 
 /* function prototypes -------------------------------------------------------*/
@@ -120,43 +117,10 @@ extern FILE* popen(const char*, const char*);
 extern int pclose(FILE*);
 
 /* global variables ----------------------------------------------------------*/
-static rtksvr_t* svr; /* rtk server struct */
-static stream_t moni; /* monitor stream */
-
-static int intflg = 0; /* interrupt flag (2:shtdown) */
-
-static char passwd[MAXSTR] = "admin"; /* login password */
-static int timetype = 0;              /* time format (0:gpst,1:utc,2:jst,3:tow) */
-static int soltype = 0;               /* sol format (0:dms,1:deg,2:xyz,3:enu,4:pyl) */
-static int solflag = 2;               /* sol flag (1:std+2:age/ratio/ns) */
-static int strtype[] = {              /* stream types */
-                        STR_SERIAL, STR_NONE, STR_NONE, STR_NONE, STR_NONE, STR_NONE, STR_NONE, STR_NONE};
-static char strpath[8][MAXSTR] = {"", "", "", "", "", "", "", ""}; /* stream paths */
-static int strfmt[] = {                                            /* stream formats */
-                       STRFMT_UBX, STRFMT_RTCM3, STRFMT_SP3, SOLF_LLH, SOLF_NMEA};
-static int svrcycle = 10;              /* server cycle (ms) */
-static int timeout = 10000;            /* timeout time (ms) */
-static int reconnect = 10000;          /* reconnect interval (ms) */
-static int nmeacycle = 5000;           /* nmea request cycle (ms) */
-static int buffsize = 32768;           /* input buffer size (bytes) */
-static int navmsgsel = 0;              /* navigation mesaage select */
-static char proxyaddr[256] = "";       /* http/ntrip proxy */
-static int nmeareq = 0;                /* nmea request type (0:off,1:lat/lon,2:single) */
-static double nmeapos[] = {0, 0, 0};   /* nmea position (lat/lon/height) (deg,m) */
-static char rcvcmds[3][MAXSTR] = {""}; /* receiver commands files */
-static char startcmd[MAXSTR] = "";     /* start command */
-static char stopcmd[MAXSTR] = "";      /* stop command */
-static int modflgr[256] = {0};         /* modified flags of receiver options */
-static int modflgs[256] = {0};         /* modified flags of system options */
-static int moniport = 0;               /* monitor port */
-static int keepalive = 0;              /* keep alive flag */
-static int fswapmargin = 30;           /* file swap margin (s) */
-static char sta_name[256] = "";        /* station name */
-
-static prcopt_t prcopt;            /* processing options */
-static solopt_t solopt[2] = {{0}}; /* solution options */
-static filopt_t filopt = {""};     /* file options */
-static gtime_t rst = {0};          /* raw/rtcm data start time */
+static rcvcmd_t* cmd; /* command layer instance */
+static atomic_int cancel_confirmation;
+static volatile sig_atomic_t intflg = 0;
+static volatile sig_atomic_t shut_signal = 0;
 
 /* help text -----------------------------------------------------------------*/
 /* Long-option aliases for the command-line parser. Note rtkrcv historically
@@ -233,67 +197,6 @@ static const char* pathopts[] = {/* path options help */
                                  " *1: tcp server port to output return data via the serial stream",
                                  " *2: string for source entry in ntrip sourcetable separated by :",
                                  ""};
-/* receiver options table ----------------------------------------------------*/
-#define TIMOPT "0:gpst,1:utc,2:jst,3:tow"
-#define CONOPT "0:dms,1:deg,2:xyz,3:enu,4:pyl"
-#define FLGOPT "0:off,1:std+2:age/ratio/ns"
-#define ISTOPT "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,6:ntripcli,7:ftp,8:http,10:udpsvr,11:udpcli"
-#define OSTOPT "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,5:ntripsvr,9:ntripcas,10:udpsvr,11:udpcli"
-#define FMTOPT                                                                                                     \
-    "0:rtcm2,1:rtcm3,2:oem4,3:oem3,4:ubx,5:ss2,6:hemis,7:skytraq,8:javad,9:nvs,10:binex,11:rt17,12:sbf,14:sp3,20:" \
-    "stat,21:l6e,22:clas,23:dgs,24:qgc"
-#define NMEOPT "0:off,1:latlon,2:single"
-#define SOLOPT "0:llh,1:xyz,2:enu,3:nmea,4:stat"
-#define MSGOPT "0:all,1:rover,2:base,3:corr"
-
-static opt_t rcvopts[] = {{"console-passwd", 2, (void*)passwd, ""},
-                          {"console-timetype", 3, (void*)&timetype, TIMOPT},
-                          {"console-soltype", 3, (void*)&soltype, CONOPT},
-                          {"console-solflag", 0, (void*)&solflag, FLGOPT},
-
-                          {"inpstr1-type", 3, (void*)&strtype[0], ISTOPT},
-                          {"inpstr2-type", 3, (void*)&strtype[1], ISTOPT},
-                          {"inpstr3-type", 3, (void*)&strtype[2], ISTOPT},
-                          {"inpstr1-path", 2, (void*)strpath[0], ""},
-                          {"inpstr2-path", 2, (void*)strpath[1], ""},
-                          {"inpstr3-path", 2, (void*)strpath[2], ""},
-                          {"inpstr1-format", 3, (void*)&strfmt[0], FMTOPT},
-                          {"inpstr2-format", 3, (void*)&strfmt[1], FMTOPT},
-                          {"inpstr3-format", 3, (void*)&strfmt[2], FMTOPT},
-                          {"inpstr2-nmeareq", 3, (void*)&nmeareq, NMEOPT},
-                          {"inpstr2-nmealat", 1, (void*)&nmeapos[0], "deg"},
-                          {"inpstr2-nmealon", 1, (void*)&nmeapos[1], "deg"},
-                          {"inpstr2-nmeahgt", 1, (void*)&nmeapos[2], "m"},
-                          {"outstr1-type", 3, (void*)&strtype[3], OSTOPT},
-                          {"outstr2-type", 3, (void*)&strtype[4], OSTOPT},
-                          {"outstr1-path", 2, (void*)strpath[3], ""},
-                          {"outstr2-path", 2, (void*)strpath[4], ""},
-                          {"outstr1-format", 3, (void*)&strfmt[3], SOLOPT},
-                          {"outstr2-format", 3, (void*)&strfmt[4], SOLOPT},
-                          {"logstr1-type", 3, (void*)&strtype[5], OSTOPT},
-                          {"logstr2-type", 3, (void*)&strtype[6], OSTOPT},
-                          {"logstr3-type", 3, (void*)&strtype[7], OSTOPT},
-                          {"logstr1-path", 2, (void*)strpath[5], ""},
-                          {"logstr2-path", 2, (void*)strpath[6], ""},
-                          {"logstr3-path", 2, (void*)strpath[7], ""},
-
-                          {"misc-svrcycle", 0, (void*)&svrcycle, "ms"},
-                          {"misc-timeout", 0, (void*)&timeout, "ms"},
-                          {"misc-reconnect", 0, (void*)&reconnect, "ms"},
-                          {"misc-nmeacycle", 0, (void*)&nmeacycle, "ms"},
-                          {"misc-buffsize", 0, (void*)&buffsize, "bytes"},
-                          {"misc-navmsgsel", 3, (void*)&navmsgsel, MSGOPT},
-                          {"misc-proxyaddr", 2, (void*)proxyaddr, ""},
-                          {"misc-fswapmargin", 0, (void*)&fswapmargin, "s"},
-
-                          {"misc-startcmd", 2, (void*)startcmd, ""},
-                          {"misc-stopcmd", 2, (void*)stopcmd, ""},
-
-                          {"file-cmdfile1", 2, (void*)rcvcmds[0], ""},
-                          {"file-cmdfile2", 2, (void*)rcvcmds[1], ""},
-                          {"file-cmdfile3", 2, (void*)rcvcmds[2], ""},
-
-                          {"", 0, NULL, ""}};
 /* print usage ---------------------------------------------------------------*/
 static void printusage(void) {
     int i;
@@ -307,9 +210,14 @@ static void printver(void) {
     fprintf(stderr, "%s %s git %s\n", PRGNAME, MRTKLIB_VERSION_STRING, mrtklib_git_hash_str);
     exit(0);
 }
+/* Record the request before releasing a start waiting for console input. */
+static void request_shutdown(void) {
+    rcvcmd_request_shutdown(cmd);
+    atomic_store(&cancel_confirmation, 1);
+}
 /* external stop signal ------------------------------------------------------*/
 static void sigshut(int sig) {
-    (void)sig;
+    shut_signal = sig;
     intflg = 1;
 }
 /* SIGSEGV handler (best-effort, async-signal-safe only) ---------------------*/
@@ -322,8 +230,8 @@ static void sigcrash(int sig) {
      * _exit. Symbolization should be performed from a core dump if needed. */
     static const char msg[] = "\n*** SIGSEGV ***\n";
     sigset_t ss;
-
-    (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    ssize_t written = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    (void)written;
 
     /* restore default handler */
     (void)sigaction(sig, &sa_default, NULL);
@@ -345,46 +253,6 @@ static void chop(char* str) {
     for (p = str + strlen(str) - 1; p >= str && !isgraph((int)*p); p--) {
         *p = '\0';
     }
-}
-/* thread to send keep alive for monitor port --------------------------------*/
-static void* sendkeepalive(void* arg) {
-    trace(NULL, 3, "sendkeepalive: start\n");
-
-    while (keepalive) {
-        strwrite(&moni, (uint8_t*)"\r", 1);
-        sleepms(INTKEEPALIVE);
-    }
-    trace(NULL, 3, "sendkeepalive: stop\n");
-    return NULL;
-}
-/* open monitor port ---------------------------------------------------------*/
-static int openmoni(int port) {
-    pthread_t thread;
-    char path[64];
-
-    trace(NULL, 3, "openmomi: port=%d\n", port);
-
-    sprintf(path, ":%d", port);
-    if (!stropen(&moni, STR_TCPSVR, STR_MODE_RW, path)) {
-        return 0;
-    }
-    strsettimeout(&moni, timeout, reconnect);
-    keepalive = 1;
-    pthread_create(&thread, NULL, sendkeepalive, NULL);
-    return 1;
-}
-/* close monitor port --------------------------------------------------------*/
-static void closemoni(void) {
-    trace(NULL, 3, "closemoni:\n");
-    keepalive = 0;
-
-    /* send disconnect message */
-    strwrite(&moni, (uint8_t*)MSG_DISCONN, strlen(MSG_DISCONN));
-
-    /* wait fin from clients */
-    sleepms(1000);
-
-    strclose(&moni);
 }
 /* confirm overwrite ---------------------------------------------------------*/
 static int confwrite(vt_t* vt, const char* file) {
@@ -414,18 +282,75 @@ static int confwrite(vt_t* vt, const char* file) {
     }
     return toupper((int)buff[0]) == 'Y';
 }
+/* lifecycle notices ---------------------------------------------------------*/
+static void console_notice(void* arg, const rcvcmd_notice_t* notice) {
+    vt_t* vt = (vt_t*)arg;
+    switch (notice->code) {
+        case RCVCMD_NOTICE_CORRECTION_ERROR:
+            vt_printf(vt, "error: %s\n", notice->text);
+            break;
+        case RCVCMD_NOTICE_NO_COMMAND_FILE:
+            vt_printf(vt, "no command file: %s\n", notice->path);
+            break;
+        case RCVCMD_NOTICE_NO_ANTENNA:
+            vt_printf(vt, "no antenna %s in %s", notice->text, notice->path);
+            break;
+        case RCVCMD_NOTICE_ANTENNA_FILE_ERROR:
+            vt_printf(vt, "antenna file open error %s", notice->path);
+            break;
+        case RCVCMD_NOTICE_GEOID_FILE_ERROR:
+            vt_printf(vt, "geoid data open error: %s\n", notice->path);
+            break;
+        case RCVCMD_NOTICE_START_COMMAND_ERROR:
+        case RCVCMD_NOTICE_STOP_COMMAND_ERROR:
+            vt_printf(vt, "command exec error: %s (%d)\n", notice->text, notice->status);
+            break;
+        case RCVCMD_NOTICE_SERVER_START_ERROR:
+            vt_printf(vt, "rtk server start error (%s)\n", notice->text);
+            break;
+        case RCVCMD_NOTICE_SERVER_STOPPED:
+            vt_printf(vt, "stop rtk server\n");
+            break;
+    }
+}
+
+static int console_confirm_overwrite(void* arg, const char* path) {
+    vt_t* vt = (vt_t*)arg;
+    if (!vt) {
+        return confwrite(vt, path);
+    }
+    /* Only this thread uses its vt. Interrupt the prompt that holds the
+     * lifecycle transition, leaving other remote commands available. */
+    const atomic_int* stop = vt->stop;
+    vt->stop = &cancel_confirmation;
+    int confirmed = confwrite(vt, path);
+    vt->stop = stop;
+    return confirmed;
+}
+
+/* Process start/shutdown has no console: only correction errors reach stderr.
+ * Overwrite confirmation still goes through confwrite(NULL, ...). */
+static void process_notice(void* arg, const rcvcmd_notice_t* notice) {
+    (void)arg;
+    if (notice->code == RCVCMD_NOTICE_CORRECTION_ERROR) {
+        fprintf(stderr, "error: %s\n", notice->text);
+    }
+}
+static const rcvcmd_io_t process_io = {NULL, process_notice, console_confirm_overwrite};
+
 /* login ---------------------------------------------------------------------*/
 static int login(vt_t* vt) {
-    char buff[256];
+    char buff[256], password[1024];
 
-    trace(NULL, 3, "login: passwd=%s type=%d\n", passwd, vt->type);
+    rcvcmd_password(cmd, password, sizeof(password));
+    trace(NULL, 3, "login: passwd=%s type=%d\n", password, vt->type);
 
-    if (!*passwd || !vt->type) {
+    if (!*password || !vt->type) {
         return 1;
     }
 
-    while (!(intflg & 2)) {
-        if (!vt_printf(vt, "password: ", PROGNAME)) {
+    while (1) {
+        if (!vt_puts(vt, "password: ")) {
             return 0;
         }
         vt->blind = 1;
@@ -434,301 +359,26 @@ static int login(vt_t* vt) {
             return 0;
         }
         vt->blind = 0;
-        if (!strcmp(buff, passwd)) {
+        rcvcmd_password(cmd, password, sizeof(password));
+        if (!strcmp(buff, password)) {
             break;
         }
         vt_printf(vt, "\ninvalid password\n");
     }
     return 1;
 }
-/* read receiver commands ----------------------------------------------------*/
-static int readcmd(const char* file, char* cmd, int type) {
-    FILE* fp;
-    char buff[MAXSTR], *p = cmd;
-    int i = 0;
-
-    trace(NULL, 3, "readcmd: file=%s\n", file);
-
-    if (!(fp = fopen(file, "r"))) {
-        return 0;
-    }
-
-    while (fgets(buff, sizeof(buff), fp)) {
-        if (*buff == '@') {
-            i++;
-        } else if (i == type && p + strlen(buff) + 1 < cmd + MAXRCVCMD) {
-            p += sprintf(p, "%s", buff);
-        }
-    }
-    fclose(fp);
-    return 1;
-}
-/* read antenna file ---------------------------------------------------------*/
-static void readant(vt_t* vt, prcopt_t* opt, nav_t* nav) {
-    const pcv_t pcv0 = {0};
-    pcvs_t pcvr = {0}, pcvs = {0};
-    pcv_t* pcv;
-    gtime_t time = timeget();
-    int i;
-
-    trace(NULL, 3, "readant:\n");
-
-    opt->pcvr[0] = opt->pcvr[1] = pcv0;
-    if (!*filopt.rcvantp) {
-        return;
-    }
-
-    if (readpcv(filopt.rcvantp, &pcvr)) {
-        for (i = 0; i < 2; i++) {
-            if (!*opt->anttype[i]) {
-                continue;
-            }
-            if (!(pcv = searchpcv(0, opt->anttype[i], time, &pcvr))) {
-                vt_printf(vt, "no antenna %s in %s", opt->anttype[i], filopt.rcvantp);
-                continue;
-            }
-            opt->pcvr[i] = *pcv;
-        }
-    } else {
-        vt_printf(vt, "antenna file open error %s", filopt.rcvantp);
-    }
-
-    if (readpcv(filopt.satantp, &pcvs)) {
-        for (i = 0; i < MAXSAT; i++) {
-            if (!(pcv = searchpcv(i + 1, "", time, &pcvs))) {
-                continue;
-            }
-            nav->pcvs[i] = *pcv;
-        }
-    } else {
-        vt_printf(vt, "antenna file open error %s", filopt.satantp);
-    }
-
-    free(pcvr.pcv);
-    free(pcvs.pcv);
-}
-/* start rtk server ----------------------------------------------------------*/
-static int startsvr(vt_t* vt) {
-    static sta_t sta[MAXRCV] = {{""}};
-    double pos[3], npos[3];
-    char s1[3][MAXRCVCMD] = {"", "", ""}, *cmds[] = {NULL, NULL, NULL};
-    char s2[3][MAXRCVCMD] = {"", "", ""}, *cmds_periodic[] = {NULL, NULL, NULL};
-    char* ropts[] = {"", "", ""};
-    char* paths[] = {strpath[0], strpath[1], strpath[2], strpath[3], strpath[4], strpath[5], strpath[6], strpath[7]};
-    char errmsg[2048] = "";
-    int i, ret, stropt[8] = {0}, nf0, frq0[2];
-
-    trace(NULL, 3, "startsvr:\n");
-
-    /* rtksvrstart() refuses a running server, but only after the antennas and
-     * DCBs below are replaced under the running decoders */
-    if (svr->state) {
-        trace(NULL, 2, "rtk server start error (server already started)\n");
-        vt_printf(vt, "rtk server start error (server already started)\n");
-        return 0;
-    }
-
-    /* resolve/validate correction source against the positioning mode */
-    {
-        char cmsg[256] = "";
-        if (!resolve_correction(&prcopt, cmsg, sizeof(cmsg))) {
-            trace(NULL, 1, "startsvr: %s\n", cmsg);
-            if (vt) {
-                vt_printf(vt, "error: %s\n", cmsg);
-            } else {
-                fprintf(stderr, "error: %s\n", cmsg);
-            }
-            return 0;
-        }
-    }
-
-    /* read start commads from command files */
-    for (i = 0; i < 3; i++) {
-        if (!*rcvcmds[i]) {
-            continue;
-        }
-        if (!readcmd(rcvcmds[i], s1[i], 0)) {
-            vt_printf(vt, "no command file: %s\n", rcvcmds[i]);
-        } else {
-            cmds[i] = s1[i];
-        }
-        if (!readcmd(rcvcmds[i], s2[i], 2)) {
-            vt_printf(vt, "no command file: %s\n", rcvcmds[i]);
-        } else {
-            cmds_periodic[i] = s2[i];
-        }
-    }
-    /* confirm overwrite */
-    for (i = 3; i < 8; i++) {
-        if (strtype[i] == STR_FILE && !confwrite(vt, strpath[i])) {
-            return 0;
-        }
-    }
-    if (prcopt.refpos == 4) { /* rtcm */
-        for (i = 0; i < 3; i++) {
-            prcopt.rb[i] = 0.0;
-        }
-    }
-    pos[0] = nmeapos[0] * D2R;
-    pos[1] = nmeapos[1] * D2R;
-    pos[2] = nmeapos[2];
-    pos2ecef(pos, npos);
-
-    /* signal plan (observation slot layout), as in mrtk post: the signals list
-     * or pppsig (#184; not for igs, #135), built from the defaults on every
-     * start (#186), and for ppp-rtk / vrs-rtk the claslib slot layout the CLAS
-     * engines address (#535, chosen from the mode, #606). rtksvrstart() hands
-     * it to the solver and the decoders (#600). The nf and frequency pair it
-     * derives go to the server only; the shell options keep what the
-     * configuration says (save, restart). */
-    nf0 = prcopt.nf;
-    frq0[0] = prcopt.posopt[10];
-    frq0[1] = prcopt.posopt[12];
-    mrtk_apply_obsdef(&prcopt, MRTK_OBSDEF_PPPSIG);
-
-    /* read antenna file */
-    readant(vt, &prcopt, &svr->nav);
-
-    /* read dcb file */
-    if (*filopt.dcb) {
-        strcpy(sta[0].name, sta_name);
-        readdcb(filopt.dcb, &svr->nav, sta);
-    }
-    /* open geoid data file */
-    if (solopt[0].geoid > 0 && !opengeoid(solopt[0].geoid, filopt.geoid)) {
-        trace(NULL, 2, "geoid data open error: %s\n", filopt.geoid);
-        vt_printf(vt, "geoid data open error: %s\n", filopt.geoid);
-    }
-    for (i = 0; *rcvopts[i].name; i++) {
-        modflgr[i] = 0;
-    }
-    for (i = 0; *sysopts[i].name; i++) {
-        modflgs[i] = 0;
-    }
-
-    /* set stream options */
-    stropt[0] = timeout;
-    stropt[1] = reconnect;
-    stropt[2] = 1000;
-    stropt[3] = buffsize;
-    stropt[4] = fswapmargin;
-    strsetopt(stropt);
-
-    if (strfmt[2] == 8) {
-        strfmt[2] = STRFMT_SP3;
-    }
-
-    /* set ftp/http directory and proxy */
-    strsetdir(filopt.tempdir);
-    strsetproxy(proxyaddr);
-
-    /* execute start command */
-    if (*startcmd && (ret = system(startcmd))) {
-        trace(NULL, 2, "start command exec error (%d)\n", ret);
-        trace(NULL, 3, "start command exec error: %s (%d)\n", startcmd, ret);
-        vt_printf(vt, "command exec error: %s (%d)\n", startcmd, ret);
-    }
-    solopt[0].posf = strfmt[3];
-    solopt[1].posf = strfmt[4];
-
-    /* start rtk server */
-    if (!rtksvrstart(svr, svrcycle, buffsize, strtype, paths, strfmt, navmsgsel, cmds, cmds_periodic, ropts, nmeacycle,
-                     nmeareq, npos, &prcopt, solopt, &moni, rst, errmsg)) {
-        prcopt.nf = nf0;
-        prcopt.posopt[10] = frq0[0];
-        prcopt.posopt[12] = frq0[1];
-        trace(NULL, 2, "rtk server start error (%s)\n", errmsg);
-        fprintf(stderr, "rtk server start error: %s\n", errmsg);
-        vt_printf(vt, "rtk server start error (%s)\n", errmsg);
-        return 0;
-    }
-    prcopt.nf = nf0;
-    prcopt.posopt[10] = frq0[0];
-    prcopt.posopt[12] = frq0[1];
-
-    /* load CLAS auxiliary files after server start.
-     * lock to avoid racing with the rtksvr thread */
-    if (svr->clas) {
-        rtksvrlock(svr);
-        /* grid definition file */
-        if (*filopt.grid) {
-            if (clas_read_grid_def(svr->clas, filopt.grid) != 0) {
-                fprintf(stderr, "clas grid file error: %s\n", filopt.grid);
-            }
-        }
-        /* ISB correction table */
-        if (prcopt.isb == ISBOPT_TABLE && *filopt.isb) {
-            readisb(filopt.isb, &svr->nav);
-        }
-        /* L2C phase shift table */
-        if (prcopt.phasshft == ISBOPT_TABLE && *filopt.phacyc) {
-            readL2C(filopt.phacyc, &svr->nav);
-        }
-        /* grid BLQ for OTL (tidecorr=3) */
-        if (prcopt.tidecorr == 3 && *filopt.blq) {
-            readblqgrid(filopt.blq, svr->clas);
-        }
-        /* receiver OTL */
-        if (prcopt.mode > PMODE_SINGLE && *filopt.blq) {
-            readblq(filopt.blq, sta[0].name, prcopt.odisp[0]);
-        }
-        /* station info and ISB setup */
-        memcpy(svr->nav.stas, sta, sizeof(sta_t) * MAXRCV);
-        if (prcopt.isb == ISBOPT_TABLE) {
-            setisb(&svr->nav, prcopt.rectype[0], prcopt.rectype[1], &svr->nav.stas[0], &svr->nav.stas[1]);
-        }
-        rtksvrunlock(svr);
-    }
-    return 1;
-}
-/* stop rtk server -----------------------------------------------------------*/
-static void stopsvr(vt_t* vt) {
-    char s[3][MAXRCVCMD] = {"", "", ""}, *cmds[] = {NULL, NULL, NULL};
-    int i, ret;
-
-    trace(NULL, 3, "stopsvr:\n");
-
-    if (!svr->state) {
-        return;
-    }
-
-    /* read stop commads from command files */
-    for (i = 0; i < 3; i++) {
-        if (!*rcvcmds[i]) {
-            continue;
-        }
-        if (!readcmd(rcvcmds[i], s[i], 1)) {
-            vt_printf(vt, "no command file: %s\n", rcvcmds[i]);
-        } else {
-            cmds[i] = s[i];
-        }
-    }
-    /* stop rtk server */
-    rtksvrstop(svr, cmds);
-
-    /* execute stop command */
-    if (*stopcmd && (ret = system(stopcmd))) {
-        trace(NULL, 2, "stop command exec error (%d)\n", ret);
-        trace(NULL, 3, "stop command exec error: %s (%d)\n", stopcmd, ret);
-        vt_printf(vt, "command exec error: %s (%d)\n", stopcmd, ret);
-    }
-    if (solopt[0].geoid > 0) {
-        closegeoid();
-    }
-
-    vt_printf(vt, "stop rtk server\n");
-}
 /* print time ----------------------------------------------------------------*/
 static void prtime(vt_t* vt, gtime_t time) {
     double tow;
     int week;
     char tstr[64] = "";
+    int type = rcvcmd_time_type(cmd);
 
-    if (timetype == 1) {
+    if (type == 1) {
         time2str(gpst2utc(time), tstr, 2);
-    } else if (timetype == 2) {
+    } else if (type == 2) {
         time2str(timeadd(gpst2utc(time), 9 * 3600.0), tstr, 2);
-    } else if (timetype == 3) {
+    } else if (type == 3) {
         tow = time2gpst(time, &week);
         sprintf(tstr, "  %04d %9.2f", week, tow);
     } else {
@@ -737,11 +387,13 @@ static void prtime(vt_t* vt, gtime_t time) {
     vt_printf(vt, "%s ", tstr);
 }
 /* print solution ------------------------------------------------------------*/
-static void prsolution(vt_t* vt, const sol_t* sol, const double* rb) {
+static void prsolution(vt_t* vt, const rcvevent_solution_t* solution) {
+    const sol_t* sol = &solution->sol;
+    const double* rb = solution->rb;
     const char* solstr[] = {"------", "FIX", "FLOAT", "SBAS", "DGPS", "SINGLE", "PPP", ""};
     double pos[3] = {0}, Qr[9], Qe[9] = {0}, dms1[3] = {0}, dms2[3] = {0}, bl[3] = {0};
     double enu[3] = {0}, pitch = 0.0, yaw = 0.0, len;
-    int i;
+    int i, type = rcvcmd_solution_type(cmd), flags = rcvcmd_solution_flags(cmd);
 
     trace(NULL, 4, "prsolution:\n");
 
@@ -764,44 +416,44 @@ static void prsolution(vt_t* vt, const sol_t* sol, const double* rb) {
     Qr[5] = Qr[7] = sol->qr[4];
     Qr[2] = Qr[6] = sol->qr[5];
 
-    if (soltype == 0) {
+    if (type == 0) {
         if (norm(sol->rr, 3) > 0.0) {
             ecef2pos(sol->rr, pos);
             covenu(pos, Qr, Qe);
             deg2dms(pos[0] * R2D, dms1, 4);
             deg2dms(pos[1] * R2D, dms2, 4);
-            if (solopt[0].height == 1) {
-                pos[2] -= geoidh(pos); /* geodetic */
+            if (solution->height_type == 1 && solution->has_separation) {
+                pos[2] -= solution->separation; /* geodetic */
             }
         }
         vt_printf(vt, " %s:%2.0f %02.0f %07.4f", pos[0] < 0 ? "S" : "N", fabs(dms1[0]), dms1[1], dms1[2]);
         vt_printf(vt, " %s:%3.0f %02.0f %07.4f", pos[1] < 0 ? "W" : "E", fabs(dms2[0]), dms2[1], dms2[2]);
         vt_printf(vt, " H:%8.3f", pos[2]);
-        if (solflag & 1) {
+        if (flags & 1) {
             vt_printf(vt, " (N:%6.3f E:%6.3f U:%6.3f)", SQRT(Qe[4]), SQRT(Qe[0]), SQRT(Qe[8]));
         }
-    } else if (soltype == 1) {
+    } else if (type == 1) {
         if (norm(sol->rr, 3) > 0.0) {
             ecef2pos(sol->rr, pos);
             covenu(pos, Qr, Qe);
-            if (solopt[0].height == 1) {
-                pos[2] -= geoidh(pos); /* geodetic */
+            if (solution->height_type == 1 && solution->has_separation) {
+                pos[2] -= solution->separation; /* geodetic */
             }
         }
         vt_printf(vt, " %s:%11.8f", pos[0] < 0.0 ? "S" : "N", fabs(pos[0]) * R2D);
         vt_printf(vt, " %s:%12.8f", pos[1] < 0.0 ? "W" : "E", fabs(pos[1]) * R2D);
         vt_printf(vt, " H:%8.3f", pos[2]);
-        if (solflag & 1) {
+        if (flags & 1) {
             vt_printf(vt, " (E:%6.3f N:%6.3f U:%6.3fm)", SQRT(Qe[0]), SQRT(Qe[4]), SQRT(Qe[8]));
         }
-    } else if (soltype == 2) {
+    } else if (type == 2) {
         vt_printf(vt, " X:%12.3f", sol->rr[0]);
         vt_printf(vt, " Y:%12.3f", sol->rr[1]);
         vt_printf(vt, " Z:%12.3f", sol->rr[2]);
-        if (solflag & 1) {
+        if (flags & 1) {
             vt_printf(vt, " (X:%6.3f Y:%6.3f Z:%6.3f)", SQRT(Qr[0]), SQRT(Qr[4]), SQRT(Qr[8]));
         }
-    } else if (soltype == 3) {
+    } else if (type == 3) {
         if (len > 0.0) {
             ecef2pos(rb, pos);
             ecef2enu(pos, bl, enu);
@@ -810,10 +462,10 @@ static void prsolution(vt_t* vt, const sol_t* sol, const double* rb) {
         vt_printf(vt, " E:%12.3f", enu[0]);
         vt_printf(vt, " N:%12.3f", enu[1]);
         vt_printf(vt, " U:%12.3f", enu[2]);
-        if (solflag & 1) {
+        if (flags & 1) {
             vt_printf(vt, " (E:%6.3f N:%6.3f U:%6.3f)", SQRT(Qe[0]), SQRT(Qe[4]), SQRT(Qe[8]));
         }
-    } else if (soltype == 4) {
+    } else if (type == 4) {
         if (len > 0.0) {
             ecef2pos(rb, pos);
             ecef2enu(pos, bl, enu);
@@ -827,100 +479,72 @@ static void prsolution(vt_t* vt, const sol_t* sol, const double* rb) {
         vt_printf(vt, " P:%12.3f", pitch * R2D);
         vt_printf(vt, " Y:%12.3f", yaw * R2D);
         vt_printf(vt, " L:%12.3f", len);
-        if (solflag & 1) {
+        if (flags & 1) {
             vt_printf(vt, " (E:%6.3f N:%6.3f U:%6.3f)", SQRT(Qe[0]), SQRT(Qe[4]), SQRT(Qe[8]));
         }
     }
-    if (solflag & 2) {
+    if (flags & 2) {
         vt_printf(vt, " A:%4.1f R:%5.1f N:%2d", sol->age, sol->ratio, sol->ns);
     }
     vt_printf(vt, "\n");
 }
 /* print status --------------------------------------------------------------*/
 static void prstatus(vt_t* vt) {
-    rtk_t rtk;
+    rcvcmd_status_t* data;
+    rtk_t* rtk;
     const char* svrstate[] = {"stop", "run"};
     const char* sol[] = {"-", "fix", "float", "SBAS", "DGPS", "single", "PPP", ""};
     const char* mode[] = {"single",     "DGPS",      "kinematic", "static",  "moving-base",   "fixed",  "PPP-kinema",
                           "PPP-static", "PPP-fixed", "PPP-RTK",   "SSR2OSR", "SSR2OSR-fixed", "VRS-RTK"};
     const char* freq[] = {"-", "L1", "L1+L2", "L1+L2+L3", "L1+L2+L3+L4", "L1+L2+L3+L4+L5", ""};
-    uint32_t nmsg2[3][100] = {{0}}, nmsg3[3][400] = {{0}};
-    int i, j, n, thread, cycle, state, rtkstat, nsat0, nsat1, prcout, nave;
-    int cputime, nb[3] = {0}, nmsg[3][10] = {{0}};
+    uint32_t (*nmsg2)[100], (*nmsg3)[400];
+    int i, j, n;
+    int* nb;
+    int (*nmsg)[10];
     char tstr[64], s[1024], tmp[64];
     const char* sep;
     double runtime, rt[3] = {0}, dop[4] = {0}, rr[3], bl1 = 0.0, bl2 = 0.0;
     double azel[MAXSAT * 2], pos[3], vel[3], *del;
-    double x3[3] = {0}, P_diag[3] = {0}, xa3[3] = {0}, Pa_diag[3] = {0};
-    int has_x = 0, has_P = 0, has_xa = 0, has_Pa = 0;
+    double *x3, *P_diag, *xa3, *Pa_diag;
 
     trace(NULL, 4, "prstatus:\n");
 
-    rtksvrlock(svr);
-    rtk = svr->rtk;
-    thread = (int)svr->thread;
-    cycle = svr->cycle;
-    state = svr->state;
-    rtkstat = svr->rtk.sol.stat;
-    nsat0 = svr->obs[0][0].n;
-    nsat1 = svr->obs[1][0].n;
-    cputime = svr->cputime;
-    prcout = svr->prcout;
-    nave = svr->nave;
-    for (i = 0; i < 3; i++) {
-        nb[i] = svr->nb[i];
+    if (!(data = (rcvcmd_status_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prstatus: snapshot allocation failed\n");
+        return;
     }
-    for (i = 0; i < 3; i++) {
-        for (j = 0; j < 10; j++) {
-            nmsg[i][j] = svr->nmsg[i][j];
-        }
+    rtk = &data->rtk;
+    nmsg2 = data->nmsg2;
+    nmsg3 = data->nmsg3;
+    nb = data->nb;
+    nmsg = data->nmsg;
+    x3 = data->x3;
+    P_diag = data->P_diag;
+    xa3 = data->xa3;
+    Pa_diag = data->Pa_diag;
+
+    if (!rcvcmd_read_status(cmd, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
     }
-    if (svr->state) {
-        runtime = (double)(tickget() - svr->tick) / 1000.0;
+    if (data->state) {
+        runtime = data->runtime;
         rt[0] = floor(runtime / 3600.0);
         runtime -= rt[0] * 3600.0;
         rt[1] = floor(runtime / 60.0);
         rt[2] = runtime - rt[1] * 60.0;
     }
-    for (i = 0; i < 3; i++) {
-        memcpy(nmsg2[i], svr->rtcm[i].nmsg2, sizeof(nmsg2[i]));
-        memcpy(nmsg3[i], svr->rtcm[i].nmsg3, sizeof(nmsg3[i]));
-    }
-    /* deep copy state vector values to avoid data race after unlock (#74) */
-    if (svr->rtk.x) {
-        has_x = 1;
-        memcpy(x3, svr->rtk.x, sizeof(double) * 3);
-    }
-    if (svr->rtk.P) {
-        has_P = 1;
-        P_diag[0] = svr->rtk.P[0];
-        P_diag[1] = svr->rtk.P[1 + 1 * svr->rtk.nx];
-        P_diag[2] = svr->rtk.P[2 + 2 * svr->rtk.nx];
-    }
-    if (svr->rtk.xa) {
-        has_xa = 1;
-        memcpy(xa3, svr->rtk.xa, sizeof(double) * 3);
-    }
-    if (svr->rtk.Pa) {
-        has_Pa = 1;
-        Pa_diag[0] = svr->rtk.Pa[0];
-        Pa_diag[1] = svr->rtk.Pa[1 + 1 * svr->rtk.na];
-        Pa_diag[2] = svr->rtk.Pa[2 + 2 * svr->rtk.na];
-    }
-    rtksvrunlock(svr);
-
-    /* null out shared pointers to prevent accidental access after unlock */
-    rtk.x = rtk.P = rtk.Q = rtk.xa = rtk.Pa = NULL;
 
     for (i = n = 0; i < MAXSAT; i++) {
-        if (rtk.opt.mode == PMODE_SINGLE && !rtk.ssat[i].vs) {
+        if (rtk->opt.mode == PMODE_SINGLE && !rtk->ssat[i].vs) {
             continue;
         }
-        if (rtk.opt.mode != PMODE_SINGLE && !rtk.ssat[i].vsat[0]) {
+        if (rtk->opt.mode != PMODE_SINGLE && !rtk->ssat[i].vsat[0]) {
             continue;
         }
-        azel[n * 2] = rtk.ssat[i].azel[0];
-        azel[1 + n * 2] = rtk.ssat[i].azel[1];
+        azel[n * 2] = rtk->ssat[i].azel[0];
+        azel[1 + n * 2] = rtk->ssat[i].azel[1];
         n++;
     }
     dops(n, azel, 0.0, dop);
@@ -928,16 +552,16 @@ static void prstatus(vt_t* vt) {
     vt_printf(vt, "\n%s%-28s: %s%s\n", ESC_BOLD, "Parameter", "Value", ESC_RESET);
     sprintf(tmp, "%s version", MRTKLIB_SOFTNAME);
     vt_printf(vt, "%-28s: %s (git %s)\n", tmp, MRTKLIB_VERSION_STRING, mrtklib_git_hash_str);
-    vt_printf(vt, "%-28s: %d\n", "rtk server thread", thread);
-    vt_printf(vt, "%-28s: %s\n", "rtk server state", svrstate[state]);
-    vt_printf(vt, "%-28s: %d\n", "processing cycle (ms)", cycle);
+    vt_printf(vt, "%-28s: %d\n", "rtk server thread", data->thread);
+    vt_printf(vt, "%-28s: %s\n", "rtk server state", svrstate[data->state]);
+    vt_printf(vt, "%-28s: %d\n", "processing cycle (ms)", data->cycle);
     vt_printf(vt, "%-28s: %s\n", "positioning mode",
-              rtk.opt.mode >= 0 && rtk.opt.mode < (int)(sizeof(mode) / sizeof(mode[0])) ? mode[rtk.opt.mode] : "?");
+              rtk->opt.mode >= 0 && rtk->opt.mode < (int)(sizeof(mode) / sizeof(mode[0])) ? mode[rtk->opt.mode] : "?");
     vt_printf(vt, "%-28s: %s\n", "frequencies",
-              rtk.opt.nf >= 0 && rtk.opt.nf < (int)(sizeof(freq) / sizeof(freq[0])) ? freq[rtk.opt.nf] : "?");
+              rtk->opt.nf >= 0 && rtk->opt.nf < (int)(sizeof(freq) / sizeof(freq[0])) ? freq[rtk->opt.nf] : "?");
     vt_printf(vt, "%-28s: %02.0f:%02.0f:%04.1f\n", "accumulated time to run", rt[0], rt[1], rt[2]);
-    vt_printf(vt, "%-28s: %d\n", "cpu time for a cycle (ms)", cputime);
-    vt_printf(vt, "%-28s: %d\n", "missing obs data count", prcout);
+    vt_printf(vt, "%-28s: %d\n", "cpu time for a cycle (ms)", data->cputime);
+    vt_printf(vt, "%-28s: %d\n", "missing obs data count", data->prcout);
     vt_printf(vt, "%-28s: %d,%d\n", "bytes in input buffer", nb[0], nb[1]);
     for (i = 0; i < 3; i++) {
         sprintf(s, "# of input%d data", i + 1);
@@ -974,81 +598,92 @@ static void prstatus(vt_t* vt) {
         }
         vt_puts(vt, "\n");
     }
-    vt_printf(vt, "%-28s: %s\n", "solution status", sol[rtkstat]);
-    time2str(rtk.sol.time, tstr, 9);
-    vt_printf(vt, "%-28s: %s\n", "time of receiver clock rover", rtk.sol.time.time ? tstr : "-");
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f,%.3f\n", "time sys offset (ns)", rtk.sol.dtr[1] * 1e9, rtk.sol.dtr[2] * 1e9,
-              rtk.sol.dtr[3] * 1e9, rtk.sol.dtr[4] * 1e9);
-    vt_printf(vt, "%-28s: %.3f\n", "solution interval (s)", rtk.tt);
-    vt_printf(vt, "%-28s: %.3f\n", "age of differential (s)", rtk.sol.age);
-    vt_printf(vt, "%-28s: %.3f\n", "ratio for ar validation", rtk.sol.ratio);
-    vt_printf(vt, "%-28s: %d\n", "# of satellites rover", nsat0);
-    vt_printf(vt, "%-28s: %d\n", "# of satellites base", nsat1);
-    vt_printf(vt, "%-28s: %d\n", "# of valid satellites", rtk.sol.ns);
+    vt_printf(vt, "%-28s: %s\n", "solution status", sol[data->rtkstat]);
+    time2str(rtk->sol.time, tstr, 9);
+    vt_printf(vt, "%-28s: %s\n", "time of receiver clock rover", rtk->sol.time.time ? tstr : "-");
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f,%.3f\n", "time sys offset (ns)", rtk->sol.dtr[1] * 1e9, rtk->sol.dtr[2] * 1e9,
+              rtk->sol.dtr[3] * 1e9, rtk->sol.dtr[4] * 1e9);
+    vt_printf(vt, "%-28s: %.3f\n", "solution interval (s)", rtk->tt);
+    vt_printf(vt, "%-28s: %.3f\n", "age of differential (s)", rtk->sol.age);
+    vt_printf(vt, "%-28s: %.3f\n", "ratio for ar validation", rtk->sol.ratio);
+    vt_printf(vt, "%-28s: %d\n", "# of satellites rover", data->nsat0);
+    vt_printf(vt, "%-28s: %d\n", "# of satellites base", data->nsat1);
+    vt_printf(vt, "%-28s: %d\n", "# of valid satellites", rtk->sol.ns);
     vt_printf(vt, "%-28s: %.1f,%.1f,%.1f,%.1f\n", "GDOP/PDOP/HDOP/VDOP", dop[0], dop[1], dop[2], dop[3]);
-    vt_printf(vt, "%-28s: %d\n", "# of real estimated states", rtk.na);
-    vt_printf(vt, "%-28s: %d\n", "# of all estimated states", rtk.nx);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz single (m) rover", rtk.sol.rr[0], rtk.sol.rr[1], rtk.sol.rr[2]);
-    if (norm(rtk.sol.rr, 3) > 0.0) {
-        ecef2pos(rtk.sol.rr, pos);
+    vt_printf(vt, "%-28s: %d\n", "# of real estimated states", rtk->na);
+    vt_printf(vt, "%-28s: %d\n", "# of all estimated states", rtk->nx);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz single (m) rover", rtk->sol.rr[0], rtk->sol.rr[1],
+              rtk->sol.rr[2]);
+    if (norm(rtk->sol.rr, 3) > 0.0) {
+        ecef2pos(rtk->sol.rr, pos);
     } else {
         pos[0] = pos[1] = pos[2] = 0.0;
     }
     vt_printf(vt, "%-28s: %.8f,%.8f,%.3f\n", "pos llh single (deg,m) rover", pos[0] * R2D, pos[1] * R2D, pos[2]);
-    ecef2enu(pos, rtk.sol.rr + 3, vel);
+    ecef2enu(pos, rtk->sol.rr + 3, vel);
     vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "vel enu (m/s) rover", vel[0], vel[1], vel[2]);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz float (m) rover", has_x ? x3[0] : 0, has_x ? x3[1] : 0,
-              has_x ? x3[2] : 0);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz float std (m) rover", has_P ? SQRT(P_diag[0]) : 0,
-              has_P ? SQRT(P_diag[1]) : 0, has_P ? SQRT(P_diag[2]) : 0);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz fixed (m) rover", has_xa ? xa3[0] : 0, has_xa ? xa3[1] : 0,
-              has_xa ? xa3[2] : 0);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz fixed std (m) rover", has_Pa ? SQRT(Pa_diag[0]) : 0,
-              has_Pa ? SQRT(Pa_diag[1]) : 0, has_Pa ? SQRT(Pa_diag[2]) : 0);
-    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz (m) base", rtk.rb[0], rtk.rb[1], rtk.rb[2]);
-    if (norm(rtk.rb, 3) > 0.0) {
-        ecef2pos(rtk.rb, pos);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz float (m) rover", data->has_x ? x3[0] : 0,
+              data->has_x ? x3[1] : 0, data->has_x ? x3[2] : 0);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz float std (m) rover", data->has_P ? SQRT(P_diag[0]) : 0,
+              data->has_P ? SQRT(P_diag[1]) : 0, data->has_P ? SQRT(P_diag[2]) : 0);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz fixed (m) rover", data->has_xa ? xa3[0] : 0,
+              data->has_xa ? xa3[1] : 0, data->has_xa ? xa3[2] : 0);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz fixed std (m) rover", data->has_Pa ? SQRT(Pa_diag[0]) : 0,
+              data->has_Pa ? SQRT(Pa_diag[1]) : 0, data->has_Pa ? SQRT(Pa_diag[2]) : 0);
+    vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "pos xyz (m) base", rtk->rb[0], rtk->rb[1], rtk->rb[2]);
+    if (norm(rtk->rb, 3) > 0.0) {
+        ecef2pos(rtk->rb, pos);
     } else {
         pos[0] = pos[1] = pos[2] = 0.0;
     }
     vt_printf(vt, "%-28s: %.8f,%.8f,%.3f\n", "pos llh (deg,m) base", pos[0] * R2D, pos[1] * R2D, pos[2]);
-    vt_printf(vt, "%-28s: %d\n", "# of average single pos base", nave);
-    vt_printf(vt, "%-28s: %s\n", "ant type rover", rtk.opt.pcvr[0].type);
-    del = rtk.opt.antdel[0];
+    vt_printf(vt, "%-28s: %d\n", "# of average single pos base", data->nave);
+    vt_printf(vt, "%-28s: %s\n", "ant type rover", rtk->opt.pcvr[0].type);
+    del = rtk->opt.antdel[0];
     vt_printf(vt, "%-28s: %.3f %.3f %.3f\n", "ant delta rover", del[0], del[1], del[2]);
-    vt_printf(vt, "%-28s: %s\n", "ant type base", rtk.opt.pcvr[1].type);
-    del = rtk.opt.antdel[1];
+    vt_printf(vt, "%-28s: %s\n", "ant type base", rtk->opt.pcvr[1].type);
+    del = rtk->opt.antdel[1];
     vt_printf(vt, "%-28s: %.3f %.3f %.3f\n", "ant delta base", del[0], del[1], del[2]);
-    ecef2enu(pos, rtk.rb + 3, vel);
+    ecef2enu(pos, rtk->rb + 3, vel);
     vt_printf(vt, "%-28s: %.3f,%.3f,%.3f\n", "vel enu (m/s) base", vel[0], vel[1], vel[2]);
-    if (rtk.opt.mode > 0 && has_x && norm(x3, 3) > 0.0) {
+    if (rtk->opt.mode > 0 && data->has_x && norm(x3, 3) > 0.0) {
         for (i = 0; i < 3; i++) {
-            rr[i] = x3[i] - rtk.rb[i];
+            rr[i] = x3[i] - rtk->rb[i];
         }
         bl1 = norm(rr, 3);
     }
-    if (rtk.opt.mode > 0 && has_xa && norm(xa3, 3) > 0.0) {
+    if (rtk->opt.mode > 0 && data->has_xa && norm(xa3, 3) > 0.0) {
         for (i = 0; i < 3; i++) {
-            rr[i] = xa3[i] - rtk.rb[i];
+            rr[i] = xa3[i] - rtk->rb[i];
         }
         bl2 = norm(rr, 3);
     }
     vt_printf(vt, "%-28s: %.3f\n", "baseline length float (m)", bl1);
     vt_printf(vt, "%-28s: %.3f\n", "baseline length fixed (m)", bl2);
-    vt_printf(vt, "%-28s: %d\n", "monitor port", moniport);
+    vt_printf(vt, "%-28s: %d\n", "monitor port", rcvcmd_monitor_port(cmd));
+    free(data);
 }
 /* print satellite -----------------------------------------------------------*/
 static void prsatellite(vt_t* vt, int sys, int nf) {
-    rtk_t rtk;
+    rcvcmd_satellite_t* data;
+    const rtk_t* rtk;
     double az, el;
     char id[32];
     int i, j, fix, frq[] = {1, 2, 5, 7, 8, 6};
 
     trace(NULL, 4, "prsatellite:\n");
 
-    rtksvrlock(svr);
-    rtk = svr->rtk;
-    rtksvrunlock(svr);
+    if (!(data = (rcvcmd_satellite_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prsatellite: snapshot allocation failed\n");
+        return;
+    }
+    rtk = &data->rtk;
+
+    if (!rcvcmd_read_satellite(cmd, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
+    }
     if (nf <= 0 || nf > NFREQ) {
         nf = NFREQ;
     }
@@ -1077,23 +712,23 @@ static void prsatellite(vt_t* vt, int sys, int nf) {
     vt_printf(vt, "%s\n", ESC_RESET);
 
     for (i = 0; i < MAXSAT; i++) {
-        if (rtk.ssat[i].azel[1] <= 0.0 || !(satsys(i + 1, NULL) & sys)) {
+        if (rtk->ssat[i].azel[1] <= 0.0 || !(satsys(i + 1, NULL) & sys)) {
             continue;
         }
         satno2id(i + 1, id);
-        vt_printf(vt, "%3s %2s", id, rtk.ssat[i].vs ? "OK" : "-");
-        az = rtk.ssat[i].azel[0] * R2D;
+        vt_printf(vt, "%3s %2s", id, rtk->ssat[i].vs ? "OK" : "-");
+        az = rtk->ssat[i].azel[0] * R2D;
         if (az < 0.0) {
             az += 360.0;
         }
-        el = rtk.ssat[i].azel[1] * R2D;
+        el = rtk->ssat[i].azel[1] * R2D;
         vt_printf(vt, " %5.1f %4.1f", az, el);
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, " %2s", rtk.ssat[i].vsat[j] ? "OK" : "-");
+            vt_printf(vt, " %2s", rtk->ssat[i].vsat[j] ? "OK" : "-");
         }
         for (j = 0; j < nf; j++) {
-            fix = rtk.ssat[i].fix[j];
             const char* fix_str;
+            fix = rtk->ssat[i].fix[j];
             if (fix == 1) {
                 fix_str = "FLOAT";
             } else if (fix == 2) {
@@ -1106,45 +741,45 @@ static void prsatellite(vt_t* vt, int sys, int nf) {
             vt_printf(vt, " %5s", fix_str);
         }
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, "%7.3f", rtk.ssat[i].resp[j]);
+            vt_printf(vt, "%7.3f", rtk->ssat[i].resp[j]);
         }
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, "%8.4f", rtk.ssat[i].resc[j]);
+            vt_printf(vt, "%8.4f", rtk->ssat[i].resc[j]);
         }
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, " %4d", rtk.ssat[i].slipc[j]);
+            vt_printf(vt, " %4d", rtk->ssat[i].slipc[j]);
         }
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, " %6d", rtk.ssat[i].lock[j]);
+            vt_printf(vt, " %6d", rtk->ssat[i].lock[j]);
         }
         for (j = 0; j < nf; j++) {
-            vt_printf(vt, " %3d", rtk.ssat[i].rejc[j]);
+            vt_printf(vt, " %3d", rtk->ssat[i].rejc[j]);
         }
         vt_printf(vt, "\n");
     }
+    free(data);
 }
 /* print observation data ----------------------------------------------------*/
 static void probserv(vt_t* vt, int sys, int nf) {
-    obsd_t obs[MAXOBS * 2];
+    rcvcmd_observ_t* data;
+    const obsd_t* obs;
     char tstr[64], id[32];
     int i, j, n = 0;
 
     trace(NULL, 4, "probserv:\n");
 
-    rtksvrlock(svr);
-    for (i = 0; i < svr->obs[0][0].n && n < MAXOBS * 2; i++) {
-        if (!(satsys(svr->obs[0][0].data[i].sat, NULL) & sys)) {
-            continue;
-        }
-        obs[n++] = svr->obs[0][0].data[i];
+    if (!(data = (rcvcmd_observ_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "probserv: snapshot allocation failed\n");
+        return;
     }
-    for (i = 0; i < svr->obs[1][0].n && n < MAXOBS * 2; i++) {
-        if (!(satsys(svr->obs[1][0].data[i].sat, NULL) & sys)) {
-            continue;
-        }
-        obs[n++] = svr->obs[1][0].data[i];
+    obs = data->obs;
+
+    if (!rcvcmd_read_observ(cmd, sys, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
     }
-    rtksvrunlock(svr);
+    n = data->n;
 
     if (nf <= 0 || nf > NFREQ) {
         nf = NFREQ;
@@ -1191,33 +826,35 @@ static void probserv(vt_t* vt, int sys, int nf) {
         }
         vt_printf(vt, "\n");
     }
+    free(data);
 }
 /* print navigation data -----------------------------------------------------*/
 static void prnavidata(vt_t* vt, int sys) {
-    eph_t eph[MAXSAT * 2];
-    geph_t geph[MAXPRNGLO];
-    double ion[8], utc[8];
+    rcvcmd_navidata_t* data;
+    const eph_t* eph;
+    const geph_t* geph;
+    const double *ion, *utc;
     gtime_t time;
     char id[32], s1[64], s2[64], s3[64];
     int i, valid, prn;
 
     trace(NULL, 4, "prnavidata:\n");
 
-    rtksvrlock(svr);
-    time = svr->rtk.sol.time;
-    for (i = 0; i < MAXSAT * 2; i++) {
-        eph[i] = svr->nav.eph[i];
+    if (!(data = (rcvcmd_navidata_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prnavidata: snapshot allocation failed\n");
+        return;
     }
-    for (i = 0; i < MAXPRNGLO; i++) {
-        geph[i] = svr->nav.geph[i];
+    eph = data->eph;
+    geph = data->geph;
+    ion = data->ion;
+    utc = data->utc;
+
+    if (!rcvcmd_read_navidata(cmd, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
     }
-    for (i = 0; i < 8; i++) {
-        ion[i] = svr->nav.ion_gps[i];
-    }
-    for (i = 0; i < 8; i++) {
-        utc[i] = svr->nav.utc_gps[i];
-    }
-    rtksvrunlock(svr);
+    time = data->time;
 
     vt_printf(vt, "\n%s%3s %3s %3s %3s %3s %3s %3s %19s %19s %19s %3s %3s%s\n", ESC_BOLD, "SAT", "S", "IOD", "IOC",
               "FRQ", "A/A", "SVH", "Toe", "Toc", "Ttr/Tof", "L2C", "L2P", ESC_RESET);
@@ -1268,23 +905,28 @@ static void prnavidata(vt_t* vt, int sys) {
     vt_printf(vt, "ION: %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E %9.2E\n", ion[0], ion[1], ion[2], ion[3], ion[4],
               ion[5], ion[6], ion[7]);
     vt_printf(vt, "UTC: %9.2E %9.2E %9.2E %9.2E  LEAPS: %.0f\n", utc[0], utc[1], utc[2], utc[3], utc[4]);
+    free(data);
 }
 /* print error/warning messages ----------------------------------------------*/
-static void prerror(vt_t* vt) {
-    int n;
+static void prerror(vt_t* vt, uint64_t* cursor) {
+    rcvcmd_error_t* data;
 
     trace(NULL, 4, "prerror:\n");
 
-    rtksvrlock(svr);
-    if ((n = svr->rtk.neb) > 0) {
-        svr->rtk.errbuf[n] = '\0';
-        vt_puts(vt, svr->rtk.errbuf);
-        svr->rtk.neb = 0;
+    if (!(data = (rcvcmd_error_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prerror: snapshot allocation failed\n");
+        return;
     }
-    rtksvrunlock(svr);
+
+    rcvcmd_read_errors(cmd, cursor, data);
+    if (data->n > 0) {
+        vt_puts(vt, data->errbuf);
+    }
+    free(data);
 }
 /* print stream --------------------------------------------------------------*/
 static void prstream(vt_t* vt) {
+    rcvcmd_stream_t* data;
     const char* ch[] = {"input1", "input2", "input3", "output1", "output2", "log1", "log2", "log3", "monitor"};
     const char* type[] = {"-",   "serial", "file",     "tcpsvr", "tcpcli", "ntripsvr", "ntripcli",
                           "ftp", "http",   "ntripcas", "udpsvr", "udpcli", ""};
@@ -1292,62 +934,65 @@ static void prstream(vt_t* vt) {
                          "nvs",   "binex", "rt17", "sbf",  "",     "sp3", "",      "",        "",
                          "",      "",      "stat", "l6e",  "clas", "dgs", "qgc"};
     const char* sol[] = {"llh", "xyz", "enu", "nmea", "stat", "-"};
-    stream_t stream[9];
-    uint64_t inb[9], outb[9];
-    int i, format[9] = {0}, inr[9], outr[9];
+    const stream_t* stream;
+    const int* format;
+    int i;
 
     trace(NULL, 4, "prstream:\n");
 
-    rtksvrlock(svr);
-    for (i = 0; i < 8; i++) {
-        stream[i] = svr->stream[i];
+    if (!(data = (rcvcmd_stream_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prstream: snapshot allocation failed\n");
+        return;
     }
-    for (i = 0; i < 3; i++) {
-        format[i] = svr->format[i];
-    }
-    for (i = 3; i < 5; i++) {
-        format[i] = svr->solopt[i - 3].posf;
-    }
-    stream[8] = moni;
-    format[8] = SOLF_LLH;
-    rtksvrunlock(svr);
+    stream = data->stream;
+    format = data->format;
 
-    /* byte counts under the stream lock: they are 64-bit and updated by the
-     * stream's own reader/writer, not under svr->lock (#368) */
-    for (i = 0; i < 8; i++) {
-        strsum(svr->stream + i, inb + i, inr + i, outb + i, outr + i);
+    if (!rcvcmd_read_stream(cmd, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
     }
-    strsum(&moni, inb + 8, inr + 8, outb + 8, outr + 8);
 
     vt_printf(vt, "\n%s%-12s %-8s %-5s %s %10s %7s %10s %7s %-24s %s%s\n", ESC_BOLD, "Stream", "Type", "Fmt", "S",
               "In-byte", "In-bps", "Out-byte", "Out-bps", "Path", "Message", ESC_RESET);
     for (i = 0; i < 9; i++) {
         vt_printf(vt, "%-12s %-8s %-5s %s %10" PRIu64 " %7d %10" PRIu64 " %7d %-24.24s %s\n", ch[i],
                   type[stream[i].type], i < 3 ? fmt[format[i]] : (i < 5 || i == 8 ? sol[format[i]] : "-"),
-                  stream[i].state < 0 ? "E" : (stream[i].state ? "C" : "-"), inb[i], inr[i], outb[i], outr[i],
-                  stream[i].path, stream[i].msg);
+                  stream[i].state < 0 ? "E" : (stream[i].state ? "C" : "-"), stream[i].inb, stream[i].inr,
+                  stream[i].outb, stream[i].outr, stream[i].path, stream[i].msg);
     }
+    free(data);
 }
 /* print ssr correction ------------------------------------------------------*/
 static void prssr(vt_t* vt) {
-    static char buff[128 * MAXSAT];
+    rcvcmd_ssr_t* data;
     gtime_t time;
-    ssr_t ssr[MAXSAT];
+    const ssr_t* ssr;
     int i, valid;
-    char tstr[64], id[32], *p = buff;
+    char tstr[64], id[32];
 
-    rtksvrlock(svr);
-    time = svr->rtk.sol.time;
-    for (i = 0; i < MAXSAT; i++) {
-        ssr[i] = svr->nav.ssr_ch[0][i];
+    if (!(data = (rcvcmd_ssr_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "prssr: snapshot allocation failed\n");
+        return;
     }
-    rtksvrunlock(svr);
+    ssr = data->ssr;
 
-    p += sprintf(p,
-                 "\n%s%3s %3s %3s %3s %3s %19s %6s %6s %6s %6s %6s %6s %8s "
-                 "%6s %6s %6s%s\n",
-                 ESC_BOLD, "SAT", "S", "UDI", "IOD", "URA", "T0", "D0-A", "D0-C", "D0-R", "D1-A", "D1-C", "D1-R", "C0",
-                 "C1", "C2", "C-HR", ESC_RESET);
+    if (!rcvcmd_read_ssr(cmd, data)) {
+        vt_printf(vt, "rtk server busy\n");
+        free(data);
+        return;
+    }
+    time = data->time;
+
+    /* Match the old vt_puts abort at the first failed write. */
+    if (!vt_printf(vt,
+                   "\n%s%3s %3s %3s %3s %3s %19s %6s %6s %6s %6s %6s %6s %8s "
+                   "%6s %6s %6s%s\n",
+                   ESC_BOLD, "SAT", "S", "UDI", "IOD", "URA", "T0", "D0-A", "D0-C", "D0-R", "D1-A", "D1-C", "D1-R",
+                   "C0", "C1", "C2", "C-HR", ESC_RESET)) {
+        free(data);
+        return;
+    }
     for (i = 0; i < MAXSAT; i++) {
         if (!ssr[i].t0[0].time) {
             continue;
@@ -1355,14 +1000,18 @@ static void prssr(vt_t* vt) {
         satno2id(i + 1, id);
         valid = fabs(timediff(time, ssr[i].t0[0])) <= 1800.0;
         time2str(ssr[i].t0[0], tstr, 0);
-        p += sprintf(p,
-                     "%3s %3s %3.0f %3d %3d %19s %6.3f %6.3f %6.3f %6.3f %6.3f "
-                     "%6.3f %8.3f %6.3f %6.4f %6.3f\n",
-                     id, valid ? "OK" : "-", ssr[i].udi[0], ssr[i].iode, ssr[i].ura, tstr, ssr[i].deph[0],
-                     ssr[i].deph[1], ssr[i].deph[2], ssr[i].ddeph[0] * 1E3, ssr[i].ddeph[1] * 1E3,
-                     ssr[i].ddeph[2] * 1E3, ssr[i].dclk[0], ssr[i].dclk[1] * 1E3, ssr[i].dclk[2] * 1E3, ssr[i].hrclk);
+        if (!vt_printf(vt,
+                       "%3s %3s %3.0f %3d %3d %19s %6.3f %6.3f %6.3f %6.3f %6.3f "
+                       "%6.3f %8.3f %6.3f %6.4f %6.3f\n",
+                       id, valid ? "OK" : "-", ssr[i].udi[0], ssr[i].iode, ssr[i].ura, tstr, ssr[i].deph[0],
+                       ssr[i].deph[1], ssr[i].deph[2], ssr[i].ddeph[0] * 1E3, ssr[i].ddeph[1] * 1E3,
+                       ssr[i].ddeph[2] * 1E3, ssr[i].dclk[0], ssr[i].dclk[1] * 1E3, ssr[i].dclk[2] * 1E3,
+                       ssr[i].hrclk)) {
+            free(data);
+            return;
+        }
     }
-    vt_puts(vt, buff);
+    free(data);
 }
 /* parse system option -------------------------------------------------------*/
 static int parse_sysopt(const char* arg) {
@@ -1381,34 +1030,26 @@ static int parse_sysopt(const char* arg) {
     }
     return sys;
 }
-/* start command -------------------------------------------------------------*/
-static void cmd_start(char** args, int narg, vt_t* vt) {
-    trace(NULL, 3, "cmd_start:\n");
+/* start, stop and restart commands ------------------------------------------*/
+static void cmd_lifecycle(vt_t* vt, const char* name, rcvcmd_result_t (*run)(rcvcmd_t*, const rcvcmd_io_t*)) {
+    rcvcmd_io_t io = {vt, console_notice, console_confirm_overwrite};
 
-    if (!startsvr(vt)) {
-        return;
+    trace(NULL, 3, "cmd_%s:\n", name);
+    rcvcmd_result_t result = run(cmd, &io);
+    if (result.kind == RCVCMD_SHUTTING_DOWN) {
+        vt_printf(vt, "rtk server shutting down\n");
+    } else if (result.kind == RCVCMD_BUSY) {
+        vt_printf(vt, "rtk server busy (%s)\n", result.state == RCVCMD_STARTING ? "starting" : "stopping");
+    } else if (result.kind == RCVCMD_ALREADY_RUNNING) {
+        vt_printf(vt, "rtk server start error (server already started)\n");
+    } else if (result.kind == RCVCMD_SUCCESS) {
+        vt_printf(vt, "rtk server %s\n", name);
     }
-    vt_printf(vt, "rtk server start\n");
-}
-/* stop command --------------------------------------------------------------*/
-static void cmd_stop(char** args, int narg, vt_t* vt) {
-    trace(NULL, 3, "cmd_stop:\n");
-
-    stopsvr(vt);
-    vt_printf(vt, "rtk server stop\n");
-}
-/* restart command -----------------------------------------------------------*/
-static void cmd_restart(char** args, int narg, vt_t* vt) {
-    trace(NULL, 3, "cmd_restart:\n");
-
-    stopsvr(vt);
-    if (!startsvr(vt)) {
-        return;
-    }
-    vt_printf(vt, "rtk server restart\n");
 }
 /* solution command ----------------------------------------------------------*/
-static void cmd_solution(char** args, int narg, vt_t* vt) {
+static void cmd_solution(char** args, int narg, con_t* con) {
+    vt_t* vt = con->vt;
+    rcvcmd_solution_t* data;
     int i, cycle = 0;
 
     trace(NULL, 3, "cmd_solution:\n");
@@ -1417,23 +1058,28 @@ static void cmd_solution(char** args, int narg, vt_t* vt) {
         cycle = (int)(atof(args[1]) * 1000.0);
     }
 
+    if (!(data = (rcvcmd_solution_t*)malloc(sizeof(*data)))) {
+        trace(NULL, 2, "cmd_solution: snapshot allocation failed\n");
+        return;
+    }
+
     if (cycle > 0) {
-        svr->nsol = 0;
+        con->solution_cursor = rcvcmd_last_seq(cmd);
     }
 
     while (!vt_chkbrk(vt)) {
-        rtksvrlock(svr);
-        for (i = 0; i < svr->nsol; i++) {
-            prsolution(vt, &svr->solbuf[i], svr->rtk.rb);
+        rcvcmd_read_solutions(cmd, &con->solution_cursor, data);
+        for (i = 0; i < data->nsol; i++) {
+            rcvevent_solution_t* solution = &data->events[i].data.solution;
+            prsolution(vt, solution);
         }
-        svr->nsol = 0;
-        rtksvrunlock(svr);
         if (cycle > 0) {
             sleepms(cycle);
         } else {
-            return;
+            break;
         }
     }
+    free(data);
 }
 /* status command ------------------------------------------------------------*/
 static void cmd_status(char** args, int narg, vt_t* vt) {
@@ -1541,15 +1187,12 @@ static void cmd_navidata(char** args, int narg, vt_t* vt) {
     vt_printf(vt, "\n");
 }
 /* error command -------------------------------------------------------------*/
-static void cmd_error(char** args, int narg, vt_t* vt) {
+static void cmd_error(vt_t* vt) {
+    uint64_t cursor = rcvcmd_last_seq(cmd);
     trace(NULL, 3, "cmd_error:\n");
 
-    rtksvrlock(svr);
-    svr->rtk.neb = 0;
-    rtksvrunlock(svr);
-
     while (!vt_chkbrk(vt)) {
-        prerror(vt);
+        prerror(vt, &cursor);
         sleepms(100);
     }
     vt_printf(vt, "\n");
@@ -1602,46 +1245,50 @@ static void cmd_ssr(char** args, int narg, vt_t* vt) {
 }
 /* option command ------------------------------------------------------------*/
 static void cmd_option(char** args, int narg, vt_t* vt) {
-    char buff[MAXSTR], *p;
-    int i, n;
+    const opt_t* opts[2];
+    char *listing, *p;
+    size_t size = 1;
+    int i, system;
 
     trace(NULL, 3, "cmd_option:\n");
+    opts[0] = rcvcmd_options(cmd, 0);
+    opts[1] = rcvcmd_options(cmd, 1);
 
-    for (i = 0; *rcvopts[i].name; i++) {
-        if (narg >= 2 && !strstr(rcvopts[i].name, args[1])) {
-            continue;
+    /* String values fit MAXSTR; enum values also come from the comments. */
+    for (system = 0; system < 2; system++) {
+        for (i = 0; *opts[system][i].name; i++) {
+            size += MAXSTR + strlen(opts[system][i].name) + 2 * strlen(opts[system][i].comment) + 32;
         }
-        p = buff;
-        p += sprintf(p, "%-18s =", rcvopts[i].name);
-        p += opt2str(rcvopts + i, p);
-        if (*rcvopts[i].comment) {
-            if ((n = (int)(buff + 30 - p)) > 0) {
-                p += sprintf(p, "%*s", n, "");
-            }
-            p += sprintf(p, " # (%s)", rcvopts[i].comment);
-        }
-        vt_printf(vt, "%s%s\n", modflgr[i] ? "*" : " ", buff);
     }
-    for (i = 0; *sysopts[i].name; i++) {
-        if (narg >= 2 && !strstr(sysopts[i].name, args[1])) {
-            continue;
-        }
-        p = buff;
-        p += sprintf(p, "%-18s =", sysopts[i].name);
-        p += opt2str(sysopts + i, p);
-        if (*sysopts[i].comment) {
-            if ((n = (int)(buff + 30 - p)) > 0) {
-                p += sprintf(p, "%*s", n, "");
-            }
-            p += sprintf(p, " # (%s)", sysopts[i].comment);
-        }
-        vt_printf(vt, "%s%s\n", modflgs[i] ? "*" : " ", buff);
+    if (!(listing = (char*)malloc(size))) {
+        trace(NULL, 2, "cmd_option: snapshot allocation failed\n");
+        return;
     }
+
+    rcvcmd_lock_options(cmd);
+    p = listing;
+    *p = '\0';
+    for (system = 0; system < 2; system++) {
+        for (i = 0; *opts[system][i].name; i++) {
+            if (narg >= 2 && !strstr(opts[system][i].name, args[1])) {
+                continue;
+            }
+            *p++ = rcvcmd_option_modified(cmd, system, i) ? '*' : ' ';
+            p += opt2buf(opts[system] + i, p);
+            *p++ = '\n';
+            *p = '\0';
+        }
+    }
+    rcvcmd_unlock_options(cmd);
+
+    vt_puts(vt, listing);
+    free(listing);
 }
 /* set command ---------------------------------------------------------------*/
 static void cmd_set(char** args, int narg, vt_t* vt) {
     opt_t* opt;
-    int* modf;
+    rcvcmd_option_t option;
+    rcvcmd_config_result_t result;
     char buff[MAXSTR];
 
     trace(NULL, 3, "cmd_set:\n");
@@ -1650,15 +1297,16 @@ static void cmd_set(char** args, int narg, vt_t* vt) {
         vt_printf(vt, "specify option type\n");
         return;
     }
-    if ((opt = searchopt(args[1], rcvopts))) {
-        modf = modflgr + (int)(opt - rcvopts);
-    } else if ((opt = searchopt(args[1], sysopts))) {
-        modf = modflgs + (int)(opt - sysopts);
-    } else {
+    if (!rcvcmd_find_option(cmd, args[1], &option)) {
         vt_printf(vt, "no option type: %s\n", args[1]);
         return;
     }
+    opt = option.opt;
     if (narg < 3) {
+        if (!rcvcmd_can_set_option(cmd, &option)) {
+            vt_printf(vt, "option not changed: stop rtk server first\n");
+            return;
+        }
         vt_printf(vt, "%s", opt->name);
         if (*opt->comment) {
             vt_printf(vt, " (%s)", opt->comment);
@@ -1672,15 +1320,18 @@ static void cmd_set(char** args, int narg, vt_t* vt) {
     }
 
     chop(buff);
-    if (!str2opt(opt, buff)) {
+    result = rcvcmd_set_option(cmd, &option, buff);
+    if (result == RCVCMD_CONFIG_REFUSED) {
+        vt_printf(vt, "option not changed: stop rtk server first\n");
+        return;
+    }
+    if (result == RCVCMD_CONFIG_ERROR) {
         vt_printf(vt, "invalid option value: %s %s\n", opt->name, buff);
         return;
     }
-    getsysopts(&prcopt, solopt, &filopt);
 
     vt_printf(vt, "option %s changed.", opt->name);
-    if (strncmp(opt->name, "console", 7)) {
-        *modf = 1;
+    if (rcvcmd_option_requires_restart(&option)) {
         vt_printf(vt, " restart to enable it");
     }
     vt_printf(vt, "\n");
@@ -1688,6 +1339,7 @@ static void cmd_set(char** args, int narg, vt_t* vt) {
 /* load command --------------------------------------------------------------*/
 static void cmd_load(char** args, int narg, vt_t* vt) {
     char file[MAXSTR] = "";
+    rcvcmd_config_result_t result;
 
     trace(NULL, 3, "cmd_load:\n");
 
@@ -1696,14 +1348,12 @@ static void cmd_load(char** args, int narg, vt_t* vt) {
     } else {
         sprintf(file, "%s/%s", OPTSDIR, OPTSFILE);
     }
-    resetsysopts();
-    if (!loadopts(file, sysopts)) {
-        vt_printf(vt, "no options file: %s\n", file);
+    result = rcvcmd_load(cmd, file);
+    if (result == RCVCMD_CONFIG_REFUSED) {
+        vt_printf(vt, "options not loaded: stop rtk server first\n");
         return;
     }
-    getsysopts(&prcopt, solopt, &filopt);
-
-    if (!loadopts(file, rcvopts)) {
+    if (result == RCVCMD_CONFIG_ERROR) {
         vt_printf(vt, "no options file: %s\n", file);
         return;
     }
@@ -1711,9 +1361,7 @@ static void cmd_load(char** args, int narg, vt_t* vt) {
 }
 /* save command --------------------------------------------------------------*/
 static void cmd_save(char** args, int narg, vt_t* vt) {
-    char file[MAXSTR] = "", comment[256], s[64];
-    opt_t* opts;
-    int n1, n2, ret;
+    char file[MAXSTR] = "";
 
     trace(NULL, 3, "cmd_save:\n");
 
@@ -1725,25 +1373,7 @@ static void cmd_save(char** args, int narg, vt_t* vt) {
     if (!confwrite(vt, file)) {
         return;
     }
-    time2str(utc2gpst(timeget()), s, 0);
-    sprintf(comment, "%s options (%s, %s ver.%s)", PRGNAME, s, MRTKLIB_SOFTNAME, MRTKLIB_VERSION_STRING);
-    setsysopts(&prcopt, solopt, &filopt);
-
-    /* rcvopts and sysopts in one table, one write: a TOML file cannot be
-     * appended to (#342) */
-    for (n1 = 0; *rcvopts[n1].name; n1++) {
-    }
-    for (n2 = 0; *sysopts[n2].name; n2++) {
-    }
-    if (!(opts = (opt_t*)calloc(n1 + n2 + 1, sizeof(opt_t)))) {
-        vt_printf(vt, "options save error: %s\n", file);
-        return;
-    }
-    memcpy(opts, rcvopts, n1 * sizeof(opt_t));
-    memcpy(opts + n1, sysopts, (n2 + 1) * sizeof(opt_t)); /* with the terminator */
-    ret = saveopts(file, "w", comment, opts);
-    free(opts);
-    if (!ret) {
+    if (!rcvcmd_save(cmd, file)) {
         vt_printf(vt, "options save error: %s\n", file);
         return;
     }
@@ -1792,12 +1422,12 @@ static void cmd_help(char** args, int narg, vt_t* vt) {
     }
 }
 /* exec command --------------------------------------------------------------*/
-static int cmd_exec(const char* cmd, vt_t* vt) {
+static int cmd_exec(const char* command, vt_t* vt) {
     FILE* fp;
     int ret;
     char buff[MAXSTR];
 
-    if (!(fp = popen(cmd, "r"))) {
+    if (!(fp = popen(command, "r"))) {
         vt_printf(vt, "command exec error\n");
         return -1;
     }
@@ -1819,7 +1449,7 @@ static void* con_thread(void* arg) {
                           "save",     "log",    "help",    "?",        "exit",   "shutdown",  ""};
     con_t* con = (con_t*)arg;
     int i, j, narg;
-    char buff[MAXCMD], *args[MAXARG], *p;
+    char buff[MAXCMD], *args[MAXARG], *p, *save;
 
     trace(NULL, 3, "console_thread:\n");
 
@@ -1846,9 +1476,9 @@ static void* con_thread(void* arg) {
             cmd_exec(buff + 1, con->vt);
             continue;
         }
-        /* parse command */
+        /* parse command (strtok_r: consoles run in parallel threads) */
         narg = 0;
-        for (p = strtok(buff, " \t\n"); p && narg < MAXARG; p = strtok(NULL, " \t\n")) {
+        for (p = strtok_r(buff, " \t\n", &save); p && narg < MAXARG; p = strtok_r(NULL, " \t\n", &save)) {
             args[narg++] = p;
         }
         if (narg == 0) {
@@ -1862,16 +1492,16 @@ static void* con_thread(void* arg) {
         }
         switch (j) {
             case 0:
-                cmd_start(args, narg, con->vt);
+                cmd_lifecycle(con->vt, cmds[j], rcvcmd_start);
                 break;
             case 1:
-                cmd_stop(args, narg, con->vt);
+                cmd_lifecycle(con->vt, cmds[j], rcvcmd_stop);
                 break;
             case 2:
-                cmd_restart(args, narg, con->vt);
+                cmd_lifecycle(con->vt, cmds[j], rcvcmd_restart);
                 break;
             case 3:
-                cmd_solution(args, narg, con->vt);
+                cmd_solution(args, narg, con);
                 break;
             case 4:
                 cmd_status(args, narg, con->vt);
@@ -1892,7 +1522,7 @@ static void* con_thread(void* arg) {
                 cmd_ssr(args, narg, con->vt);
                 break;
             case 10:
-                cmd_error(args, narg, con->vt);
+                cmd_error(con->vt);
                 break;
             case 11:
                 cmd_option(args, narg, con->vt);
@@ -1922,10 +1552,13 @@ static void* con_thread(void* arg) {
                 break;
             case 19: /* shutdown */
                 if (!strcmp(args[0], "shutdown")) {
+                    /* Record after the reply has had time to reach the client:
+                     * main does not wait for console threads once it sees the
+                     * request (same order as the former intflg). */
                     vt_printf(con->vt, "rtk server shutdown ...\n");
                     sleepms(1000);
-                    intflg = 1;
                     atomic_store(&con->state, 0);
+                    request_shutdown();
                 }
                 break;
             default:
@@ -1950,6 +1583,7 @@ static con_t* con_open(vt_t* vt) {
     con->vt = vt;
 
     /* start console thread */
+    con->solution_cursor = rcvcmd_last_seq(cmd);
     atomic_init(&con->state, 1);
     atomic_init(&con->stop, 0);
     con->vt->stop = &con->stop; /* con outlives the vt: con_close() joins before free */
@@ -1995,6 +1629,17 @@ static int open_sock(int port) {
     listen(sock, 5);
     return sock;
 }
+/* Reclaim logged-out sessions without waiting for active clients. */
+static void reap_consoles(con_t** con) {
+    int i;
+    for (i = 1; i < MAXCON; i++) {
+        if (!con[i] || atomic_load(&con[i]->state)) {
+            continue;
+        }
+        con_close(con[i]);
+        con[i] = NULL;
+    }
+}
 /* accept remote console connection ------------------------------------------*/
 static void accept_sock(int ssock, con_t** con) {
     struct timeval tv = {0};
@@ -2010,13 +1655,7 @@ static void accept_sock(int ssock, con_t** con) {
 
     trace(NULL, 4, "accept_sock: ssock=%d\n", ssock);
 
-    for (i = 1; i < MAXCON; i++) {
-        if (!con[i] || atomic_load(&con[i]->state)) {
-            continue;
-        }
-        con_close(con[i]);
-        con[i] = NULL;
-    }
+    reap_consoles(con);
     FD_ZERO(&rs);
     FD_SET(ssock, &rs);
     if (select(ssock + 1, &rs, NULL, NULL, &tv) <= 0) {
@@ -2081,13 +1720,13 @@ static void accept_sock(int ssock, con_t** con) {
  *       Stop RTK server.
  *
  *     restart
- *       Restart RTK server. If the processing options are set, execute the
- *       command to enable the changes.
+ *       Stop and start RTK server. When stopped, start it.
  *
  *     solution [cycle]
- *       Show solutions. Without option, only one solution is shown. With
- *       option, the soluiton is displayed at intervals of cycle (s). To stop
- *       cyclic display, send break (ctr-C).
+ *       Show up to the newest 256 solutions since this console's previous
+ *       solution command in the current run (first time: since connection).
+ *       The last run stays readable until the next start. With cycle (s),
+ *       show new solutions from now on. To stop, send break (ctrl-C).
  *
  *     status [cycle]
  *       Show RTK status. Use option cycle for cyclic display.
@@ -2107,20 +1746,21 @@ static void accept_sock(int ssock, con_t** con) {
  *       Show stream status. Use option cycle for cyclic display.
  *
  *     error
- *       Show error/warning messages. To stop messages, send break (ctr-C).
+ *       Show new RTK/VRS error/warning messages from now on without consuming
+ *       other consoles' messages. To stop, send break (ctrl-C).
  *
  *     option [opt]
  *       Show the values of processing options. Without option, all options are
  *       displayed. With option, only pattern-matched options are displayed.
  *
  *     set opt [val]
- *       Set the value of a processing option to val. With out option val,
- *       prompt message is shown to input the value. The change of the
- *       processing option is not enabled before RTK server is restarted.
+ *       Set an option to val, or prompt for the value if omitted. Stop the
+ *       server first for non-console options; console-* changes are immediate.
+ *       Apply stopped processing-option changes with start or restart.
  *
  *     load [file]
- *       Load processing options from file. Without option, default file
- *       rtkrcv.conf is used. To enable the changes, restart RTK server.
+ *       Load processing options while stopped. Without option, default file
+ *       rtkrcv.conf is used. Apply the changes with start or restart.
  *
  *     save [file]
  *       Save current processing optons to file. Without option, default file
@@ -2138,13 +1778,16 @@ static void accept_sock(int ssock, con_t** con) {
  *       the command.
  *
  *     shutdown
- *       Shutdown RTK server and exit the program.
+ *       Record shutdown after the reply, finish any current transition, then
+ *       stop RTK server and exit. Further start/stop/restart commands are refused.
  *
  *     !command [arg...]
  *       Execute command by the operating system shell. Do not use the
  *       interactive command.
  *
  * Notes
+ *     start/stop/restart report busy while a lifecycle transition is in progress.
+ *     Displays of the server and streams reply busy during a transition.
  *     Short form of a command is allowed. In case of the short form, the
  *     command is distinguished according to header characters.
  *
@@ -2152,12 +1795,15 @@ static void accept_sock(int ssock, con_t** con) {
 int mrtk_run(int argc, char** argv) {
     con_t* con[MAXCON] = {0};
     vt_t* vt;
-    int i, start = 0, port = 0, outstat = 0, trace = 0, sock = 0;
+    int i, start = 0, port = 0, outstat = 0, trace_level = 0, sock = 0, moniport = 0;
     char *dev = "", file[MAXSTR] = "";
     double ee[] = {2000, 12, 31, 23, 59, 59};
-    char staname[32] = "";
+    char staname[32] = "", password[MAXSTR] = "admin";
+    gtime_t rst = {0};
 
     mrtk_ctx_t* ctx;
+
+    atomic_store(&cancel_confirmation, 0);
 
     /* translate --long flags to their -short aliases before parsing */
     mrtk_normalize_args(argc, argv, opt_aliases);
@@ -2176,11 +1822,11 @@ int mrtk_run(int argc, char** argv) {
         } else if (!strcmp(argv[i], "-o") && i + 1 < argc) {
             strcpy(file, argv[++i]);
         } else if (!strcmp(argv[i], "-w") && i + 1 < argc) {
-            strcpy(passwd, argv[++i]);
+            strcpy(password, argv[++i]);
         } else if (!strcmp(argv[i], "-r") && i + 1 < argc) {
             outstat = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-t") && i + 1 < argc) {
-            trace = atoi(argv[++i]);
+            trace_level = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-sta") && i + 1 < argc) {
             strcpy(staname, argv[++i]);
         } else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "-ver")) {
@@ -2200,80 +1846,27 @@ int mrtk_run(int argc, char** argv) {
         fprintf(stderr, "error: MRTKLIB context allocation failed\n");
         return -1;
     }
-    g_mrtk_ctx = ctx;
     g_mrtk_legacy_ctx = mrtk_context_new();
     if (!g_mrtk_legacy_ctx) {
         fprintf(stderr, "error: MRTKLIB legacy context allocation failed\n");
         mrtk_ctx_destroy(ctx);
-        g_mrtk_ctx = NULL;
         return -1;
     }
-
-    if (trace > 0) {
+    g_mrtk_ctx = ctx;
+    if (trace_level > 0) {
         traceopen(ctx, TRACEFILE);
-        tracelevel(ctx, trace);
+        tracelevel(ctx, trace_level);
     }
-    /* rtk server (~51 MB) on the heap, and monitor port */
-    if (!(svr = rtksvrnew())) {
-        fprintf(stderr, "error: rtksvr_t allocation failed\n");
-        traceclose(ctx);
-        mrtk_context_free(g_mrtk_legacy_ctx);
-        g_mrtk_ctx = NULL;
-        mrtk_ctx_destroy(ctx);
-        return -1;
-    }
-    strinit(&moni);
-
-    /* load options file */
-    if (!*file) {
-        sprintf(file, "%s/%s", OPTSDIR, OPTSFILE);
+    if (!(cmd = rcvcmd_create())) {
+        goto fail;
     }
 
-    resetsysopts();
-    if (!loadopts(file, rcvopts) || !loadopts(file, sysopts)) {
-        fprintf(stderr, "no options file: %s. defaults used\n", file);
-    }
-    getsysopts(&prcopt, solopt, &filopt);
-    set_bdsopt(&prcopt, 1);
-
-    if (strlen(svr->nav.biapath) == 0 && strlen(filopt.bia) > 0) {
-        strcpy(svr->nav.biapath, filopt.bia);
-    }
-    if (strlen(svr->nav.fcbpath) == 0 && strlen(filopt.fcb) > 0) {
-        strcpy(svr->nav.fcbpath, filopt.fcb);
-    }
-    if (strlen(staname) > 0) {
-        strncpy(prcopt.staname, staname, sizeof(prcopt.staname));
-    }
-    /* read navigation data */
-    if (!readnav(NAVIFILE, &svr->nav)) {
-        fprintf(stderr, "no navigation data: %s\n", NAVIFILE);
-    }
-    if (outstat > 0) {
-        rtkopenstat(STATFILE, outstat);
-    }
-    /* open monitor port */
-    if (moniport > 0 && !openmoni(moniport)) {
-        fprintf(stderr, "monitor port open error: %d\n", moniport);
-    }
+    rcvcmd_initialize(cmd, file, password, staname, moniport, outstat, rst);
     if (port) {
         /* open socket for remote console */
         if ((sock = open_sock(port)) <= 0) {
             fprintf(stderr, "console open error port=%d\n", port);
-            if (moniport > 0) {
-                closemoni();
-            }
-            if (outstat > 0) {
-                rtkclosestat();
-            }
-            traceclose(ctx);
-            mrtk_context_free(g_mrtk_legacy_ctx);
-            g_mrtk_ctx = NULL;
-            mrtk_ctx_destroy(ctx);
-            rtksvrfree(svr);
-            free(svr);
-            svr = NULL;
-            return -1;
+            goto fail;
         }
     } else {
         /* open device for local console */
@@ -2282,20 +1875,7 @@ int mrtk_run(int argc, char** argv) {
                 vt_close(vt);
             }
             fprintf(stderr, "console open error dev=%s\n", dev);
-            if (moniport > 0) {
-                closemoni();
-            }
-            if (outstat > 0) {
-                rtkclosestat();
-            }
-            traceclose(ctx);
-            mrtk_context_free(g_mrtk_legacy_ctx);
-            g_mrtk_ctx = NULL;
-            mrtk_ctx_destroy(ctx);
-            rtksvrfree(svr);
-            free(svr);
-            svr = NULL;
-            return -1;
+            goto fail;
         }
     }
     signal(SIGINT, sigshut);  /* keyboard interrupt */
@@ -2318,42 +1898,42 @@ int mrtk_run(int argc, char** argv) {
 
     /* start rtk server */
     if (start) {
-        startsvr(NULL);
+        rcvcmd_start(cmd, &process_io);
     }
-    while (!intflg) {
+    while (!intflg && !rcvcmd_shutdown_requested(cmd)) {
         /* accept remote console connection */
         accept_sock(sock, con);
         sleepms(100);
     }
-    /* stop rtk server */
-    stopsvr(NULL);
-
+    if (intflg) {
+        trace(NULL, 3, "sigshut: sig=%d\n", (int)shut_signal);
+    }
+    request_shutdown();
     if (port) {
-        /* close socket for remote console */
+        /* Remote sessions stay open until process exit. */
         close(sock);
     } else {
-        /* close consoles */
-        for (i = 0; i < MAXCON; i++) {
-            con_close(con[i]);
-        }
+        con_close(con[0]);
     }
-    if (moniport > 0) {
-        closemoni();
-    }
-    if (outstat > 0) {
-        rtkclosestat();
-    }
-
-    /* save navigation data */
-    if (!savenav(NAVIFILE, &svr->nav)) {
-        fprintf(stderr, "navigation data save error: %s\n", NAVIFILE);
+    /* stop rtk server */
+    rcvcmd_shutdown(cmd, &process_io);
+    rcvcmd_close(cmd);
+    rcvcmd_save_navigation(cmd);
+    /* No further accept loop will join the console that issued shutdown. */
+    if (port) {
+        reap_consoles(con);
     }
     traceclose(ctx);
+    /* Remote consoles and stream workers may still use the server or trace.
+     * Keep their state and both contexts alive until process exit. */
+    return 0;
+
+fail:
+    rcvcmd_destroy(cmd);
+    traceclose(ctx);
     mrtk_context_free(g_mrtk_legacy_ctx);
+    g_mrtk_legacy_ctx = NULL;
     g_mrtk_ctx = NULL;
     mrtk_ctx_destroy(ctx);
-    rtksvrfree(svr);
-    free(svr);
-    svr = NULL;
-    return 0;
+    return -1;
 }
