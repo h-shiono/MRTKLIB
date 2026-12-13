@@ -968,12 +968,17 @@ add_test(NAME utest_rcvcmd_events_errbuf COMMAND utest_rcvcmd_events errbuf
     ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
 set_tests_properties(utest_rcvcmd_events_errbuf PROPERTIES
     LABELS "utest" TIMEOUT 40 FIXTURES_REQUIRED regression_data)
+# Displays and option changes while a notice or a confirmation holds a transition.
+add_test(NAME utest_rcvcmd_events_holds COMMAND utest_rcvcmd_events holds)
+set_tests_properties(utest_rcvcmd_events_holds PROPERTIES LABELS "utest" TIMEOUT 30)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_definitions(utest_rcvcmd_events PRIVATE RCVCMD_TEST_THREADS)
     target_link_options(utest_rcvcmd_events PRIVATE
-        -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=rtksvrstop)
-    foreach(case close_without_initialize destroy_without_initialize collector_create_failure collector_bounds)
+        -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=rtksvrstop
+        -Wl,--wrap=rtksvrstart -Wl,--wrap=rtksvrlock -Wl,--wrap=rtksvrunlock)
+    foreach(case close_without_initialize destroy_without_initialize collector_create_failure collector_bounds
+            reader_exclusion)
         add_test(NAME utest_rcvcmd_events_${case} COMMAND utest_rcvcmd_events ${case})
         set_tests_properties(utest_rcvcmd_events_${case} PROPERTIES LABELS "utest" TIMEOUT 5)
     endforeach()
@@ -1023,7 +1028,7 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console.py
             $<TARGET_FILE:mrtk> ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
     set_tests_properties(rtkrcv_console PROPERTIES
-        LABELS "console" TIMEOUT 60 FIXTURES_REQUIRED regression_data)
+        LABELS "utest" TIMEOUT 60 FIXTURES_REQUIRED regression_data)
 endif()
 
 set(_COMPARE_POS      ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos.py)

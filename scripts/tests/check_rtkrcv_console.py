@@ -2,6 +2,7 @@
 """Exercise the mrtk run telnet console with two independent clients."""
 
 import argparse
+import os
 import re
 import signal
 import socket
@@ -12,11 +13,15 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from check_rtkrcv_console_slots import CONFIG as NO_INPUT
+from check_rtkrcv_console_slots import free_port
+
 PROMPT = "rtkrcv> "
 TIMEOUT = 10
-PORT = 52008
-SET_REFUSED = "option not changed: stop rtk server first"
-LOAD_REFUSED = "options not loaded: stop rtk server first"
+BUSY = "rtk server busy"
+SET_REFUSED = "option not changed: rtk server busy"
+LOAD_REFUSED = "options not loaded: rtk server busy"
+DISPLAYS = ("status", "satellite", "observ", "navidata -G", "stream", "ssr")
 SOLUTION = re.compile(r"^\d{4}/\d\d/\d\d .* H:\s*(-?\d+\.\d+)", re.M)
 
 
@@ -72,12 +77,13 @@ class Console:
 def server(binary, directory, config):
     (directory / "console.conf").write_text(config)
     errors = directory / "stderr"
+    port = free_port()
     process = None
     with ExitStack() as stack:
         try:
             with errors.open("wb") as log:
                 process = subprocess.Popen(
-                    [binary, "run", "-p", str(PORT), "-w", "", "-t", "2", "-o", "console.conf"],
+                    [binary, "run", "-p", str(port), "-w", "", "-t", "2", "-o", "console.conf"],
                     cwd=directory,
                     stdin=subprocess.DEVNULL,
                     stderr=log,
@@ -86,13 +92,13 @@ def server(binary, directory, config):
             def connect():
                 assert process.poll() is None, "mrtk exited before the console listener opened"
                 try:
-                    return socket.create_connection(("127.0.0.1", PORT), timeout=0.2)
+                    return socket.create_connection(("127.0.0.1", port), timeout=0.2)
                 except ConnectionRefusedError:
                     return False
 
             first = stack.enter_context(wait_for(connect, "console listener did not open"))
             second = stack.enter_context(
-                socket.create_connection(("127.0.0.1", PORT), timeout=TIMEOUT)
+                socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT)
             )
             yield process, Console(first), Console(second)
         except BaseException as error:
@@ -104,6 +110,27 @@ def server(binary, directory, config):
                 if process.poll() is None:
                     process.kill()
                 process.wait(timeout=TIMEOUT)
+
+
+def check_claimed(console, state):
+    """While another console holds a transition, only competing changes are busy."""
+    for command in ("start", "stop", "restart"):
+        assert console.run(command) == f"{BUSY} ({state})"
+    assert console.run("set pos1-elmask") == SET_REFUSED
+    assert console.run("set pos1-elmask 5") == SET_REFUSED
+    assert console.run("load console.conf") == LOAD_REFUSED
+    console.run("set console-soltype deg", "option console-soltype changed.")
+    console.run("solution")
+    console.send("error")
+    console.interrupt()
+
+
+def check_displays(console, available):
+    for command in DISPLAYS:
+        reply = console.run(command)
+        assert (reply == BUSY) != available, (command, reply)
+    if available:
+        assert re.search(r"rtk server state\s*: ", console.run("status"))
 
 
 def shutdown_during_confirmation(binary, directory):
@@ -123,6 +150,8 @@ def shutdown_during_confirmation(binary, directory):
 
         first.send("start")
         assert "overwrite output.pos" in first.until("? (y/n): ")
+        check_displays(other, True)
+        check_claimed(other, "starting")
         other.send("shutdown")
         other.until("rtk server shutdown ...\n")
         # Keep the first connection open without answering the prompt.
@@ -132,11 +161,9 @@ def shutdown_during_confirmation(binary, directory):
 
 def lifecycle(binary, directory):
     directory.mkdir()
-    config = """\
-inpstr1-type = off
-inpstr2-type = off
-inpstr3-type = off
-pos1-posmode = single
+    config = (
+        NO_INPUT
+        + """\
 outstr1-type = file
 outstr1-path = output-%Y.pos
 logstr1-type = file
@@ -144,6 +171,7 @@ logstr1-path = log-%Y.bin
 misc-startcmd = sh hold-start
 misc-stopcmd = sh hold-stop
 """
+    )
     for phase in ("start", "stop"):
         (directory / f"hold-{phase}").write_text(
             f"touch entered-{phase}\n"
@@ -158,25 +186,15 @@ misc-stopcmd = sh hold-stop
         assert first.run("stop") == "rtk server stop"
         first.run("set pos1-elmask 17", "restart to enable it")
 
+        # Start/stop commands and confirmations hold the claim, not the displays.
         def transition(state):
-            for command in ("start", "stop", "restart"):
-                assert other.run(command) == f"rtk server busy ({state})"
-            for command in ("status", "satellite", "observ", "navidata -G", "stream", "ssr"):
-                reply = other.run(command)
-                assert reply == "rtk server busy", (command, reply)
-            assert other.run("solution") == ""
-            other.send("error")
-            other.interrupt()
-
-        def config_refusals():
-            assert other.run("set pos1-elmask") == SET_REFUSED
-            assert other.run("set pos1-elmask 5") == SET_REFUSED
-            assert other.run("load console.conf") == LOAD_REFUSED
+            check_displays(other, True)
+            check_claimed(other, state)
             other.run("option pos1-elmask", "=17")
-            other.run("set console-soltype deg", "option console-soltype changed.")
 
         first.send("start")
         assert "overwrite output-%Y.pos" in first.until("? (y/n): ")
+        transition("starting")
         first.send("y")
         assert "overwrite log-%Y.bin" in first.until("? (y/n): ")
         first.send("n")
@@ -198,19 +216,16 @@ misc-stopcmd = sh hold-stop
         other.send("5")
         assert SET_REFUSED in other.until(PROMPT)
         transition("starting")
-        config_refusals()
         other.run("save staged.toml", "options saved")
         (directory / "release-start").touch()
         assert "rtk server restart" in first.until(PROMPT)
         assert re.search(r"rtk server state\s*: run", other.run("status"))
         assert not other.run("option pos1-elmask").startswith("*")
         assert "server already started" in other.run("start")
-        config_refusals()
 
         first.send("stop")
         wait_for((directory / "entered-stop").exists, "stop command did not run")
         transition("stopping")
-        config_refusals()
         (directory / "release-stop").touch()
         assert "rtk server stop" in first.until(PROMPT)
         assert re.search(r"rtk server state\s*: stop", other.run("status"))
@@ -247,6 +262,53 @@ misc-stopcmd = sh hold-stop
         assert (directory / "rtkrcv.nav").is_file()
         trace = "".join(p.read_text() for p in directory.glob("*.trace"))
         assert trace.count("rtk server start error (server already started)\n") == 1
+
+
+def exclusion(binary, directory):
+    """Displays are busy only while the server opens its streams; options staged
+    while running take effect at restart."""
+    directory.mkdir()
+    fifo = directory / "input.fifo"
+    os.mkfifo(fifo)
+    config = """\
+inpstr1-type = file
+inpstr1-path = input.fifo
+inpstr1-format = ubx
+pos1-posmode = single
+misc-svrcycle = 20
+"""
+
+    def check_running(cycle, mode):
+        status = other.run("status")
+        assert re.search(r"rtk server state\s*: run", status), status
+        assert re.search(rf"processing cycle \(ms\)\s*: {cycle}$", status, re.M), status
+        assert re.search(rf"positioning mode\s*: {mode}$", status, re.M), status
+
+    def held_start(command, reply):
+        # Opening the FIFO for reading blocks inside rtksvrstart() until a writer opens it.
+        first.send(command)
+        wait_for(lambda: other.run("status") == BUSY, "start did not reach the stream open")
+        check_displays(other, False)
+        check_claimed(other, "starting")
+        with fifo.open("wb"):
+            pass
+        assert reply in first.until(PROMPT)
+        check_displays(other, True)
+
+    with server(binary, directory, config) as (process, first, other):
+        first.run("set misc-svrcycle 10", "restart to enable it")
+        held_start("start", "rtk server start")
+        check_running(10, "single")
+        other.run("load console.conf", "options loaded from console.conf. restart to enable them")
+        other.run("set pos1-posmode static", "restart to enable it")
+        assert other.run("option pos1-posmode").startswith("*")
+        check_running(10, "single")
+        held_start("restart", "rtk server restart")
+        check_running(20, "static")
+        assert not other.run("option pos1-posmode", "=static").startswith("*")
+        first.run("stop", "rtk server stop")
+        process.send_signal(signal.SIGUSR2)
+        assert process.wait(timeout=TIMEOUT) == 0
 
 
 def solutions(binary, directory, rover):
@@ -297,6 +359,7 @@ def main():
         root = Path(tmp)
         shutdown_during_confirmation(args.binary.resolve(), root / "confirmation")
         lifecycle(args.binary.resolve(), root / "lifecycle")
+        exclusion(args.binary.resolve(), root / "exclusion")
         solutions(args.binary.resolve(), root / "solutions", args.rover.resolve())
     print("Telnet lifecycle, configuration, and solution checks passed")
 

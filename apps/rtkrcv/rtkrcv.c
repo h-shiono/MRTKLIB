@@ -552,7 +552,7 @@ static void prstatus(vt_t* vt) {
     vt_printf(vt, "\n%s%-28s: %s%s\n", ESC_BOLD, "Parameter", "Value", ESC_RESET);
     sprintf(tmp, "%s version", MRTKLIB_SOFTNAME);
     vt_printf(vt, "%-28s: %s (git %s)\n", tmp, MRTKLIB_VERSION_STRING, mrtklib_git_hash_str);
-    vt_printf(vt, "%-28s: %d\n", "rtk server thread", data->thread);
+    vt_printf(vt, "%-28s: %llu\n", "rtk server thread", data->thread);
     vt_printf(vt, "%-28s: %s\n", "rtk server state", svrstate[data->state]);
     vt_printf(vt, "%-28s: %d\n", "processing cycle (ms)", data->cycle);
     vt_printf(vt, "%-28s: %s\n", "positioning mode",
@@ -1304,7 +1304,7 @@ static void cmd_set(char** args, int narg, vt_t* vt) {
     opt = option.opt;
     if (narg < 3) {
         if (!rcvcmd_can_set_option(cmd, &option)) {
-            vt_printf(vt, "option not changed: stop rtk server first\n");
+            vt_printf(vt, "option not changed: rtk server busy\n");
             return;
         }
         vt_printf(vt, "%s", opt->name);
@@ -1321,8 +1321,9 @@ static void cmd_set(char** args, int narg, vt_t* vt) {
 
     chop(buff);
     result = rcvcmd_set_option(cmd, &option, buff);
+    /* A transition may have begun while the value was typed. */
     if (result == RCVCMD_CONFIG_REFUSED) {
-        vt_printf(vt, "option not changed: stop rtk server first\n");
+        vt_printf(vt, "option not changed: rtk server busy\n");
         return;
     }
     if (result == RCVCMD_CONFIG_ERROR) {
@@ -1350,7 +1351,7 @@ static void cmd_load(char** args, int narg, vt_t* vt) {
     }
     result = rcvcmd_load(cmd, file);
     if (result == RCVCMD_CONFIG_REFUSED) {
-        vt_printf(vt, "options not loaded: stop rtk server first\n");
+        vt_printf(vt, "options not loaded: rtk server busy\n");
         return;
     }
     if (result == RCVCMD_CONFIG_ERROR) {
@@ -1754,13 +1755,14 @@ static void accept_sock(int ssock, con_t** con) {
  *       displayed. With option, only pattern-matched options are displayed.
  *
  *     set opt [val]
- *       Set an option to val, or prompt for the value if omitted. Stop the
- *       server first for non-console options; console-* changes are immediate.
- *       Apply stopped processing-option changes with start or restart.
+ *       Set an option to val, or prompt for the value if omitted. console-*
+ *       changes are immediate. Other changes take effect at the next start or
+ *       restart, and are refused while a start, stop or restart is in progress.
  *
  *     load [file]
- *       Load processing options while stopped. Without option, default file
- *       rtkrcv.conf is used. Apply the changes with start or restart.
+ *       Load processing options. Without option, default file rtkrcv.conf is
+ *       used. The options take effect at the next start or restart. Refused
+ *       while a start, stop or restart is in progress.
  *
  *     save [file]
  *       Save current processing optons to file. Without option, default file
@@ -1787,7 +1789,9 @@ static void accept_sock(int ssock, con_t** con) {
  *
  * Notes
  *     start/stop/restart report busy while a lifecycle transition is in progress.
- *     Displays of the server and streams reply busy during a transition.
+ *     Displays of the server and streams reply busy only while the server itself
+ *     is being started or stopped, not during an overwrite confirmation, a notice
+ *     or misc-startcmd/misc-stopcmd.
  *     Short form of a command is allowed. In case of the short form, the
  *     command is distinguished according to header characters.
  *
@@ -1913,10 +1917,14 @@ int mrtk_run(int argc, char** argv) {
         /* Remote sessions stay open until process exit. */
         close(sock);
     } else {
+        atomic_store(&con[0]->stop, 1);
+    }
+    /* Stop the server before joining the local console, which may be blocked
+     * writing to its terminal or running a !command. */
+    rcvcmd_shutdown(cmd, &process_io);
+    if (!port) {
         con_close(con[0]);
     }
-    /* stop rtk server */
-    rcvcmd_shutdown(cmd, &process_io);
     rcvcmd_close(cmd);
     rcvcmd_save_navigation(cmd);
     /* No further accept loop will join the console that issued shutdown. */

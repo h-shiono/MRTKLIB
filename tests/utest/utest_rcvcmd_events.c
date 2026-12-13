@@ -1,11 +1,13 @@
 /*------------------------------------------------------------------------------
- * Coverage: lifecycle results and event boundaries, notice and trace output,
- * independent solver-message reads, and the collector drain at stop.
+ * Coverage: lifecycle results, status event contents and boundaries, notice and
+ * trace output, independent solver-message reads, the collector drain at stop,
+ * and which readers and option changes a transition refuses at each step.
  *
  * One process runs the cases in order because sysopts permits one instance.
  *----------------------------------------------------------------------------*/
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,14 +38,203 @@ static int start_hook_status, stop_hook_status;
         }                                         \
     } while (0)
 
+/* A callback or wrapped call parks in hold_wait() until the test releases it. */
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int armed, entered, released;
+} hold_t;
+#define HOLD_INIT {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0}
+
+static void hold_arm(hold_t* hold) {
+    pthread_mutex_lock(&hold->lock);
+    hold->armed = 1;
+    hold->entered = hold->released = 0;
+    pthread_mutex_unlock(&hold->lock);
+}
+
+/* Return 1 after waiting, 0 when the hold was not armed. */
+static int hold_wait(hold_t* hold) {
+    pthread_mutex_lock(&hold->lock);
+    if (!hold->armed) {
+        pthread_mutex_unlock(&hold->lock);
+        return 0;
+    }
+    hold->armed = 0;
+    hold->entered = 1;
+    pthread_cond_broadcast(&hold->cond);
+    while (!hold->released) {
+        pthread_cond_wait(&hold->cond, &hold->lock);
+    }
+    pthread_mutex_unlock(&hold->lock);
+    return 1;
+}
+
+static void hold_until_entered(hold_t* hold) {
+    pthread_mutex_lock(&hold->lock);
+    while (!hold->entered) {
+        pthread_cond_wait(&hold->cond, &hold->lock);
+    }
+    pthread_mutex_unlock(&hold->lock);
+}
+
+static int hold_entered(hold_t* hold) {
+    int entered;
+    pthread_mutex_lock(&hold->lock);
+    entered = hold->entered;
+    pthread_mutex_unlock(&hold->lock);
+    return entered;
+}
+
+static void hold_release(hold_t* hold) {
+    pthread_mutex_lock(&hold->lock);
+    hold->released = 1;
+    pthread_cond_broadcast(&hold->cond);
+    pthread_mutex_unlock(&hold->lock);
+}
+
+typedef struct {
+    rcvcmd_t* cmd;
+    const rcvcmd_io_t* io;
+    rcvcmd_result_t (*run)(rcvcmd_t*, const rcvcmd_io_t*);
+    rcvcmd_result_t result;
+    pthread_t thread;
+} transition_t;
+
+static void* run_transition(void* arg) {
+    transition_t* transition = (transition_t*)arg;
+    transition->result = transition->run(transition->cmd, transition->io);
+    return NULL;
+}
+
+static void begin_transition(transition_t* transition, rcvcmd_t* cmd, const rcvcmd_io_t* io,
+                             rcvcmd_result_t (*run)(rcvcmd_t*, const rcvcmd_io_t*)) {
+    transition->cmd = cmd;
+    transition->io = io;
+    transition->run = run;
+    CHECK(pthread_create(&transition->thread, NULL, run_transition, transition) == 0, "transition thread starts");
+}
+
+static rcvcmd_result_t end_transition(transition_t* transition) {
+    CHECK(pthread_join(transition->thread, NULL) == 0, "transition thread joins");
+    return transition->result;
+}
+
+static rcvcmd_status_t status_data;
+static rcvcmd_satellite_t satellite_data;
+static rcvcmd_observ_t observ_data;
+static rcvcmd_navidata_t navidata_data;
+static rcvcmd_ssr_t ssr_data;
+static rcvcmd_stream_t stream_data;
+
+/* Return the number of the six display readers that accepted the request. */
+static int display_readers(rcvcmd_t* cmd) {
+    return rcvcmd_read_status(cmd, &status_data) + rcvcmd_read_satellite(cmd, &satellite_data) +
+           rcvcmd_read_observ(cmd, SYS_ALL, &observ_data) + rcvcmd_read_navidata(cmd, &navidata_data) +
+           rcvcmd_read_ssr(cmd, &ssr_data) + rcvcmd_read_stream(cmd, &stream_data);
+}
+
+static int set_result(rcvcmd_t* cmd, const char* name, const char* value) {
+    rcvcmd_option_t option;
+    if (!rcvcmd_find_option(cmd, name, &option)) return -1;
+    return (int)rcvcmd_set_option(cmd, &option, value);
+}
+
+static int option_marked(rcvcmd_t* cmd, const char* name) {
+    rcvcmd_option_t option;
+    int marked = -1;
+    rcvcmd_lock_options(cmd);
+    if (rcvcmd_find_option(cmd, name, &option)) marked = rcvcmd_option_modified(cmd, option.system, option.index);
+    rcvcmd_unlock_options(cmd);
+    return marked;
+}
+
+/* While a transition holds the claim: competing transitions and non-console
+ * changes are busy without publishing, console options and event reads work. */
+static void check_claimed(rcvcmd_t* cmd, const rcvcmd_io_t* io, rcvcmd_state_t state, const char* config,
+                          const char* step) {
+    char text[160];
+    uint64_t boundary = rcvcmd_last_seq(cmd), cursor = 0;
+    rcvcmd_result_t (*runs[])(rcvcmd_t*, const rcvcmd_io_t*) = {rcvcmd_start, rcvcmd_stop, rcvcmd_restart};
+    int i, busy = 1;
+    for (i = 0; i < 3; i++) {
+        rcvcmd_result_t result = runs[i](cmd, io);
+        busy = busy && result.kind == RCVCMD_BUSY && result.state == state && result.seq == boundary;
+    }
+    snprintf(text, sizeof(text), "%s: competing transitions are busy and publish nothing", step);
+    CHECK(busy && rcvcmd_last_seq(cmd) == boundary, text);
+    snprintf(text, sizeof(text), "%s: processing options and load are refused", step);
+    CHECK(set_result(cmd, "pos1-elmask", "25") == RCVCMD_CONFIG_REFUSED &&
+              rcvcmd_load(cmd, config) == RCVCMD_CONFIG_REFUSED,
+          text);
+    snprintf(text, sizeof(text), "%s: console options and event reads stay available", step);
+    CHECK(set_result(cmd, "console-soltype", "deg") == RCVCMD_CONFIG_SUCCESS &&
+              set_result(cmd, "console-soltype", "dms") == RCVCMD_CONFIG_SUCCESS &&
+              rcvcmd_read_errors(cmd, &cursor, &errors) >= 0 && cursor == boundary,
+          text);
+}
+
+#define STATUS(state, reason, error) {RCVCMD_##state, RCVCMD_STOP_##reason, RCVCMD_START_ERROR_##error}
+
+/* Check the status events after *cursor in order: state, stop reason, last error. */
+static void check_status_events(rcvcmd_t* cmd, uint64_t* cursor, const int (*expected)[3], int n, const char* msg) {
+    rcvevent_t events[8];
+    int i, got = rcvcmd_read_status_events(cmd, cursor, events, 8), same = got == n;
+    for (i = 0; same && i < n; i++) {
+        const rcvevent_status_t* status = &events[i].data.status;
+        same = status->state == expected[i][0] && status->stop_reason == expected[i][1] &&
+               status->last_error == expected[i][2];
+    }
+    CHECK(same, msg);
+}
+
 #ifdef RCVCMD_TEST_THREADS
 #include <errno.h>
 
-static int fail_thread_create, collector_joinable, collector_joined, create_calls, join_calls, inject_at_stop;
+static int fail_thread_create, collector_joinable, collector_joined, inject_at_stop;
+static atomic_int create_calls, join_calls; /* the server and test threads also create and join */
 static pthread_t collector_thread;
+static hold_t start_hold = HOLD_INIT, stop_hold = HOLD_INIT, reader_hold = HOLD_INIT;
+static int fail_server_start;
+static atomic_int reader_done, reader_done_before_start;
 int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int __real_pthread_join(pthread_t, void**);
 void __real_rtksvrstop(rtksvr_t*, char**);
+int __real_rtksvrstart(rtksvr_t*, int, int, int*, char**, int*, int, char**, char**, char**, int, int, const double*,
+                       prcopt_t*, solopt_t*, stream_t*, gtime_t, char*);
+void __real_rtksvrlock(rtksvr_t*);
+void __real_rtksvrunlock(rtksvr_t*);
+static _Thread_local int held_reader;
+
+/* Only the command layer and this file reach the wrappers; the server thread
+ * locks inside mrtk_rtksvr.c. reader_hold parks the first reader that locks,
+ * and reader_done marks its unlock, which comes before its end_read(). */
+void __wrap_rtksvrlock(rtksvr_t* svr) {
+    held_reader = hold_wait(&reader_hold);
+    __real_rtksvrlock(svr);
+}
+
+void __wrap_rtksvrunlock(rtksvr_t* svr) {
+    __real_rtksvrunlock(svr);
+    if (held_reader) {
+        held_reader = 0;
+        atomic_store(&reader_done, 1);
+    }
+}
+
+int __wrap_rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char** paths, int* formats, int navsel,
+                       char** cmds, char** cmds_periodic, char** rcvopts, int nmeacycle, int nmeareq,
+                       const double* nmeapos, prcopt_t* prcopt, solopt_t* solopt, stream_t* moni, gtime_t rst,
+                       char* errmsg) {
+    atomic_store(&reader_done_before_start, atomic_load(&reader_done));
+    hold_wait(&start_hold);
+    if (fail_server_start) {
+        strcpy(errmsg, "injected start failure");
+        return 0;
+    }
+    return __real_rtksvrstart(svr, cycle, buffsize, strs, paths, formats, navsel, cmds, cmds_periodic, rcvopts,
+                              nmeacycle, nmeareq, nmeapos, prcopt, solopt, moni, rst, errmsg);
+}
 
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*run)(void*), void* arg) {
     int result;
@@ -73,6 +264,7 @@ int __wrap_pthread_join(pthread_t thread, void** result) {
 }
 
 void __wrap_rtksvrstop(rtksvr_t* svr, char** commands) {
+    hold_wait(&stop_hold);
     __real_rtksvrstop(svr, commands);
     if (!inject_at_stop) return;
 
@@ -150,10 +342,7 @@ static int overwrite(void* arg, const char* path) {
 }
 
 static void set_option(rcvcmd_t* cmd, const char* name, const char* value) {
-    rcvcmd_option_t option;
-    int found = rcvcmd_find_option(cmd, name, &option);
-    CHECK(found, "option exists");
-    if (found) CHECK(rcvcmd_set_option(cmd, &option, value) == RCVCMD_CONFIG_SUCCESS, "set option");
+    CHECK(set_result(cmd, name, value) == RCVCMD_CONFIG_SUCCESS, "set option");
 }
 
 static void destroy_context(rcvcmd_t* cmd, mrtk_ctx_t* ctx) {
@@ -377,6 +566,147 @@ static void collector_bounds(rcvcmd_t* cmd, mrtk_ctx_t* ctx) {
 }
 #endif
 
+static hold_t notice_hold = HOLD_INIT, confirm_hold = HOLD_INIT;
+static rcvcmd_notice_code_t held_notice;
+
+static void holding_notice(void* arg, const rcvcmd_notice_t* value) {
+    (void)arg;
+    if (value->code == held_notice) hold_wait(&notice_hold);
+}
+
+static int holding_confirm(void* arg, const char* path) {
+    (void)arg;
+    (void)path;
+    hold_wait(&confirm_hold);
+    return 1;
+}
+
+/* Display readers stay available while a transition waits for a notice to be
+ * written or an overwrite to be confirmed; options staged while running wait
+ * for the next start. */
+static void callback_holds(rcvcmd_t* cmd, const char* config) {
+    const rcvcmd_io_t output = {cmd, holding_notice, holding_confirm};
+    transition_t transition;
+    uint64_t cursor;
+    FILE* fp = fopen("hold.pos", "w");
+    CHECK(fp != NULL && fclose(fp) == 0, "create output fixture");
+    set_option(cmd, "outstr1-type", "file");
+    set_option(cmd, "outstr1-path", "hold.pos");
+    set_option(cmd, "file-cmdfile1", "missing.cmd");
+    CHECK(display_readers(cmd) == 6, "displays read a stopped server");
+
+    held_notice = RCVCMD_NOTICE_NO_COMMAND_FILE;
+    hold_arm(&notice_hold);
+    hold_arm(&confirm_hold);
+    begin_transition(&transition, cmd, &output, rcvcmd_start);
+    hold_until_entered(&notice_hold);
+    CHECK(display_readers(cmd) == 6, "displays stay available while a start notice is written");
+    check_claimed(cmd, &output, RCVCMD_STARTING, config, "start notice");
+    hold_release(&notice_hold);
+    hold_until_entered(&confirm_hold);
+    CHECK(display_readers(cmd) == 6, "displays stay available during the overwrite confirmation");
+    check_claimed(cmd, &output, RCVCMD_STARTING, config, "overwrite confirmation");
+    hold_release(&confirm_hold);
+    CHECK(end_transition(&transition).kind == RCVCMD_SUCCESS, "held start succeeds");
+    CHECK(display_readers(cmd) == 6, "displays read a running server");
+
+    CHECK(set_result(cmd, "pos1-elmask", "20") == RCVCMD_CONFIG_SUCCESS && option_marked(cmd, "pos1-elmask") == 1,
+          "a processing option changes while running and waits for the next start");
+    CHECK(rcvcmd_load(cmd, config) == RCVCMD_CONFIG_SUCCESS, "options load while running");
+    CHECK(set_result(cmd, "pos1-elmask", "20") == RCVCMD_CONFIG_SUCCESS, "set after load while running");
+    CHECK(rcvcmd_restart(cmd, &output).kind == RCVCMD_SUCCESS && option_marked(cmd, "pos1-elmask") == 0,
+          "restart takes the staged option into the run");
+
+    set_option(cmd, "outstr1-type", "off");
+    set_option(cmd, "file-cmdfile1", "missing.cmd");
+    CHECK(rcvcmd_restart(cmd, &output).kind == RCVCMD_SUCCESS, "restart with a command file notice");
+    held_notice = RCVCMD_NOTICE_SERVER_STOPPED;
+    hold_arm(&notice_hold);
+    cursor = rcvcmd_last_seq(cmd);
+    begin_transition(&transition, cmd, &output, rcvcmd_stop);
+    hold_until_entered(&notice_hold);
+    CHECK(display_readers(cmd) == 6, "displays stay available while the stop notice is written");
+    check_claimed(cmd, &output, RCVCMD_STOPPING, config, "stop notice");
+    hold_release(&notice_hold);
+    CHECK(end_transition(&transition).kind == RCVCMD_SUCCESS, "held stop succeeds");
+    {
+        const int stopped[][3] = {STATUS(STOPPING, REQUEST, NONE), STATUS(STOPPED, REQUEST, NONE)};
+        check_status_events(cmd, &cursor, stopped, 2, "held stop publishes stopping and stopped");
+    }
+    set_option(cmd, "file-cmdfile1", "");
+    CHECK(unlink("hold.pos") == 0, "remove output fixture");
+}
+
+#ifdef RCVCMD_TEST_THREADS
+static void* read_held_status(void* arg) { return (void*)(intptr_t)rcvcmd_read_status((rcvcmd_t*)arg, &status_data); }
+
+/* The transition refuses new readers, waits for the reader in progress, and only
+ * then starts or stops the server; a failed start releases the readers. */
+static void reader_exclusion(rcvcmd_t* cmd, const char* config) {
+    const rcvcmd_io_t output = {cmd, quiet_notice, overwrite};
+    transition_t transition;
+    pthread_t reader;
+    void* accepted = NULL;
+    uint64_t cursor, claim, last;
+    int refused, waited;
+
+    hold_arm(&reader_hold);
+    CHECK(pthread_create(&reader, NULL, read_held_status, cmd) == 0, "reader thread starts");
+    hold_until_entered(&reader_hold);
+    hold_arm(&start_hold);
+    cursor = rcvcmd_last_seq(cmd);
+    begin_transition(&transition, cmd, &output, rcvcmd_start);
+    for (refused = waited = 0; !refused && waited < 5000; waited += 10) {
+        refused = display_readers(cmd) == 0;
+        if (!refused) sleepms(10);
+    }
+    CHECK(refused, "new readers are refused once the start needs the server");
+    sleepms(100);
+    CHECK(!hold_entered(&start_hold), "the start waits for the reader in progress");
+    hold_release(&reader_hold);
+    CHECK(pthread_join(reader, &accepted) == 0 && accepted == (void*)1, "the reader in progress completes");
+    hold_until_entered(&start_hold);
+    CHECK(atomic_load(&reader_done_before_start), "the server starts after the reader finished");
+    CHECK(display_readers(cmd) == 0, "displays are busy while the server starts");
+    check_claimed(cmd, &output, RCVCMD_STARTING, config, "server start");
+    hold_release(&start_hold);
+    CHECK(end_transition(&transition).kind == RCVCMD_SUCCESS, "held server start succeeds");
+    CHECK(display_readers(cmd) == 6, "displays return after the start");
+
+    hold_arm(&stop_hold);
+    inject_at_stop = 1;
+    begin_transition(&transition, cmd, &output, rcvcmd_stop);
+    hold_until_entered(&stop_hold);
+    CHECK(display_readers(cmd) == 0, "displays are busy while the server stops");
+    check_claimed(cmd, &output, RCVCMD_STOPPING, config, "server stop");
+    hold_release(&stop_hold);
+    CHECK(end_transition(&transition).kind == RCVCMD_SUCCESS, "held server stop succeeds");
+    inject_at_stop = 0;
+    CHECK(display_readers(cmd) == 6, "displays return after the stop");
+    {
+        rcvevent_t events[8];
+        const int expected[][3] = {STATUS(STARTING, NONE, NONE), STATUS(RUNNING, NONE, NONE),
+                                   STATUS(STOPPING, REQUEST, NONE), STATUS(STOPPED, REQUEST, NONE)};
+        last = rcvcmd_last_seq(cmd);
+        claim = cursor;
+        CHECK(rcvcmd_read_status_events(cmd, &claim, events, 8) == 4 && events[3].seq == last &&
+                  events[3].seq > events[2].seq + 1,
+              "events collected at stop come between stopping and stopped");
+        check_status_events(cmd, &cursor, expected, 4, "held start and stop publish their states in order");
+    }
+
+    fail_server_start = 1;
+    CHECK(rcvcmd_start(cmd, &output).kind == RCVCMD_START_FAILED, "injected server start failure");
+    fail_server_start = 0;
+    CHECK(display_readers(cmd) == 6, "a failed server start releases the readers");
+    {
+        const int expected[][3] = {STATUS(STARTING, NONE, NONE), STATUS(STOPPED, ERROR, SERVER)};
+        check_status_events(cmd, &cursor, expected, 2, "failed server start publishes its error");
+    }
+    printf("reader_exclusion: %s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
+}
+#endif
+
 int main(int argc, char** argv) {
     char directory[] = "utest_rcvcmd_events_XXXXXX";
     char config[1024] = "events.conf";
@@ -385,20 +715,26 @@ int main(int argc, char** argv) {
     rcvcmd_t* cmd;
     mrtk_ctx_t* ctx;
     rcvcmd_result_t result;
-    rcvcmd_option_t input_path;
-    uint64_t cursor, other, last;
+    uint64_t cursor, other, last, status_cursor = 0;
+    const int start_events[][3] = {STATUS(STARTING, NONE, NONE), STATUS(RUNNING, NONE, NONE)};
+    const int stop_events[][3] = {STATUS(STOPPING, REQUEST, NONE), STATUS(STOPPED, REQUEST, NONE)};
+    const int restart_events[][3] = {STATUS(STOPPING, REQUEST, NONE), STATUS(STOPPED, REQUEST, NONE),
+                                     STATUS(STARTING, NONE, NONE), STATUS(RUNNING, NONE, NONE)};
+    const int correction_events[][3] = {STATUS(STARTING, NONE, NONE), STATUS(STOPPED, ERROR, CORRECTION)};
+    const int server_events[][3] = {STATUS(STARTING, NONE, NONE), STATUS(STOPPED, ERROR, SERVER)};
     gtime_t rst = {0};
     double geoid_pos[2] = {30.0 * D2R, 0.0}, embedded_height;
-    int bounds = 0;
+    int bounds = 0, exclusion = 0, holds = argc == 2 && !strcmp(argv[1], "holds");
 
 #ifdef RCVCMD_TEST_THREADS
     bounds = argc == 2 && !strcmp(argv[1], "collector_bounds");
-    if (argc == 2 && !bounds) {
+    exclusion = argc == 2 && !strcmp(argv[1], "reader_exclusion");
+    if (argc == 2 && !bounds && !exclusion && !holds) {
         free(original);
         return resource_case(argv[1]);
     }
 #endif
-    if (!bounds && argc != 1 && (argc != 3 || strcmp(argv[1], "errbuf"))) return 1;
+    if (!bounds && !exclusion && !holds && argc != 1 && (argc != 3 || strcmp(argv[1], "errbuf"))) return 1;
     if (!original || !mkdtemp(directory) || chdir(directory)) return 1;
     fp = fopen(config, "w");
     if (!fp) return 1;
@@ -423,7 +759,17 @@ int main(int argc, char** argv) {
         destroy_context(cmd, ctx);
         goto cleanup_files;
     }
+    if (exclusion) {
+        reader_exclusion(cmd, config);
+        destroy_context(cmd, ctx);
+        goto cleanup_files;
+    }
 #endif
+    if (holds) {
+        callback_holds(cmd, config);
+        destroy_context(cmd, ctx);
+        goto cleanup_files;
+    }
     if (argc == 3) {
         errbuf_checks(cmd, argv[2]);
         destroy_context(cmd, ctx);
@@ -440,6 +786,7 @@ int main(int argc, char** argv) {
     CHECK(result.kind == RCVCMD_SUCCESS && result.state == RCVCMD_RUNNING && result.seq == 1,
           "start result carries claim seq");
     CHECK(rcvcmd_last_seq(cmd) == 2, "start publishes starting and running");
+    check_status_events(cmd, &status_cursor, start_events, 2, "first start has no stop reason or error");
     result = rcvcmd_start(cmd, &io);
     CHECK(result.kind == RCVCMD_ALREADY_RUNNING && result.seq == 2 && rcvcmd_last_seq(cmd) == 2,
           "already running publishes nothing");
@@ -455,9 +802,11 @@ int main(int argc, char** argv) {
     result = rcvcmd_restart(cmd, &io);
     CHECK(result.kind == RCVCMD_SUCCESS && result.seq == 3, "restart claim seq");
     CHECK(rcvcmd_last_seq(cmd) == 6, "restart publishes four states");
+    check_status_events(cmd, &status_cursor, restart_events, 4, "restart clears the stop reason before starting");
     result = rcvcmd_stop(cmd, &io);
     CHECK(result.kind == RCVCMD_SUCCESS && result.seq == 7, "stop claim seq");
     CHECK(rcvcmd_last_seq(cmd) == 8, "stop publishes stopping and stopped");
+    check_status_events(cmd, &status_cursor, stop_events, 2, "stop reports a requested stop");
     result = rcvcmd_stop(cmd, &io);
     CHECK(result.kind == RCVCMD_SUCCESS && result.seq == 8 && rcvcmd_last_seq(cmd) == 8,
           "second stop publishes nothing");
@@ -466,6 +815,7 @@ int main(int argc, char** argv) {
     result = rcvcmd_start(cmd, &io);
     CHECK(result.kind == RCVCMD_START_FAILED && result.seq == 9, "failed start returns claim seq");
     CHECK(rcvcmd_last_seq(cmd) == 10, "failed start publishes only two states");
+    check_status_events(cmd, &status_cursor, correction_events, 2, "start after a stop clears the stop reason");
     cursor = 8;
     CHECK(rcvcmd_read_errors(cmd, &cursor, &errors) == 0 && cursor == 10,
           "start notices do not become solver messages");
@@ -485,15 +835,13 @@ int main(int argc, char** argv) {
     closegeoid();
     set_option(cmd, "out-geoid", "gsi2000");
     set_option(cmd, "file-geoidfile", "empty-geoid.dat");
-    result = rcvcmd_start(cmd, &io);
+    /* Restart while stopped starts, after the previous failure. */
+    result = rcvcmd_restart(cmd, &io);
     CHECK(result.kind == RCVCMD_START_FAILED && result.seq == 11, "stream failure claim seq");
-    rcvcmd_lock_options(cmd);
-    CHECK(rcvcmd_find_option(cmd, "inpstr1-path", &input_path) &&
-              rcvcmd_option_modified(cmd, input_path.system, input_path.index),
-          "a failed stream open retains the staged option mark");
-    rcvcmd_unlock_options(cmd);
+    CHECK(option_marked(cmd, "inpstr1-path") == 1, "a failed stream open retains the staged option mark");
     CHECK(geoidh(geoid_pos) == embedded_height, "failed server start restores embedded geoid");
     CHECK(rcvcmd_last_seq(cmd) == 12, "stream failure publishes only two states");
+    check_status_events(cmd, &status_cursor, server_events, 2, "restart after a failure starts without its error");
     set_option(cmd, "out-geoid", "internal");
     set_option(cmd, "file-geoidfile", "");
     CHECK(unlink("empty-geoid.dat") == 0, "temporary geoid probe cleanup");
@@ -505,6 +853,7 @@ int main(int argc, char** argv) {
           "recover after start failure despite failed start command");
     CHECK(rcvcmd_last_seq(cmd) == 14 && start_command_notices == 1,
           "recovery replies with the start command notice without publishing a solver message");
+    check_status_events(cmd, &status_cursor, start_events, 2, "recovery runs without the previous error");
     result = rcvcmd_stop(cmd, &io);
     CHECK(result.kind == RCVCMD_SUCCESS && result.state == RCVCMD_STOPPED && result.seq == 15,
           "stop succeeds despite signaled stop command");

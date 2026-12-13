@@ -18,6 +18,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,7 +84,8 @@ struct rcvcmd {
     pthread_mutex_t publish_lock;
     pthread_cond_t publish_cond;
     rcvcmd_lifecycle_t lifecycle; /* STARTING/STOPPING: a transition holds the server */
-    int readers;
+    int exclusive;                /* a transition starts or stops the server: readers are refused */
+    int readers;                  /* display readers and the collector pass in progress */
     int shutdown_requested;
     rcvevent_ring_t events;
     rcvcmd_staging_t* staging;
@@ -380,7 +382,7 @@ rcvcmd_t* rcvcmd_create(void) {
     instance.solution_start_seq = 0;
     clear_run_solution(&instance);
     memset(&instance.lifecycle, 0, sizeof(instance.lifecycle));
-    instance.readers = instance.shutdown_requested = 0;
+    instance.exclusive = instance.readers = instance.shutdown_requested = 0;
     if (pthread_create(&instance.collector, NULL, collect_thread, &instance)) {
         fprintf(stderr, "event collector thread create error\n");
         rcvcmd_destroy(&instance);
@@ -531,12 +533,19 @@ int rcvcmd_find_option(rcvcmd_t* cmd, const char* name, rcvcmd_option_t* option)
     return 1;
 }
 
-static int configuration_stopped(rcvcmd_t* cmd) {
-    int stopped;
+/* Under the publish lock. Restart passes through STOPPED without releasing it. */
+static int in_transition(const rcvcmd_t* cmd) {
+    return cmd->lifecycle.state == RCVCMD_STARTING || cmd->lifecycle.state == RCVCMD_STOPPING;
+}
+
+/* A running server reads only run_settings, so changes wait for the next start.
+ * A transition copies the settings and then clears the marks of that copy. */
+static int configuration_allowed(rcvcmd_t* cmd) {
+    int allowed;
     pthread_mutex_lock(&cmd->publish_lock);
-    stopped = cmd->lifecycle.state == RCVCMD_STOPPED;
+    allowed = !in_transition(cmd);
     pthread_mutex_unlock(&cmd->publish_lock);
-    return stopped;
+    return allowed;
 }
 
 int rcvcmd_option_requires_restart(const rcvcmd_option_t* option) {
@@ -544,15 +553,15 @@ int rcvcmd_option_requires_restart(const rcvcmd_option_t* option) {
 }
 
 int rcvcmd_can_set_option(rcvcmd_t* cmd, const rcvcmd_option_t* option) {
-    return !rcvcmd_option_requires_restart(option) || configuration_stopped(cmd);
+    return !rcvcmd_option_requires_restart(option) || configuration_allowed(cmd);
 }
 
 static int begin_configuration_change(rcvcmd_t* cmd) {
-    if (!configuration_stopped(cmd)) {
+    if (!configuration_allowed(cmd)) {
         return 0;
     }
     pthread_mutex_lock(&cmd->config_lock);
-    if (!configuration_stopped(cmd)) {
+    if (!configuration_allowed(cmd)) {
         pthread_mutex_unlock(&cmd->config_lock);
         return 0;
     }
@@ -746,6 +755,26 @@ static void trace_start_error(const char* text) {
     }
 }
 
+/* Readers copy server data under rtksvrlock, but rtksvrstart() reinitializes
+ * rtk, formats and streams without it, and the thread that rtksvrstop() joins
+ * closes the streams and frees the decoders on its way out. Refuse new readers,
+ * then wait for those already counted, including a collector pass. Only the
+ * transition that holds the claim calls this, and never around a callback. */
+static void begin_exclusive(rcvcmd_t* cmd) {
+    pthread_mutex_lock(&cmd->publish_lock);
+    cmd->exclusive = 1;
+    while (cmd->readers) {
+        pthread_cond_wait(&cmd->publish_cond, &cmd->publish_lock);
+    }
+    pthread_mutex_unlock(&cmd->publish_lock);
+}
+
+static void end_exclusive(rcvcmd_t* cmd) {
+    pthread_mutex_lock(&cmd->publish_lock);
+    cmd->exclusive = 0;
+    pthread_mutex_unlock(&cmd->publish_lock);
+}
+
 /* start rtk server ----------------------------------------------------------*/
 static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
     rtksvr_t* svr = cmd->svr;
@@ -847,9 +876,12 @@ static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
     settings->solopt[1].posf = settings->strfmt[4];
 
     /* start rtk server */
-    if (!rtksvrstart(svr, settings->svrcycle, settings->buffsize, settings->strtype, paths, settings->strfmt,
-                     settings->navmsgsel, cmds, cmds_periodic, ropts, settings->nmeacycle, settings->nmeareq, npos,
-                     &settings->prcopt, settings->solopt, &cmd->moni, settings->rst, errmsg)) {
+    begin_exclusive(cmd);
+    ret = rtksvrstart(svr, settings->svrcycle, settings->buffsize, settings->strtype, paths, settings->strfmt,
+                      settings->navmsgsel, cmds, cmds_periodic, ropts, settings->nmeacycle, settings->nmeareq, npos,
+                      &settings->prcopt, settings->solopt, &cmd->moni, settings->rst, errmsg);
+    end_exclusive(cmd);
+    if (!ret) {
         fprintf(stderr, "rtk server start error: %s\n", errmsg);
         if (cmd->run_geoid > 0) {
             closegeoid();
@@ -859,7 +891,7 @@ static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
         return RCVCMD_START_ERROR_SERVER;
     }
     /* load CLAS auxiliary files after server start.
-     * lock to avoid racing with the rtksvr thread */
+     * lock to avoid racing with the rtksvr thread and readers */
     if (svr->clas) {
         rtksvrlock(svr);
         /* grid definition file */
@@ -914,11 +946,13 @@ static void stop_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
             cmds[i] = s[i];
         }
     }
-    /* stop rtk server */
+    /* stop rtk server, then publish what it buffered before STOPPED */
+    begin_exclusive(cmd);
     rtksvrstop(svr, cmds);
     collect_events(cmd);
     pthread_mutex_lock(&cmd->publish_lock);
     publish_collected(cmd);
+    cmd->exclusive = 0;
     pthread_mutex_unlock(&cmd->publish_lock);
 
     /* execute stop command */
@@ -934,9 +968,15 @@ static void stop_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
 
 typedef enum { LIFECYCLE_START, LIFECYCLE_STOP, LIFECYCLE_RESTART, LIFECYCLE_SHUTDOWN } lifecycle_operation_t;
 
-/* Under the publish lock. Restart passes through STOPPED without releasing it. */
-static int in_transition(const rcvcmd_t* cmd) {
-    return cmd->lifecycle.state == RCVCMD_STARTING || cmd->lifecycle.state == RCVCMD_STOPPING;
+/* Under the publish lock. A new run starts without the previous run's outcome.
+ * The collector does not run outside RUNNING, so the claim owns its staging. */
+static uint64_t begin_starting(rcvcmd_t* cmd) {
+    cmd->lifecycle.state = RCVCMD_STARTING;
+    cmd->lifecycle.stop_reason = RCVCMD_STOP_NONE;
+    cmd->lifecycle.last_error = RCVCMD_START_ERROR_NONE;
+    clear_run_solution(cmd);
+    cmd->solution_start_seq = publish_status(cmd);
+    return cmd->solution_start_seq;
 }
 
 static rcvcmd_result_t run_lifecycle(rcvcmd_t* cmd, const rcvcmd_io_t* io, lifecycle_operation_t operation) {
@@ -958,17 +998,16 @@ static rcvcmd_result_t run_lifecycle(rcvcmd_t* cmd, const rcvcmd_io_t* io, lifec
     } else if (operation == LIFECYCLE_START && cmd->lifecycle.state == RCVCMD_RUNNING) {
         result.kind = RCVCMD_ALREADY_RUNNING;
     } else if (start || cmd->lifecycle.state == RCVCMD_RUNNING) {
+        /* The claim makes competing transitions and option changes busy. Readers
+         * stay available until start_server() or stop_server() needs the server. */
         stop = cmd->lifecycle.state == RCVCMD_RUNNING && operation != LIFECYCLE_START;
-        cmd->lifecycle.state = stop ? RCVCMD_STOPPING : RCVCMD_STARTING;
         if (stop) {
+            cmd->lifecycle.state = RCVCMD_STOPPING;
             cmd->lifecycle.stop_reason = RCVCMD_STOP_REQUEST;
+            result.seq = publish_status(cmd);
+        } else {
+            result.seq = begin_starting(cmd);
         }
-        result.seq = publish_status(cmd);
-        if (!stop) cmd->solution_start_seq = result.seq;
-        while (cmd->readers) {
-            pthread_cond_wait(&cmd->publish_cond, &cmd->publish_lock);
-        }
-        if (!stop) clear_run_solution(cmd);
         pthread_mutex_unlock(&cmd->publish_lock);
 
         if (stop) {
@@ -977,9 +1016,7 @@ static rcvcmd_result_t run_lifecycle(rcvcmd_t* cmd, const rcvcmd_io_t* io, lifec
                 pthread_mutex_lock(&cmd->publish_lock);
                 cmd->lifecycle.state = RCVCMD_STOPPED;
                 publish_status(cmd);
-                cmd->lifecycle.state = RCVCMD_STARTING;
-                clear_run_solution(cmd);
-                cmd->solution_start_seq = publish_status(cmd);
+                begin_starting(cmd);
                 pthread_mutex_unlock(&cmd->publish_lock);
             }
         }
@@ -1003,7 +1040,6 @@ static rcvcmd_result_t run_lifecycle(rcvcmd_t* cmd, const rcvcmd_io_t* io, lifec
             cmd->lifecycle.state = RCVCMD_STOPPED;
         } else if (error == RCVCMD_START_ERROR_NONE) {
             cmd->lifecycle.state = RCVCMD_RUNNING;
-            cmd->lifecycle.last_error = RCVCMD_START_ERROR_NONE;
         } else {
             cmd->lifecycle.state = RCVCMD_STOPPED;
             cmd->lifecycle.stop_reason = RCVCMD_STOP_ERROR;
@@ -1051,7 +1087,7 @@ void rcvcmd_shutdown(rcvcmd_t* cmd, const rcvcmd_io_t* io) { run_lifecycle(cmd, 
 static int begin_read(rcvcmd_t* cmd) {
     int accepted;
     pthread_mutex_lock(&cmd->publish_lock);
-    accepted = !in_transition(cmd);
+    accepted = !cmd->exclusive;
     if (accepted) {
         cmd->readers++;
     }
@@ -1083,7 +1119,8 @@ int rcvcmd_read_status(rcvcmd_t* cmd, rcvcmd_status_t* data) {
     memset(data->xa3, 0, sizeof(data->xa3));
     memset(data->Pa_diag, 0, sizeof(data->Pa_diag));
     data->rtk = svr->rtk;
-    data->thread = (int)svr->thread;
+    /* pthread_t is an integer or a pointer on the supported targets. */
+    data->thread = (unsigned long long)(uintptr_t)svr->thread;
     data->cycle = svr->cycle;
     data->state = svr->state;
     data->rtkstat = svr->rtk.sol.stat;
@@ -1298,6 +1335,14 @@ int rcvcmd_read_solutions(rcvcmd_t* cmd, uint64_t* cursor, rcvcmd_solution_t* da
     data->nsol = rcvevent_read_newest(&cmd->events, after, RCVEVENT_SOLUTION, data->events, MAXSOLBUF, cursor);
     pthread_mutex_unlock(&cmd->publish_lock);
     return data->nsol;
+}
+
+int rcvcmd_read_status_events(rcvcmd_t* cmd, uint64_t* cursor, rcvevent_t* events, int limit) {
+    int n;
+    pthread_mutex_lock(&cmd->publish_lock);
+    n = rcvevent_read_newest(&cmd->events, *cursor, RCVEVENT_STATUS, events, limit, cursor);
+    pthread_mutex_unlock(&cmd->publish_lock);
+    return n;
 }
 
 int rcvcmd_read_errors(rcvcmd_t* cmd, uint64_t* cursor, rcvcmd_error_t* data) {

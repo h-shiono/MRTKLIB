@@ -21,7 +21,10 @@
  * Lock invariants:
  * - config_lock -> publish_lock is allowed; never wait on config_lock under publish_lock.
  * - Never trace, take server/stream locks, or invoke adapter callbacks under publish_lock.
- * - Transitions exclude server/stream readers; event readers work in any state.
+ * - A transition (STARTING/STOPPING) makes competing transitions and non-console
+ *   option changes busy. It excludes server/stream readers only while it starts or
+ *   stops the server and collects the final events, never around a callback.
+ *   Event readers work in any state.
  * - Pointer members inside copied rtk_t are not live; stream snapshots copy display fields only.
  */
 #ifndef RCVCMD_H
@@ -158,11 +161,12 @@ typedef enum { RCVCMD_CONFIG_SUCCESS, RCVCMD_CONFIG_ERROR, RCVCMD_CONFIG_REFUSED
 
 /** @brief Return 1 if @p option is non-console and needs restart. */
 int rcvcmd_option_requires_restart(const rcvcmd_option_t* option);
-/** @brief Check whether @p option can currently be changed. */
+/** @brief Check whether @p option can currently be changed (non-console: not during a transition). */
 int rcvcmd_can_set_option(rcvcmd_t* cmd, const rcvcmd_option_t* option);
-/** @brief Apply and mark an option value under config_lock. */
+/** @brief Apply and mark an option value under config_lock; the next start uses it. */
 rcvcmd_config_result_t rcvcmd_set_option(rcvcmd_t* cmd, const rcvcmd_option_t* option, const char* value);
-/** @brief Load options while stopped; preserves partial changes on failure. */
+/** @brief Load options unless a transition is in progress; the next start uses them.
+ * Preserves partial changes on failure. */
 rcvcmd_config_result_t rcvcmd_load(rcvcmd_t* cmd, const char* file);
 /** @brief Write receiver and system options to @p file; return 1 on success. */
 int rcvcmd_save(rcvcmd_t* cmd, const char* file);
@@ -170,7 +174,8 @@ int rcvcmd_save(rcvcmd_t* cmd, const char* file);
 typedef struct {
     rtk_t rtk;
     uint32_t nmsg2[3][100], nmsg3[3][400];
-    int thread, cycle, state, rtkstat, nsat0, nsat1, prcout, nave;
+    unsigned long long thread; /* server thread ID as an integer, for display only */
+    int cycle, state, rtkstat, nsat0, nsat1, prcout, nave;
     int cputime, nb[3], nmsg[3][10];
     double runtime;
     double x3[3], P_diag[3], xa3[3], Pa_diag[3];
@@ -219,12 +224,15 @@ typedef struct {
 /** @brief Copy newest solutions of the latest run after @p cursor (oldest first, any state).
  * Skips solutions before the latest start event and advances @p cursor to the last seq. */
 int rcvcmd_read_solutions(rcvcmd_t* cmd, uint64_t* cursor, rcvcmd_solution_t* data);
+/** @brief Copy up to @p limit newest lifecycle status events after @p cursor (oldest first, any state).
+ * Advances @p cursor to the last seq. */
+int rcvcmd_read_status_events(rcvcmd_t* cmd, uint64_t* cursor, rcvevent_t* events, int limit);
 /** @brief Copy solver messages separated by '\n' in any state, advancing @p cursor.
  * Skips dropped events and stops before overflowing @p data->errbuf. */
 int rcvcmd_read_errors(rcvcmd_t* cmd, uint64_t* cursor, rcvcmd_error_t* data);
 
 /* Display readers below fill caller-owned storage and return 1 when accepted,
- * or 0 during a transition without writing to data. */
+ * or 0 without writing to data while a transition starts or stops the server. */
 
 /** @brief Copy status fields and deep-copied vector values. */
 int rcvcmd_read_status(rcvcmd_t* cmd, rcvcmd_status_t* data);
