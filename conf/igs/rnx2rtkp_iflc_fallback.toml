@@ -66,6 +66,8 @@ format = "llh"
 height_type = "ellipsoidal"
 static_solution = "all"
 
+# The test data is the igs_iflc-v1 dataset: CMake configure writes a copy of
+# this file with ./tests/data/igs/ replaced by the directory it is extracted to.
 [files]
 satellite_atx = "./tests/data/igs/igs20_iflc_trim.atx"
 receiver_atx = "./tests/data/igs/igs20_iflc_trim.atx"

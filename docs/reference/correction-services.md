@@ -22,13 +22,15 @@ starts.
 | **Galileo HAS** | `gal-has` | Global | Float PPP | GPS, Galileo | ✅ | ✅ |
 | **BeiDou PPP-B2b** | `bds-b2b` | China and the Asia-Pacific region | Float PPP | BeiDou-3 | ✅ | ✅ |
 | **SouthPAN PVS** | `southpan-pvs` | Australia and New Zealand | Float PPP | GPS (L1 C/A + L5), Galileo (E1 + E5a) | ✅ | ✅ |
-| **IGS products** | `igs` | Global | Float PPP, integer PPP-AR (Bias-SINEX OSB phase biases) | GPS, Galileo validated (PPP-AR: GPS, GPS + Galileo); others as in the products¹ | ✅ | — |
+| **IGS products** | `igs` | Global | Float PPP, integer PPP-AR (Bias-SINEX OSB phase biases) | GPS, Galileo, GLONASS (float) validated (PPP-AR: GPS, GPS + Galileo); others as in the products¹ | ✅ | — |
 | **IGS-RTS** | `igs-rts` | Global | Float PPP | GPS, Galileo validated; others as in the stream¹ | ✅ (recorded stream) | ✅ |
 
 For the five satellite-broadcast services, the constellations are those the
 service sends corrections for. ¹ For IGS products and IGS-RTS they depend on
 the product or stream; the regression tests and the quick starts cover GPS and
-Galileo. Other constellations can be added to `systems` (for BeiDou, also set
+Galileo, and the IGS-products tests also GLONASS float PPP (see
+[GLONASS with IGS products](../guide/configuration.md#glonass-with-igs-products)).
+Other constellations can be added to `systems` (for BeiDou, also set
 `[positioning] bds2_sats`; see
 [BeiDou PRN reassignment](../guide/beidou-prn-reassignment.md)).
 
@@ -83,7 +85,7 @@ parity with the upstream CLASLIB / MADOCALIB outputs. See the
 | **Galileo HAS** | `has_ppp`, `has296_ppp` | `rtkrcv_has`, `rtkrcv_lg290p_has` (LG290P QGC) |
 | **BeiDou PPP-B2b** | `b2b_ppp` | `rtkrcv_b2b` |
 | **SouthPAN PVS** | `pvs_ppp`, `pvs_alby_static`, `pvs_alby_kin`, `pvs_alic_kin` | `rtkrcv_pvs` |
-| **IGS products** | `igs_ppp`, `igs_iflc_ppp`, `igs_pppar_gps`, `igs_pppar_ge`, `igs_pppar_gps_recvbias*` | — |
+| **IGS products** | `igs_ppp`, `igs_iflc_ppp`, `igs_iflc_ppp_glo`, `igs_pppar_gps`, `igs_pppar_ge`, `igs_pppar_gps_recvbias*` | — |
 | **IGS-RTS** | `igsrts_ppp` | — |
 
 Real-time paths with no replay test: MADOCA-PPP PPP-AR + ionosphere and
