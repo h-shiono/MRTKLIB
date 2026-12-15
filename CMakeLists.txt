@@ -4164,6 +4164,49 @@ set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
     LABELS            "regression;igs;ppp;pppar"
 )
 
+# Same case with a receiver GPS-Galileo bias of ~53 m: 50 m added to every
+# Galileo code and phase of 3034 (its own bias is ~3 m). With precise
+# ephemerides the PPP clocks were initialized from the SPP GPS clock alone, so
+# every Galileo prefit residual exceeded the 30 m innovation gate and the run
+# fixed on GPS alone (Q=1 42 % after 30 epochs, 95 % 3D 28.7 cm). The SPP
+# inter-system terms are now added (#521): 100 %, as without the shift.
+add_test(NAME igs_pppar_ge_isb
+    COMMAND bash -c "${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py \
+        ${_IGSDATA}/30340210.26o ${CMAKE_BINARY_DIR}/igs_pppar_ge_isb.obs --sys E --offset 50 && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${_IGS_3034_ANTENNA} \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_isb.pos \
+        ${CMAKE_BINARY_DIR}/igs_pppar_ge_isb.obs \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_isb PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_isb_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_isb_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 90
+        --min-epochs 200
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_isb.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_isb_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_isb_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
 # ── receiver code bias coverage (#263) ───────────────────────────────────────
 # The COD MGEX bias-sinex product used above has no station-level (receiver)
 # OSB records, so nav->osb.rsatcb/rsyscb are never populated by the tests
