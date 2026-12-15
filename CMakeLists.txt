@@ -4380,6 +4380,10 @@ set_tests_properties(igs_iflc_ppp_gal_check PROPERTIES
     LABELS            "absolute;igs;ppp;iflc"
 )
 
+add_test(NAME compare_pos_abs_selftest
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS} --selftest)
+set_tests_properties(compare_pos_abs_selftest PROPERTIES LABELS "utest")
+
 add_test(NAME stat_clk_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py --selftest)
 set_tests_properties(stat_clk_checker_selftest PROPERTIES LABELS "utest")
