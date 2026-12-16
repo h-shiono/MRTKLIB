@@ -1,0 +1,9 @@
+# Overlay for the IGS GLONASS float PPP regression (#141).
+#
+# Layered after rnx2rtkp_iflc_fallback.toml: adds GLONASS to its systems. The
+# RINEX reader takes GLONASS L1 C/A and L2 C/A (all an F9P tracks) by default,
+# so signals is left as it is. The satellite antenna file must hold the GLONASS
+# satellites: without their offsets the solution degrades, not improves.
+
+[positioning]
+systems = ["GPS", "GLONASS", "Galileo", "QZSS", "Beidou"]

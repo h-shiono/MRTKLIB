@@ -4287,45 +4287,41 @@ set_tests_properties(igs_pppar_gps_unbias_missing_check PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
-# IGS-products iono-free frequency fallback regression (#135)
+# IGS-products iono-free float PPP on ECJ02 (#135, #476, #141)
 # Source: ECJ02 u-blox raw log, 2026-05-01, first 1 h window.
 # Reference coordinate: full-day static PPP median from the same raw log.
-# Test data archive: tests/data/igs/igs_iflc_testdata.tar.gz
+# Dataset igs_iflc-v1: provenance in tests/data/igs_iflc/README.md. The
+# [files] paths of the config point into the dataset directory.
 # -----------------------------------------------------------------------------
-add_test(NAME igs_iflc_setup
-    COMMAND bash -c "tar xzf ${_IGSDATA}/igs_iflc_testdata.tar.gz -C ${_IGSDATA}"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
+set(_IFLCDATA ${CMAKE_BINARY_DIR}/tests/data/igs_iflc)
+mrtk_dataset_setup_test(igs_iflc_setup igs_iflc-v1 ${_IFLCDATA})
 set_tests_properties(igs_iflc_setup PROPERTIES
     FIXTURES_SETUP  igs_iflc_data
-    TIMEOUT         30
     LABELS          "regression;igs;ppp;iflc"
 )
 
-add_test(NAME igs_iflc_cleanup
-    COMMAND bash -c "rm -f \
-        ${_IGSDATA}/ECJ02_26050100_01H.obs \
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx \
-        ${_IGSDATA}/igs20_iflc_trim.atx \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_01D_OSB.BIA \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3 \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_12H_ERP.ERP \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK"
-)
-set_tests_properties(igs_iflc_cleanup PROPERTIES
-    FIXTURES_CLEANUP igs_iflc_data
-    LABELS           "regression;igs;ppp;iflc"
-)
+set(_IFLC_CONF_IN ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml)
+set(_IFLC_CONF ${CMAKE_BINARY_DIR}/igs_iflc/rnx2rtkp_iflc_fallback.toml)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_IFLC_CONF_IN})
+file(READ ${_IFLC_CONF_IN} _iflc_toml)
+string(FIND "${_iflc_toml}" "\"./tests/data/igs/" _pos)
+if(_pos EQUAL -1)
+    message(FATAL_ERROR "${_IFLC_CONF_IN}: no ./tests/data/igs/ path to point at the dataset")
+endif()
+string(REPLACE "\"./tests/data/igs/" "\"${_IFLCDATA}/" _iflc_toml "${_iflc_toml}")
+file(WRITE ${_IFLC_CONF} "${_iflc_toml}")
+set(_IFLC_INPUTS
+    ${_IFLCDATA}/ECJ02_26050100_01H.obs
+    ${_IFLCDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK)
 
 add_test(NAME igs_iflc_ppp
     COMMAND $<TARGET_FILE:mrtk> post
-        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml
+        -k ${_IFLC_CONF}
         -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp.pos
-        ${_IGSDATA}/ECJ02_26050100_01H.obs
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        ${_IFLC_INPUTS}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(igs_iflc_ppp PROPERTIES
@@ -4355,15 +4351,12 @@ set_tests_properties(igs_iflc_ppp_check PROPERTIES
 # Measured: 3D 1σ 8.1 cm / 95% 15.0 cm; tolerance 0.25 m (95% + ~10 cm).
 add_test(NAME igs_iflc_ppp_gal
     COMMAND $<TARGET_FILE:mrtk> post
-        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml
+        -k ${_IFLC_CONF}
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
         -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
         -y 1
         -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos
-        ${_IGSDATA}/ECJ02_26050100_01H.obs
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        ${_IFLC_INPUTS}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(igs_iflc_ppp_gal PROPERTIES
@@ -4387,6 +4380,10 @@ set_tests_properties(igs_iflc_ppp_gal_check PROPERTIES
     LABELS            "absolute;igs;ppp;iflc"
 )
 
+add_test(NAME compare_pos_abs_selftest
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS} --selftest)
+set_tests_properties(compare_pos_abs_selftest PROPERTIES LABELS "utest")
+
 add_test(NAME stat_clk_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py --selftest)
 set_tests_properties(stat_clk_checker_selftest PROPERTIES LABELS "utest")
@@ -4402,6 +4399,59 @@ add_test(NAME igs_iflc_ppp_gal_clk_check
 )
 set_tests_properties(igs_iflc_ppp_gal_clk_check PROPERTIES
     FIXTURES_REQUIRED igs_iflc_ppp_gal_out
+    LABELS            "regression;igs;ppp;iflc"
+)
+
+# GLONASS L1/L2 C/A added to the igs_iflc_ppp systems (#141). COD MGX has no
+# satellite GLONASS OSB (station-satellite pairs only), and the float
+# iono-free model does not read OSB anyway; the receiver code IFB of the F9P
+# (iono-free code residuals about +0.8 m per frequency channel) is covered by
+# the (0.6 m)^2 of VAR_GLO_IFB only. Measured, identical with Accelerate and the
+# internal LU solver: 20.1 satellites (min 17), 3D 1σ 5.5 cm / 95% 7.9 cm
+# (igs_iflc_ppp: 14.5 satellites, 7.5 / 11.5 cm). Without the GLONASS satellite
+# antenna entries the result is 23.6 / 25.5 cm; tolerance 0.15 m catches that.
+# It does not catch lost GLONASS satellites: with one left the run has 15.5
+# satellites and 7.5 / 11.5 cm, so a mean of 18 satellites is gated as well.
+add_test(NAME igs_iflc_ppp_glo
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${_IFLC_CONF}
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_glonass.toml
+        -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
+        -y 1
+        -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos
+        ${_IFLC_INPUTS}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_iflc_ppp_glo PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_data
+    FIXTURES_SETUP    igs_iflc_ppp_glo_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;iflc"
+)
+
+add_test(NAME igs_iflc_ppp_glo_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --llh 35.666334193,139.792201653,59.8539
+        --tolerance 0.15
+        --min-epochs 113
+        --min-mean-ns 18
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_iflc_ppp_glo_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_glo_out
+    LABELS            "absolute;igs;ppp;iflc"
+)
+
+# The GLONASS receiver clock is estimated in every record. BeiDou is in neither
+# list: its clock is 0 in every record of this hour, with or without GLONASS.
+add_test(NAME igs_iflc_ppp_glo_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos.stat
+        --used G R E J --unused I --min-records 226
+)
+set_tests_properties(igs_iflc_ppp_glo_clk_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_glo_out
     LABELS            "regression;igs;ppp;iflc"
 )
 add_test(NAME has296_ppp_clk_check
