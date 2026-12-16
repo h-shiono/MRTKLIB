@@ -4164,6 +4164,10 @@ set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
     LABELS            "regression;igs;ppp;pppar"
 )
 
+add_test(NAME shift_rinex_obs_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py --selftest)
+set_tests_properties(shift_rinex_obs_selftest PROPERTIES LABELS "utest")
+
 # Same case with a receiver GPS-Galileo bias of ~53 m: 50 m added to every
 # Galileo code and phase of 3034 (its own bias is ~3 m). With precise
 # ephemerides the PPP clocks were initialized from the SPP GPS clock alone, so
