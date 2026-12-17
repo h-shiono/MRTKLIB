@@ -53,6 +53,11 @@ threshold = 0.05
 iterations = 1
 
 [kalman_filter.measurement_error]
+# Code biases that persist per station and satellite are not white noise: a
+# lower code weight than the default ratio of 100 gives the better static
+# solution with 30 s data (#621). In kinematic mode 150 is the safer value.
+code_phase_ratio_L1 = 200.0
+code_phase_ratio_L2 = 200.0
 phase = 0.003
 phase_elevation = 0.003
 

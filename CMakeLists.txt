@@ -3988,7 +3988,9 @@ set_tests_properties(igs_ppp_check PROPERTIES
 # float Up is about -19 cm until the 7th satellite rises at 00:30 and the
 # narrow-lane fixes (TTFF 1830 s). Without the receiver antenna model (#619) a
 # +9 cm antenna error cancelled half of it and skip 30 passed (95% 11.5 cm);
-# with the model skip 30 gives 20 cm and skip 60 gives 10.0-10.2 cm.
+# with the model skip 30 gives 20 cm and skip 60 gives 10.0-10.2 cm. That is at
+# a code/phase ratio of 100; igs_pppar_gps gives 4.3 cm since its config uses 200
+# (#621), the two receiver-bias configs keep 100.
 set(_IGS_GPS_SEMICODELESS ${CMAKE_SOURCE_DIR}/tests/cmake/igs_pppar_semicodeless.toml)
 add_test(NAME igs_pppar_gps
     COMMAND $<TARGET_FILE:mrtk> post

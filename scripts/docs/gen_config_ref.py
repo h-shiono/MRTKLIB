@@ -370,7 +370,7 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     # ── kalman_filter.measurement_error ──────────────────────────────────────
     "stats-eratio1": (
         "All",
-        "Code/phase measurement error ratio for L1. Code error = phase error \u00d7 ratio. Typical: 100.",
+        "Code/phase measurement error ratio for L1. Code error = phase error \u00d7 ratio. Typical: 100; the IGS PPP-AR configurations use 200 (#621).",
     ),
     "stats-eratio2": ("All", "Code/phase measurement error ratio for L2."),
     "stats-eratio3": ("All", "Code/phase measurement error ratio for L5."),

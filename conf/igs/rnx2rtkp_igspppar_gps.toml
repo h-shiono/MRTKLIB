@@ -50,6 +50,8 @@ threshold = 0.05
 iterations = 1
 
 [kalman_filter.measurement_error]
+code_phase_ratio_L1 = 200.0 # as in rnx2rtkp_igspppar.toml (#621)
+code_phase_ratio_L2 = 200.0
 phase = 0.003
 phase_elevation = 0.003
 

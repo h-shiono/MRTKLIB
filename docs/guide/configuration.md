@@ -224,6 +224,13 @@ multipath is part of the ratio (one station gave 1.33 and 2.54 on two days).
 
 With a ratio near 1 (most Septentrio stations) leave the factor at 1.0.
 
+**Code/phase ratio.** `conf/igs/rnx2rtkp_igspppar.toml` and `conf/igs/rnx2rtkp_igspppar_gps.toml` set `code_phase_ratio_L1` and `code_phase_ratio_L2` to 200 instead of the default 100. The code carries biases that persist per station and satellite, while the filter treats the code error as white noise, so a lower code weight gives the better solution. On 196 station-days of 20 IGS stations (static, GPS+Galileo, 30 s data, COD MGEX products) the median 3D RMS after two hours is 2.70 cm at 100, 1.64 cm at 150 and 1.19 cm at 200 ([#621](https://github.com/h-shiono/MRTKLIB/issues/621)). Two cases call for another value:
+
+- **Kinematic mode:** 200 gives little more than 150 there, and the worst station-day gets worse (38.0 cm instead of 33.3 cm). Prefer 150. This was measured at fixed stations; a moving receiver has not been tested.
+- **Coarse data:** with observations every 120 s, a ratio above 100 made the kinematic solution worse.
+
+**GPS `C1C` bias and receiver type.** The satellite code bias for GPS `C1C` in a Bias-SINEX product does not fit every receiver type. The COD, GRG, EMR and IGS products agree with each other within 3 cm, and WUM differs from them by about 11 cm per satellite. In the stations checked for [#621](https://github.com/h-shiono/MRTKLIB/issues/621), Trimble receivers were nearer to COD, and Septentrio, Leica and most Javad receivers nearer to WUM. A mismatch mainly slows the convergence: with the WUM values for `C1C`, the non-Trimble stations converged in 5.0 instead of 8.5 minutes, while the error of a Trimble station (GPS only, 2 h) grew from 17 to 52 cm (95 %). If the convergence is slow, compare a second product. Take orbits, clocks and biases from the same product: code and phase biases belong to the clocks they were estimated with.
+
 **Constellations.** Ambiguity resolution covers GPS, Galileo, QZSS and BeiDou
 (BDS-2/BDS-3), selected with the `[ambiguity_resolution].systems` bitmask
 (GPS=1, Galileo=8, QZSS=16, BeiDou=32). GLONASS is float-only (FDMA has no
