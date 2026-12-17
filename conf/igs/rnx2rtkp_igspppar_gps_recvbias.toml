@@ -1,7 +1,8 @@
 # MRTKLIB Configuration (TOML v1.0.0)
 # IGS-products PPP-AR, GPS-only, with station-level (receiver) OSB coverage (#263).
 #
-# Same window/data as rnx2rtkp_igspppar_gps.toml, but bias_sinex points at a
+# Same window/data as rnx2rtkp_igspppar_gps.toml, with the default code/phase
+# ratio of 100 (that file sets 200, #621), but bias_sinex points at a
 # fixture with added station-level OSB entries for station "3034" (the RINEX
 # MARKER NAME in 30340210.26o, auto-selected as prcopt.staname): a
 # satellite-specific entry for G03 and a system-wide GPS entry covering the

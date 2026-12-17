@@ -312,7 +312,7 @@ TOML section: `[kalman_filter.measurement_error]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `code_phase_ratio_L1` | float | All | Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100. |
+| `code_phase_ratio_L1` | float | All | Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100; the IGS PPP-AR configurations use 200 (#621). |
 | `code_phase_ratio_L2` | float | All | Code/phase measurement error ratio for L2. |
 | `code_phase_ratio_L5` | float | All | Code/phase measurement error ratio for L5. |
 | `semicodeless_code_factor` | float | PPP | Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with `ionosphere = "dual-freq"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than C1C in the data (#616). |
