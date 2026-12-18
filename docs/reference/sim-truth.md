@@ -112,6 +112,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 ```json
 {
   "spec": "sim-truth-v0",
+  "status": "complete",
   "generator": {"name": "mrtk sim", "version": "", "git": ""},
   "scenario": {"name": "", "source": "", "commit": ""},
   "config_sha256": "",
@@ -122,7 +123,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
   "signals": ["L1C", "L2W"],
   "conventions": {},
   "orbit_clock": {"mode": "final-product", "sp3_interp": "lagrange-10", "clk_interp": "linear", "clock_hf_noise": "off"},
-  "components": {"<component>": {"source": "builtin|external|none", "params_sha256": ""}},
+  "components": {"<component>": {"source": "builtin|external|none", "params": {}, "params_sha256": ""}},
   "inputs": [{"role": "stations|nav|sp3|clk|external", "file": "", "sha256": ""}],
   "table_rates_s": {"sat_orbit_clock": 30.0, "sat_bias": 30.0, "rcv_bias": 30.0, "tropo": 30.0, "iono": 30.0},
   "link_diagnostics": false,
@@ -131,16 +132,19 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 }
 ```
 
+- `status` is `complete` when every file of the dataset is written, and `incomplete` before. The simulator writes the manifest first, with `incomplete` and the files the run is going to write, and replaces it at the end of the run; it also marks the manifest of a dataset `incomplete` before `--overwrite` removes a file of it. **A reader must not use a dataset whose `status` is not `complete`**: the run that wrote it stopped, and files that the manifest lists are missing or cut short. A manifest is replaced as a whole (written as `manifest.json.tmp` and renamed), so the directory never holds a part of one.
+- `generator` identifies the program: `version` is the MRTKLIB version and `git` is the description of the source it was built from, as `mrtk --version` prints it (`git describe --always --dirty --tags --match 'v*'`: the last version tag, the number of commits since, the abbreviated commit, and `-dirty` when the working tree had uncommitted changes). It is `unknown` for a build outside a git checkout. A dataset is determined by the configuration, its inputs, the seed and the generator; the bytes of the manifest therefore differ between two builds.
 - `components` lists every component of the input specification, each with the source actually used; a component omitted from the configuration appears with `"source": "none"`.
-- The manifest holds the values that were used, also where the configuration left a key out and a default applied (`orbit_clock.mode`, the table rates, the parameters behind `params_sha256`). `orbit_clock` has `sp3_interp` and `clk_interp` only in the mode that uses them.
+- `params` of a builtin component holds the effective parameters of its model, every key of [sim-input.md §1.5](sim-input.md#15-components-and-builtin-models) with the value that was used, in the order of the keys: the value of the configuration, or the default of the generator where the configuration has none. Defaults can change between versions of the generator, so the values are written, not only their hash. It is an empty object for the other sources and for a builtin model without parameters.
+- The manifest holds the values that were used, also where the configuration left a key out and a default applied (`orbit_clock.mode`, the table rates, `params`). `orbit_clock` has `sp3_interp` and `clk_interp` only in the mode that uses them.
 - `config_sha256` is the SHA-256 of the configuration file. It is the same for every part of a dataset.
 - `subset` says which part of the dataset the directory holds: `stations` in the order of their names, and the span `start` <= epoch < `end`. `complete` is `true` for a run of the whole configuration, in which the span is the period.
 - `tables` lists the truth tables of the directory, and `observation_outputs` the observation files by format, only the formats that were written. Together with the manifest they are the files of the dataset; `mrtk sim --overwrite` removes these and no other.
-- `inputs` lists the station file and the orbit and clock files, in the order of the configuration, each with the name of the file without its directory.
-- `params_sha256` of a builtin component is the SHA-256 of its effective parameters, defaults included, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as C's `%.17g` writes it (`0.3` is `0.29999999999999999`). It is an empty string for the other sources and for a builtin model without parameters.
+- `inputs` lists the station file and the orbit and clock files (roles `nav`, `sp3`, `clk`), in the order of the configuration, each with the name of the file without its directory and its SHA-256.
+- `params_sha256` of a builtin component is the SHA-256 of the parameters of `params`, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as C's `%.17g` writes it (`0.3` is `0.29999999999999999`). It is an empty string for the other sources and for a builtin model without parameters.
 - `scenario` identifies what the configuration was generated from. v0.2 has no configuration key for it and writes empty strings.
 - `link_diagnostics` is a boolean, as in the configuration.
-- The manifest holds no wall-clock time and no absolute path, so that two runs of the same configuration write the same bytes.
+- The manifest holds no wall-clock time and no absolute path, so that two runs of the same configuration with the same build write the same bytes.
 
 ### 5.2 Tables
 
@@ -160,7 +164,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 
 Definitions:
 
-- A table with a rate (`sat_orbit_clock.csv`, `sat_bias.csv`, `rcv_bias.csv`) is written on its own grid, the epochs `period.start + m * rate` with `m` an integer, whatever the observation interval. A rate is a multiple of 0.001 s. The rows go from the last grid epoch before the first observation epoch to the first grid epoch at or after the last observation epoch, so that the truth of every observation lies between two rows. The first row is earlier than the first observation epoch, and therefore earlier than `period.start` (`m = -1`), because the satellite quantities of an observation belong to the transmit time, a light time (0.07 s to 0.09 s for GPS) and the receiver clock offset before the epoch tag; a rate shorter than that does not enclose the first observation. The last row is later than `period.end` when the period is not a multiple of the rate. In a part of a dataset the observation epochs are those of the part.
+- A table with a rate (`sat_orbit_clock.csv`, `sat_bias.csv`, `rcv_bias.csv`) is written on its own grid, the epochs `period.start + m * rate` with `m` an integer, whatever the observation interval. A rate is a multiple of 0.001 s. The rows go from the last grid epoch before the first observation epoch to the first grid epoch at or after the last observation epoch, so that the truth of every observation lies between two rows. The first row is earlier than the first observation epoch, and therefore earlier than `period.start` (`m = -1`), because the satellite quantities of an observation belong to the transmit time, a light time (0.07 s to 0.09 s for GPS) and the receiver clock offset before the epoch tag; a rate shorter than that does not enclose the first observation. The other exception is a gap of the truth: a satellite has no row at a grid epoch at which it has no truth (§4), so its last observation before the gap or its first one after it can lie outside its rows. The last row is later than `period.end` when the period is not a multiple of the rate. In a part of a dataset the observation epochs are those of the part.
 - `sat_orbit_clock.csv` has one row per epoch of its grid (`table_rates_s.sat_orbit_clock`, default 30 s) and per satellite of the selected systems that has a truth at that epoch (§4), whether or not a station observes the satellite. A row outside the period is written like any other; a satellite without a truth there (the product ends) has none. Positions and clocks are those of the satellite at that GPST epoch (not at a transmit time), in ECEF at that epoch.
 - `x/y/z_m`, `clk_s`: truth (product, interpolated). `bx/by/bz_m`, `bclk_s`: computed from the broadcast record identified by `iode` (§4). `health` is the health word of that record (GPS: 0 is healthy). `iode`, `health` and the columns after them are empty when the navigation file has no record that is valid at the epoch.
 - `clk_s` and `bclk_s` do not contain the periodic relativistic term, like the clocks of a clock product and of an SSR correction. The effective satellite clock of the observation equations is `dt^s = clk_s + dt_rel` (§2).
@@ -201,5 +205,6 @@ Definitions:
     - Reworded: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied (§2). Defined: the header date is in UTC, and `TIME OF FIRST OBS` / `TIME OF LAST OBS` are the first and the last epoch with an observation (§5.3).
     - The rules for matching an estimator's output against the truth are no longer part of this specification; §7 (versioning) became §6 and §5.4 became §5.3.
     - Added with the generation of the builtin components (2026-12-18): the manifest keys `config_sha256`, `subset` and `tables`, the input role `stations`, the rate `iono` and the number format behind `params_sha256` (§5.1); the column `health` of `sat_orbit_clock.csv` and its empty broadcast columns (§4, §5.2); the reason `no_orbit_clock` and when each reason applies (§4, §5.2); what a part of a dataset holds (§5, §5.2, §5.3); the grids of the tables, the axes of `d_*`, the empty columns of the bias tables (§5.2); `frame` comes from the product and `relativity_periodic` is `broadcast` in `none` mode (§3).
+    - Amended (2026-12-18): the manifest keys `status` and `params`, the content of `generator.git`, and how a manifest is replaced (§5.1).
     - Amended (2026-12-18): the rows of a table with a rate enclose the observations, from the grid epoch before the first observation epoch to the one at or after the last, instead of the grid epochs inside the period, and `iode_changes.csv` covers the rows of `sat_orbit_clock.csv` (§5, §5.2); the form of the Earth-rotation term (§2); the velocity behind the axes of `d_*` is the Earth-fixed one (§5.2); when v0.2 becomes fixed (§6).
 - v0.1 (2026-12-04): defined the arc boundaries in `arcs.csv` (§5.2).

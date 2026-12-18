@@ -97,6 +97,15 @@ typedef struct {
     double lambda; /**< carrier wavelength (m) */
 } sim_sig_t;
 
+#define SIM_MAXPARAM 4 /* max number of parameters of a builtin model */
+
+/** @brief One effective parameter of a builtin model, as the manifest holds it. */
+typedef struct {
+    const char* key; /**< key of the configuration */
+    const char* str; /**< value of a key that takes a name; NULL for a number */
+    double num;      /**< value of a key that takes a number */
+} sim_param_t;
+
 /** @brief Parameters of the builtin models (sim-input.md section 1.5). */
 typedef struct {
     double clk_sigma, clk_tau;             /**< rcv_clock: sigma_s, tau_s */
@@ -279,13 +288,13 @@ void sim_time_str(const sim_cfg_t* cfg, int64_t ms, char* str);
 const char* sim_comp_name(int comp);
 
 /**
- * @brief Effective parameters of a builtin component, one `key=value` line each, sorted by key.
+ * @brief Effective parameters of a builtin component, defaults included, sorted by key.
  * @param[in]  cfg   configuration
  * @param[in]  comp  component (SIM_COMP_???)
- * @param[out] text  the lines; empty when the component is not builtin or has no parameter
- * @param[in]  size  size of `text`
+ * @param[out] par   the parameters
+ * @return number of parameters; 0 when the component is not builtin or has no parameter
  */
-void sim_params_text(const sim_cfg_t* cfg, int comp, char* text, size_t size);
+int sim_params(const sim_cfg_t* cfg, int comp, sim_param_t par[SIM_MAXPARAM]);
 
 /*----------------------------------------------------------------------------
  * sim_sha256.c, sim_rng.c
@@ -518,10 +527,17 @@ void sim_write_arcs(FILE* fp, const sim_cfg_t* cfg, const sim_sta_t* sta, sim_ar
 int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb);
 
 /**
- * @brief Write `manifest.json`, the last file of a dataset.
- * @param[in] cfg  configuration
+ * @brief Write `manifest.json`.
+ *
+ * A run writes it twice: with the status `incomplete` before the first file of
+ * the dataset, so that an interrupted run leaves a directory that says so and
+ * lists its files, and with the status `complete` after the last one. The file
+ * is replaced as a whole (written under another name and renamed).
+ *
+ * @param[in] cfg       configuration
+ * @param[in] complete  1 = every file of the dataset is written, 0 = not yet
  * @return 1 on success, 0 on error (reported on stderr)
  */
-int sim_write_manifest(const sim_cfg_t* cfg);
+int sim_write_manifest(const sim_cfg_t* cfg, int complete);
 
 #endif /* MRTK_SIM_H */

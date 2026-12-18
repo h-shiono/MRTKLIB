@@ -24,6 +24,7 @@
 #include "sim.h"
 
 #define MANIFEST "manifest.json"
+#define MANIFEST_TMP MANIFEST ".tmp"   /* a manifest is written under this name and renamed */
 #define MAXMANIFEST (64 * 1024 * 1024) /* max size of a manifest that --overwrite reads (bytes) */
 #define MAXENTRY (SIM_MAXNAME + 16)    /* max length of a file name of a dataset, terminator included */
 
@@ -44,6 +45,8 @@ static const char* const table_headers[SIM_NTAB] = {
 static const char* const reason_names[] = {"start", "rise", "set", "no_orbit_clock", "end"};
 static const char* const source_names[] = {"none", "builtin", "external"};
 static const char* const rate_names[SIM_NRATE] = {"sat_orbit_clock", "sat_bias", "rcv_bias", "tropo", "iono"};
+static const char status_complete[] = "\"status\": \"complete\"";
+static const char status_incomplete[] = "\"status\": \"incomplete\"";
 
 /* names of the files of a dataset, relative to its directory, with '/' */
 typedef struct {
@@ -164,10 +167,11 @@ static int manifest_strings(const char* text, const char* key, names_t* names) {
     }
     return 1;
 }
-/* the files that the manifest of the output directory lists -----------------------------
- * return : 1 = ok, 0 = no manifest, or not one of mrtk sim (reported)
+/* the manifest of the output directory and the files that it lists ---------------------
+ * return : the text of the manifest, to be freed; NULL = no manifest, or not
+ *          one of mrtk sim (reported)
  *-----------------------------------------------------------------------------*/
-static int manifest_files(const sim_cfg_t* cfg, names_t* names) {
+static char* manifest_read(const sim_cfg_t* cfg, names_t* names) {
     FILE* fp;
     char path[SIM_MAXPATH + MAXENTRY], *text;
     long size;
@@ -175,25 +179,80 @@ static int manifest_files(const sim_cfg_t* cfg, names_t* names) {
 
     dataset_path(cfg, MANIFEST, path, sizeof(path));
     if (!(fp = fopen(path, "rb"))) {
-        return sim_error("%s: the output directory is not empty and has no " MANIFEST
-                         ": --overwrite removes only the files that a manifest lists",
-                         cfg->outdir);
+        sim_error("%s: the output directory is not empty and has no " MANIFEST
+                  ": --overwrite removes only the files that a manifest lists",
+                  cfg->outdir);
+        return NULL;
     }
     if (fseek(fp, 0, SEEK_END) || (size = ftell(fp)) < 0 || size > MAXMANIFEST || fseek(fp, 0, SEEK_SET) ||
         !(text = (char*)malloc((size_t)size + 1))) {
         fclose(fp);
-        return sim_error("%s: cannot read the manifest", path);
+        sim_error("%s: cannot read the manifest", path);
+        return NULL;
     }
     stat = fread(text, 1, (size_t)size, fp) == (size_t)size;
     fclose(fp);
     text[size] = '\0';
 
-    stat = stat && strstr(text, "\"spec\": \"" SIM_SPEC_TRUTH "\"") && manifest_strings(text, "tables", names) &&
-           manifest_strings(text, "files", names);
-    free(text);
-    return stat ? 1 : sim_error("%s: not a manifest that mrtk sim wrote: nothing is removed", path);
+    if (!stat || !strstr(text, "\"spec\": \"" SIM_SPEC_TRUTH "\"") || !manifest_strings(text, "tables", names) ||
+        !manifest_strings(text, "files", names)) {
+        free(text);
+        sim_error("%s: not a manifest that mrtk sim wrote: nothing is removed", path);
+        return NULL;
+    }
+    return text;
 }
-/* number of entries of a directory: 0 also when it does not exist, -1 = error ---------*/
+/* open the file that becomes the manifest -------------------------------------------------*/
+static FILE* manifest_open(const sim_cfg_t* cfg) {
+    FILE* fp;
+    char tmp[SIM_MAXPATH + MAXENTRY];
+
+    dataset_path(cfg, MANIFEST_TMP, tmp, sizeof(tmp));
+    createdir(tmp);
+    if (!(fp = fopen(tmp, "w"))) {
+        sim_error("%s: cannot open the output file", tmp);
+    }
+    return fp;
+}
+/* put the manifest in place -----------------------------------------------------------------
+ * The file is renamed onto the manifest, which POSIX does in one step: a run
+ * that stops, or a disk that is full, leaves the manifest that was there and
+ * never a part of one.
+ *-----------------------------------------------------------------------------*/
+static int manifest_close(const sim_cfg_t* cfg, FILE* fp, int stat) {
+    char path[SIM_MAXPATH + MAXENTRY], tmp[SIM_MAXPATH + MAXENTRY];
+
+    dataset_path(cfg, MANIFEST, path, sizeof(path));
+    dataset_path(cfg, MANIFEST_TMP, tmp, sizeof(tmp));
+    stat = sim_close(fp, tmp) && stat;
+    if (stat && rename(tmp, path)) {
+        stat = sim_error("%s: cannot replace the manifest", path);
+    }
+    if (!stat) {
+        remove(tmp);
+    }
+    return stat;
+}
+/* mark the manifest of the output directory incomplete --------------------------------------
+ * Done before a file of the dataset in the directory is removed: from then on
+ * the directory does not hold what its manifest describes.
+ *-----------------------------------------------------------------------------*/
+static int manifest_mark(const sim_cfg_t* cfg, const char* text) {
+    FILE* fp;
+    const char* p = strstr(text, status_complete);
+
+    if (!p) {
+        return 1; /* the run that wrote it did not finish */
+    }
+    if (!(fp = manifest_open(cfg))) {
+        return 0;
+    }
+    fprintf(fp, "%.*s%s%s", (int)(p - text), text, status_incomplete, p + strlen(status_complete));
+    return manifest_close(cfg, fp, 1);
+}
+/* number of entries of a directory: 0 also when it does not exist, -1 = error -----------
+ * A file left by a run that stopped while it wrote a manifest does not count.
+ *-----------------------------------------------------------------------------*/
 static int count_entries(const char* dir) {
     DIR* dp;
     struct dirent* entry;
@@ -203,7 +262,7 @@ static int count_entries(const char* dir) {
         return errno == ENOENT ? 0 : -1;
     }
     while ((entry = readdir(dp))) {
-        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") && strcmp(entry->d_name, MANIFEST_TMP)) {
             n++;
         }
     }
@@ -221,7 +280,7 @@ static int file_exists(const char* path) {
 int sim_prepare_output(const sim_cfg_t* cfg) {
     names_t old = {0}, tables = {0}, obs = {0};
     const names_t* list[2] = {&tables, &obs};
-    char path[SIM_MAXPATH + MAXENTRY];
+    char path[SIM_MAXPATH + MAXENTRY], *text = NULL;
     int i, j, n, stat = 0;
 
     if ((n = count_entries(cfg->outdir)) < 0) {
@@ -233,7 +292,7 @@ int sim_prepare_output(const sim_cfg_t* cfg) {
     if (!cfg->overwrite) {
         return sim_error("%s: the output directory is not empty (--overwrite replaces the dataset in it)", cfg->outdir);
     }
-    if (!manifest_files(cfg, &old) || !run_files(cfg, &tables, &obs)) {
+    if (!(text = manifest_read(cfg, &old)) || !run_files(cfg, &tables, &obs)) {
         goto done;
     }
     /* a file that the run would write over and that the manifest does not list
@@ -248,8 +307,14 @@ int sim_prepare_output(const sim_cfg_t* cfg) {
             }
         }
     }
-    for (i = 0; i <= old.n; i++) {
-        dataset_path(cfg, i < old.n ? old.name[i] : MANIFEST, path, sizeof(path));
+    /* the manifest stays, marked incomplete, until the one of this run
+       replaces it: an interrupted run of before listed files that it had not
+       written yet */
+    if (!manifest_mark(cfg, text)) {
+        goto done;
+    }
+    for (i = 0; i < old.n; i++) {
+        dataset_path(cfg, old.name[i], path, sizeof(path));
         if (remove(path) && errno != ENOENT) {
             sim_error("%s: cannot remove the file", path);
             goto done;
@@ -257,6 +322,7 @@ int sim_prepare_output(const sim_cfg_t* cfg) {
     }
     stat = 1;
 done:
+    free(text);
     free(old.name);
     free(tables.name);
     free(obs.name);
@@ -602,19 +668,47 @@ static int json_input(FILE* fp, const char* role, const char* path, int* n) {
     fprintf(fp, ", \"sha256\": \"%s\"}", hex);
     return 1;
 }
-static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables, const names_t* obs) {
-    static const char* const off[] = {"shapiro", "phase_windup", "solid_tide", "ocean_loading", "pole_tide"};
+/* one component: its source and the parameters of its builtin model -------------------
+ * params_sha256 is over the lines "key=value\n" of the parameters.
+ *-----------------------------------------------------------------------------*/
+static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
+    sim_param_t par[SIM_MAXPARAM];
     sim_sha256_t ctx;
     uint8_t digest[32];
-    char hex[65], t1[24], t2[24], text[256];
+    char hex[65] = "", value[32], line[96];
+    int i, n = sim_params(cfg, comp, par);
+
+    fprintf(fp, "    \"%s\": {\"source\": \"%s\", \"params\": {", sim_comp_name(comp), source_names[cfg->source[comp]]);
+    sim_sha256_init(&ctx);
+    for (i = 0; i < n; i++) {
+        snprintf(value, sizeof(value), "%.17g", par[i].num);
+        fprintf(fp, "%s\"%s\": ", i ? ", " : "", par[i].key);
+        if (par[i].str) {
+            json_string(fp, par[i].str);
+        } else {
+            fprintf(fp, "%s", value);
+        }
+        snprintf(line, sizeof(line), "%s=%s\n", par[i].key, par[i].str ? par[i].str : value);
+        sim_sha256_update(&ctx, line, strlen(line));
+    }
+    if (n > 0) {
+        sim_sha256_final(&ctx, digest);
+        sim_sha256_hex(digest, hex);
+    }
+    fprintf(fp, "}, \"params_sha256\": \"%s\"}%s\n", hex, comp < SIM_NCOMP - 1 ? "," : "");
+}
+static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables, const names_t* obs, int complete) {
+    static const char* const off[] = {"shapiro", "phase_windup", "solid_tide", "ocean_loading", "pole_tide"};
+    char hex[65], t1[24], t2[24];
     int i, n = 0, final = cfg->mode == SIM_ORB_FINAL;
 
     if (!sim_sha256_file(cfg->path, hex)) {
         return 0;
     }
-    fprintf(fp, "{\n  \"spec\": \"" SIM_SPEC_TRUTH "\",\n");
-    fprintf(fp, "  \"generator\": {\"name\": \"mrtk sim\", \"version\": \"%s\", \"git\": \"\"},\n",
-            MRTKLIB_VERSION_STRING);
+    fprintf(fp, "{\n  \"spec\": \"" SIM_SPEC_TRUTH "\",\n  %s,\n", complete ? status_complete : status_incomplete);
+    fprintf(fp, "  \"generator\": {\"name\": \"mrtk sim\", \"version\": \"%s\", \"git\": ", MRTKLIB_VERSION_STRING);
+    json_string(fp, mrtklib_git_hash_str);
+    fprintf(fp, "},\n");
     fprintf(fp, "  \"scenario\": {\"name\": \"\", \"source\": \"\", \"commit\": \"\"},\n");
     fprintf(fp, "  \"config_sha256\": \"%s\",\n", hex);
     fprintf(fp, "  \"seed\": %lld,\n", (long long)cfg->seed);
@@ -653,16 +747,7 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
     fprintf(fp, "\"clock_hf_noise\": \"off\"},\n  \"components\": {\n");
 
     for (i = 0; i < SIM_NCOMP; i++) {
-        sim_params_text(cfg, i, text, sizeof(text));
-        hex[0] = '\0';
-        if (*text) {
-            sim_sha256_init(&ctx);
-            sim_sha256_update(&ctx, text, strlen(text));
-            sim_sha256_final(&ctx, digest);
-            sim_sha256_hex(digest, hex);
-        }
-        fprintf(fp, "    \"%s\": {\"source\": \"%s\", \"params_sha256\": \"%s\"}%s\n", sim_comp_name(i),
-                source_names[cfg->source[i]], hex, i < SIM_NCOMP - 1 ? "," : "");
+        json_component(fp, cfg, i);
     }
     fprintf(fp, "  },\n  \"inputs\": [");
     if (!json_input(fp, "stations", cfg->stafile, &n)) {
@@ -694,20 +779,13 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
     fprintf(fp, "}]\n}\n");
     return 1;
 }
-int sim_write_manifest(const sim_cfg_t* cfg) {
+int sim_write_manifest(const sim_cfg_t* cfg, int complete) {
     FILE* fp;
     names_t tables = {0}, obs = {0};
-    char path[SIM_MAXPATH + MAXENTRY];
     int stat = 0;
 
-    dataset_path(cfg, MANIFEST, path, sizeof(path));
-    if (run_files(cfg, &tables, &obs)) {
-        if (!(fp = fopen(path, "w"))) {
-            sim_error("%s: cannot open the output file", path);
-        } else {
-            stat = write_manifest(fp, cfg, &tables, &obs);
-            stat = sim_close(fp, path) && stat;
-        }
+    if (run_files(cfg, &tables, &obs) && (fp = manifest_open(cfg))) {
+        stat = manifest_close(cfg, fp, write_manifest(fp, cfg, &tables, &obs, complete));
     }
     free(tables.name);
     free(obs.name);

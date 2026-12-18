@@ -428,7 +428,7 @@ What this version does:
 - GPS, signals `L1C` and `L2W`, code and carrier phase.
 - Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself).
 - Builtin models of the receiver clock, of the satellite and receiver code and phase biases and of the noise, each switched on by its table in `[components]`, and an integer ambiguity per arc. The other components (ionosphere, troposphere, multipath, slips, outages) and every `external` source must be absent or `none`.
-- Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `arcs.csv` and `slips.csv` (header only), and `manifest.json`, written last.
+- Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `arcs.csv` and `slips.csv` (header only), and `manifest.json`. The manifest is written first with `"status": "incomplete"` and replaced with `"status": "complete"` when every file is written: a directory whose manifest is not complete is the rest of a run that stopped, and is not to be used.
 
 A dataset is a function of its configuration: the header date is the start of the period and not the time of the run, and every random value depends on the seed and on the station, satellite, signal, arc and epoch it belongs to. Two runs of one configuration write the same bytes on the same host.
 
@@ -438,7 +438,7 @@ mrtk sim network/sim.toml --stations ST01,ST02 --output part1
 mrtk sim network/sim.toml --span 2026-01-15T00:00:00 2026-01-15T00:05:00 --output part2
 ```
 
-A part generated with `--stations` or `--span` holds the observation records and the table rows that a run of the whole configuration holds for it, with its own manifest; an arc keeps its number, its integer and its bounds. The output directory must be empty or absent, so the parts of one configuration go to different directories. `--overwrite` removes the files that the manifest of the directory lists and no other, and refuses a directory that is not empty and has no manifest.
+A part generated with `--stations` or `--span` holds the observation records and the table rows that a run of the whole configuration holds for it, with its own manifest; an arc keeps its number, its integer and its bounds. The output directory must be empty or absent, so the parts of one configuration go to different directories. `--overwrite` removes the files that the manifest of the directory lists and no other, and refuses a directory that is not empty and has no manifest. It also replaces what a run that stopped left, since the incomplete manifest lists the files of that run.
 
 With every component off, positioning such a file with a configuration that models nothing but the range and the satellite clock (single point positioning, `ionosphere = "dual-freq"`, `troposphere = "off"`, no antenna file, `satellite_ephemeris = "precise"` for `final-product` and `"brdc"` for `none`) returns the station coordinates to about 1 mm, the rounding of the observation file. The receiver clock does not change that: the epoch of an observation is the receiver clock reading, as in a real receiver.
 

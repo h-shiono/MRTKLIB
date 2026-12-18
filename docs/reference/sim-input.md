@@ -174,6 +174,8 @@ The observation records and table rows of a partial run are identical to the sam
 
 Each run writes a dataset directory of its own, with its manifest. The directory must be empty or absent: files of an earlier run would otherwise mix with the new ones, and the parts of one configuration go to different directories (`--output`). With `--overwrite` the files that the `manifest.json` of the directory lists are removed first, and no other file is touched; a directory that is not empty and has no manifest of `mrtk sim` is refused.
 
+A run that stops before its end (an error, a full disk, a signal) leaves a directory whose manifest has the status `incomplete` and lists the files the run was going to write ([sim-truth.md §5.1](sim-truth.md#51-manifestjson)). Such a directory is not a dataset and must not be read as one; `--overwrite` replaces it like any other, so nothing has to be removed by hand.
+
 ## 6. Versioning
 
 Same rules as [sim-truth.md §6](sim-truth.md#6-versioning).
@@ -188,5 +190,6 @@ Same rules as [sim-truth.md §6](sim-truth.md#6-versioning).
     - Defined: which keys are required and the defaults of the others (§1), the end of the period is not included and the form of its times (§1.1), signal names (§1.2), the station file, its names and its free-form columns (§1.3), the keys each orbit and clock mode requires and the period it covers (§1.4), the numbering of arcs (§4), partial generation (§5).
     - The example writes to `out/example`.
     - Added with the generation of the builtin components (2026-12-18): station coordinates are in the frame of the truth and are not transformed (§1.3); several orbit and clock files, the one-sided interpolation near the ends of a product (§1.4); the driving noise of the receiver clock and the valid ranges of the parameters (§1.5); an arc starts when the truth of a satellite returns, the range of `N`, and what each random value is a function of (§4); `--output`, `--overwrite`, the form of the span and the rule for the output directory (§5).
+    - Amended (2026-12-18): what a run that stops leaves, and that `--overwrite` replaces it (§5).
     - Amended (2026-12-18): which rows of a table with a rate a part holds (§5); when v0.2 becomes fixed ([sim-truth.md §6](sim-truth.md#6-versioning)).
 - v0.1 (2026-12-04): defined the base directory of relative paths (§1).

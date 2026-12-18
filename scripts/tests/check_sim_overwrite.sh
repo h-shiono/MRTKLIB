@@ -6,6 +6,8 @@
 # A dataset directory holds the files of one run. A directory that holds
 # anything is refused, so that files of an earlier run never mix with new ones;
 # --overwrite removes the files that the manifest in it lists, and no other.
+# A run that stops leaves a manifest with the status incomplete, which lists
+# the files of the run, so --overwrite can replace what it left.
 set -u
 
 mrtk=$1
@@ -34,6 +36,12 @@ refused() {
 
 "$mrtk" sim "$conf" --stations ST01,ST02 --output "$dir" || fail "first run"
 cp "$dir/manifest.json" "$work/manifest.first"
+grep -q '"status": "complete"' "$dir/manifest.json" || fail "the manifest of a finished run is not complete"
+
+# the manifest names the build that wrote it, as `mrtk --version` does
+git=$("$mrtk" --version 2>&1 | sed -n 's/.* git \([^ )]*\)).*/\1/p' | head -1)
+[ -n "$git" ] || fail "no git description in mrtk --version"
+grep -qF "\"git\": \"$git\"" "$dir/manifest.json" || fail "the manifest does not hold the git description $git"
 
 refused "is not empty" --stations ST01
 cmp -s "$dir/manifest.json" "$work/manifest.first" || fail "a refused run changed the manifest"
@@ -68,5 +76,29 @@ refused "has no manifest.json" --stations ST01 --overwrite
 rm -rf "$dir"
 mkdir -p "$dir"
 "$mrtk" sim "$conf" --stations ST01 --output "$dir" --overwrite || fail "--overwrite on an empty directory"
+
+# A run that stops before its end: a limit on the size of a file ends it while
+# it writes a table or an observation file (the manifest is smaller than the
+# limit, which is 32 or 64 KiB depending on the shell).
+part=$work/stopped
+if (ulimit -c 0; ulimit -f 64; "$mrtk" sim "$conf" --output "$part" 2> "$err"); then
+    fail "a run with a limit on the file size finished"
+fi
+grep -q '"status": "incomplete"' "$part/manifest.json" || fail "a run that stopped left no incomplete manifest"
+grep -q '"obs/ST03.rnx"' "$part/manifest.json" || fail "the incomplete manifest does not list the files of the run"
+[ ! -e "$part/obs/ST03.rnx" ] || fail "the run was not stopped before its last file"
+if "$mrtk" sim "$conf" --output "$part" 2> "$err"; then
+    fail "an incomplete dataset was written over without --overwrite"
+fi
+"$mrtk" sim "$conf" --output "$part" --overwrite || fail "--overwrite on an incomplete dataset"
+"$mrtk" sim "$conf" --output "$work/whole" || fail "reference run"
+diff -r "$work/whole" "$part" || fail "the dataset written over an incomplete one differs from a new one"
+
+# a file left by a run that stopped while it wrote a manifest is not a file of the user
+rm -rf "$part"
+mkdir -p "$part"
+echo x > "$part/manifest.json.tmp"
+"$mrtk" sim "$conf" --stations ST01 --output "$part" || fail "a directory with only manifest.json.tmp was refused"
+[ ! -e "$part/manifest.json.tmp" ] || fail "manifest.json.tmp was left"
 
 echo PASS

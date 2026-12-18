@@ -227,7 +227,7 @@ def model_range(table, rr, t):
 
 
 def expected_params(config):
-    """Return {component: SHA-256 of its `key=value` lines} for the builtin components."""
+    """Return {component: (parameters, SHA-256 of their `key=value` lines)} for the builtin ones."""
     out = {}
     for comp, tab in config.get("components", {}).items():
         if tab.get("source") != "builtin" or comp not in DEFAULTS:
@@ -238,13 +238,17 @@ def expected_params(config):
             "{}={}\n".format(k, v if isinstance(v, str) else "%.17g" % v)
             for k, v in sorted(par.items())
         )
-        out[comp] = hashlib.sha256(text.encode()).hexdigest()
+        out[comp] = (par, hashlib.sha256(text.encode()).hexdigest())
     return out
 
 
 def check_manifest(man, config, config_path):
-    """Check the hashes of the manifest against the files of the configuration."""
+    """Check the manifest against the configuration and the files it names."""
     base = os.path.dirname(os.path.abspath(config_path))
+    if man.get("status") != "complete":
+        fail("manifest: status is {!r}: the dataset is not to be used".format(man.get("status")))
+    if not man["generator"]["version"] or not man["generator"]["git"]:
+        fail("manifest: the generator has no version or no git description")
     if man["config_sha256"] != sha256_file(config_path):
         fail("manifest: config_sha256 is not the SHA-256 of " + config_path)
     oc = config["orbit_clock"]
@@ -267,7 +271,14 @@ def check_manifest(man, config, config_path):
                     comp, entry["source"], source
                 )
             )
-        if entry["params_sha256"] != params.get(comp, ""):
+        par, digest = params.get(comp, ({}, ""))
+        if entry["params"] != par or list(entry["params"]) != sorted(par):
+            fail(
+                "manifest: params of {} are {}, effective parameters {}".format(
+                    comp, entry["params"], par
+                )
+            )
+        if entry["params_sha256"] != digest:
             fail(
                 "manifest: params_sha256 of {} is not the hash of its effective parameters".format(
                     comp

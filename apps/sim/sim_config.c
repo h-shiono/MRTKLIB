@@ -980,28 +980,33 @@ int sim_select(sim_cfg_t* cfg, const char* stations, const char* start, const ch
 }
 const char* sim_comp_name(int comp) { return comp_names[comp]; }
 
-void sim_params_text(const sim_cfg_t* cfg, int comp, char* text, size_t size) {
-    const sim_par_t* par = &cfg->par;
+int sim_params(const sim_cfg_t* cfg, int comp, sim_param_t par[SIM_MAXPARAM]) {
+    const sim_par_t* p = &cfg->par;
+    int n = 0;
 
-    text[0] = '\0';
     if (cfg->source[comp] != SIM_SRC_BUILTIN) {
-        return;
+        return 0;
     }
+    /* in the order of the keys */
     switch (comp) {
         case SIM_COMP_SAT_CODE_BIAS:
-            snprintf(text, size, "intra_freq_sigma_m=%.17g\nsigma_m=%.17g\n", par->sat_code_intra, par->sat_code_sigma);
+            par[n++] = (sim_param_t){"intra_freq_sigma_m", NULL, p->sat_code_intra};
+            par[n++] = (sim_param_t){"sigma_m", NULL, p->sat_code_sigma};
             break;
         case SIM_COMP_RCV_CLOCK:
-            snprintf(text, size, "sigma_s=%.17g\ntau_s=%.17g\n", par->clk_sigma, par->clk_tau);
+            par[n++] = (sim_param_t){"sigma_s", NULL, p->clk_sigma};
+            par[n++] = (sim_param_t){"tau_s", NULL, p->clk_tau};
             break;
         case SIM_COMP_RCV_CODE_BIAS:
-            snprintf(text, size, "sigma_m=%.17g\n", par->rcv_code_sigma);
+            par[n++] = (sim_param_t){"sigma_m", NULL, p->rcv_code_sigma};
             break;
         case SIM_COMP_NOISE:
-            snprintf(text, size, "code_sigma_m=%.17g\nelevation_dependence=%s\nphase_sigma_m=%.17g\n", par->noise_code,
-                     par->noise_cosecant ? "cosecant" : "none", par->noise_phase);
+            par[n++] = (sim_param_t){"code_sigma_m", NULL, p->noise_code};
+            par[n++] = (sim_param_t){"elevation_dependence", p->noise_cosecant ? "cosecant" : "none", 0.0};
+            par[n++] = (sim_param_t){"phase_sigma_m", NULL, p->noise_phase};
             break;
         default:
             break;
     }
+    return n;
 }

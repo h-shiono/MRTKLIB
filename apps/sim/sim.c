@@ -282,13 +282,18 @@ int mrtk_sim(int argc, char** argv) {
     }
     cfg->overwrite = overwrite;
 
-    /* the inputs are read before the output directory is touched, and the
-       manifest is written last: a dataset with a manifest is complete */
-    stat =
-        stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_products(cfg, nav) && sim_prepare_output(cfg);
+    /* the inputs are read before the output directory is touched. The manifest
+       is written first, with the status incomplete and the files of the run,
+       and again when they are all written: a run that stops leaves a directory
+       that says so, which --overwrite can replace */
+    stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_products(cfg, nav) &&
+           sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
     if (stat) {
         sim_satbias_init(cfg, sb);
-        stat = sim_write_tables(cfg, nav, sb) && sim_generate(cfg, nav, sb) && sim_write_manifest(cfg);
+        stat = sim_write_tables(cfg, nav, sb) && sim_generate(cfg, nav, sb) && sim_write_manifest(cfg, 1);
+        if (!stat) {
+            sim_error("%s: the dataset is incomplete, as its manifest says: run again with --overwrite", cfg->outdir);
+        }
     }
     freenav(nav, 0xFF);
     free(nav);

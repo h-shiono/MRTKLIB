@@ -133,8 +133,8 @@ def main():
     args = ap.parse_args()
 
     man = read_manifest(args.whole)
-    if not man["subset"]["complete"]:
-        fail("{}: not a complete dataset".format(args.whole))
+    if man.get("status") != "complete" or not man["subset"]["complete"]:
+        fail("{}: not a complete dataset of the whole configuration".format(args.whole))
     whole_tab = {t: read_table(os.path.join(args.whole, t)) for t in man["tables"]}
     whole_obs = {
         f: read_rinex(os.path.join(args.whole, f)) for f in man["observation_outputs"][0]["files"]
@@ -145,6 +145,8 @@ def main():
     for part in args.parts:
         pm = read_manifest(part)
         sub = pm["subset"]
+        if pm.get("status") != "complete":
+            fail("{}: the run that wrote the part did not finish".format(part))
         if sub["complete"]:
             fail("{}: the subset of a part is marked complete".format(part))
         skip = ("subset", "observation_outputs")
