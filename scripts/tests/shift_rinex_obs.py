@@ -15,6 +15,7 @@ synthetic records.
 """
 
 import argparse
+import calendar
 import sys
 from pathlib import Path
 
@@ -52,6 +53,13 @@ def shift_record(line: str, codes: list[str], system: str, offset: float, iono: 
             value = f"{float(value) + shift:14.3f}"
         res += value + field[14:16]
     return res.rstrip() + "\n"
+
+
+def epoch_seconds(line: str) -> float:
+    """Return the time of a RINEX 3 epoch line ("> yyyy mm dd hh mm ss.sss ...") in seconds."""
+    f = line[1:].split()
+    whole = calendar.timegm(tuple(int(x) for x in f[:5]) + (0,))
+    return whole + float(f[5])
 
 
 def selftest() -> int:
@@ -101,7 +109,18 @@ def selftest() -> int:
         if result != expected:
             print(f"FAIL {name}:\n  got      {result!r}\n  expected {expected!r}")
             failed += 1
-    print(f"selftest: {len(cases) - failed} of {len(cases)} cases passed")
+    # elapsed time across midnight and the end of a month and a year
+    epochs = [
+        ("> 2026 01 21 00 00  0.0000000  0 25", "> 2026 01 22 00 00  0.0000000  0 25", 86400.0),
+        ("> 2026 01 31 23 59 30.0000000  0 25", "> 2026 02 01 00 00  0.0000000  0 25", 30.0),
+        ("> 2025 12 31 23 58  0.0000000  0 25", "> 2026 01 01 00 00  0.0430000  0 25", 120.043),
+    ]
+    for start, end, expected in epochs:
+        if abs(epoch_seconds(end) - epoch_seconds(start) - expected) > 1e-6:
+            print(f"FAIL elapsed time {start!r} -> {end!r}: expected {expected} s")
+            failed += 1
+    total = len(cases) + len(epochs)
+    print(f"selftest: {total - failed} of {total} cases passed")
     return 1 if failed else 0
 
 
@@ -145,10 +164,9 @@ def main() -> int:
             out.append(line)
             continue
         if line[0] == ">":
-            f = line[1:].split()
-            t = int(f[3]) * 3600 + int(f[4]) * 60 + float(f[5])
+            t = epoch_seconds(line)
             t0 = t if t0 is None else t0
-            tt = t - t0 + (86400.0 if t < t0 else 0.0)
+            tt = t - t0
         if line[0] not in args.sys:
             out.append(line)
             continue
