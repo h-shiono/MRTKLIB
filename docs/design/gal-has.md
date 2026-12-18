@@ -396,7 +396,11 @@ block, and the IODref of each slot, from the orbit block or, for a clock-only
 message, from the IOD-set cache. The IOD-set cache is used only when it was
 read with a mask of the same satellite list (`has_mask_t.crc`): a Mask ID
 reused for another list would map the slots to other satellites. The check is on the list only: after a HAS "do not use" flush, a new mask
-with the same list uses the IOD sets received before the flush. `has->msg` is
+with the same list uses the IOD sets received before the flush. The cache is
+also used only within 30 minutes of the orbit block that defined the pair:
+the ICD allows one definition of a Mask ID and IOD Set ID pair within any
+30-minute window ([1] 7.6.1), so after that the pair may have been redefined
+by an orbit message that was not received. `has->msg` is
 filled next to the `ssr[]` updates and changes none of them.
 
 Each completed message is written once: the collector restarts on the next
@@ -418,7 +422,8 @@ data (the HAS-UA code is not available to the project yet):
 | Velocity, clock rate terms | 0 |
 | GPS L2 P | `2W` (the obs code of the HAS signal table) |
 | Clock "shall not be used" | Left out. A text reader keeps the previous clock, the `.has` path drops it |
-| Clock without known IODref | Left out (counted) |
+| Clock without known IODref | Left out (counted): IOD set not received, read with another satellite list, or defined 30 minutes or more before the clock |
+| Clock of an older IOD set after the orbit of a newer one | Written with the IODE of its own set ([1] 7.6); the `.has` path rejects it through its `iod[0] == iod[1]` gate |
 | Clock full set and subset in one message | Two CLOCK blocks, each with the interval of its MT1 block; a clock in both is written once, in the subset block (the decoder applies it last) |
 | Code bias | Every masked satellite, with a count of 0 when none is provided |
 | Phase bias | Metres with 4 decimals, yaw 0, integer and wide-lane indicators 0, jump counter = PDI |

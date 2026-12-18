@@ -164,6 +164,10 @@ static int has_bits_ok(int i, int n, int nbit) { return i >= 0 && n >= 0 && i + 
  * leaving a wide margin for the real signal ([1] 6.4.1 collection window). */
 #define HAS_MAX_LATENCY 600.0
 
+/* a Mask ID + IOD Set ID pair has no more than one definition within any
+ * 30-minute window ([1] 7.6.1) */
+#define HAS_IODSET_WINDOW 1800.0
+
 /* count set bits in a HAS satellite mask span -------------------------------*/
 static int popcount_field(const uint8_t* buff, int pos, int len) {
     int i, cnt = 0;
@@ -331,6 +335,7 @@ static int decode_has_orbit(has_t* has, const uint8_t* msg, int i, int nbit, int
 
     memset(io, 0, sizeof(has_iodset_t));
     io->maskcrc = m->crc;
+    io->t0 = t0;
 
     for (j = 0; j < m->nsat; j++) {
         nb = has_iodref_bits(m->gnssid[j]);
@@ -671,9 +676,12 @@ static int decode_has_phasebias(has_t* has, const uint8_t* msg, int i, int nbit,
 
 /* start the record of a message whose mask is known (has_t.msg) -----------
  * The IODref of a slot comes from the IOD-set cache only when the cache was
- * read with a mask of the same satellite list: a Mask ID reused for another
- * list, or a cache older than a flush, maps slots to other satellites. */
-static void has_rec_start(has_t* has, int mid, int iodset) {
+ * read with a mask of the same satellite list (a Mask ID reused for another
+ * list, or a cache older than a flush, maps slots to other satellites) and
+ * the orbit block that defined it is less than 30 minutes from the message:
+ * within that window the pair has one definition only ([1] 7.6.1), later the
+ * pair may have been redefined by an orbit message that was not received. */
+static void has_rec_start(has_t* has, int mid, int iodset, gtime_t t0) {
     const has_mask_t* m = &has->mask[mid];
     const has_iodset_t* io = &has->iodset[mid][iodset];
     has_msgsat_t* rs;
@@ -681,6 +689,10 @@ static void has_rec_start(has_t* has, int mid, int iodset) {
 
     if (io->valid && !cache) {
         trace(NULL, 2, "has_rec_start: iodset (mid=%d,id=%d) read with another mask\n", mid, iodset);
+    } else if (cache && fabs(timediff(t0, io->t0)) >= HAS_IODSET_WINDOW) {
+        trace(NULL, 2, "has_rec_start: iodset (mid=%d,id=%d) defined %.0f s before\n", mid, iodset,
+              timediff(t0, io->t0));
+        cache = 0;
     }
     has->msg.nsat = m->nsat;
     for (j = 0; j < m->nsat; j++) {
@@ -769,7 +781,7 @@ static int decode_has_mt1(has_t* has, const uint8_t* msg, int nbit, gtime_t time
     rec->iodset = iodset;
     rec->mask = fmask;
     rec->crc = rtk_crc24q(msg, nbit / 8);
-    has_rec_start(has, mid, iodset);
+    has_rec_start(has, mid, iodset, t0);
 
     if (forbit) {
         if ((i = decode_has_orbit(has, msg, i, nbit, mid, iodset, t0)) < 0) {

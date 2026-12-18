@@ -1,22 +1,33 @@
 /*------------------------------------------------------------------------------
  * unit test : Galileo HAS corrections as BNC broadcast-correction text (#763)
  *
- * (A) Golden text. Five synthetic MT1 messages (two GNSS, cell mask, clock
- *     multipliers 1-3, NA / "shall not be used" entries) are written as .has
- *     records and converted with has_conv_bnc(). The expected text below was
- *     derived from the ICD fields and scale factors, not from the writer
- *     output. It pins choices that are PROVISIONAL until they are checked
- *     against the HAS reference user algorithm: BNC layout before 2026-08,
- *     orbit in the RTCM-SSR sense of ssr_t, GPS L2 P as 2W, the HAS validity
- *     interval index in the update-interval field, "shall not be used" clocks
- *     left out, masked satellites with no code bias written with a count of 0,
- *     phase-bias indicators 0 with the PDI as jump counter.
- *     A sixth message has both clock blocks (two CLOCK blocks, one interval
- *     each; a subset "not available" keeps the full-set clock) and phase biases on GPS L2 / L5 and Galileo E5a / E5b /
- * E5. (B) A repeated message is written once; a clock-only message of an IOD set not received, or of an IOD set read
- * with another mask, has no IODref and is left out. (C) has_t.msg matches the ssr_t entries the decoder wrote for the
- * message. (D) A rejected message leaves has_t.msg invalid. (E) With a .has file as argument: (C) for every message of
- * the file.
+ * (A) Golden text. Six synthetic MT1 messages (two GNSS, cell mask, clock
+ *     multipliers 1-3, NA / "shall not be used" entries, both clock blocks in
+ *     one message, phase biases on GPS L1 / L2 / L5 and Galileo E1 / E5a /
+ *     E5b / E5 / E6) are written as .has records and converted with
+ *     has_conv_bnc(). The expected text below was derived from the ICD fields
+ *     and scale factors, not from the writer output. It pins choices that are
+ *     PROVISIONAL until they are checked against the HAS reference user
+ *     algorithm: BNC layout before 2026-08, orbit in the RTCM-SSR sense of
+ *     ssr_t, GPS L2 P as 2W, the HAS validity interval index in the
+ *     update-interval field, "shall not be used" clocks left out, masked
+ *     satellites with no code bias written with a count of 0, phase-bias
+ *     indicators 0 with the PDI as jump counter, two CLOCK blocks for a full
+ *     set and a subset (a subset "not available" keeps the full-set clock).
+ *
+ * (B) A repeated message is written once. A clock-only message of an IOD set
+ *     not received, or of an IOD set read with another mask, has no IODref and
+ *     is left out. The IOD-set cache gives an IODref only within 30 minutes of
+ *     the orbit block that defined the pair (HAS SIS ICD 7.6.1): the same pair
+ *     an hour later without its orbit message has none; 1799 s keeps it,
+ *     1800 s does not. A clock of an older IOD set after the orbit of a newer
+ *     one keeps the IODref of its own set (ICD 7.6).
+ *
+ * (C) has_t.msg matches the ssr_t entries the decoder wrote for the message.
+ *
+ * (D) A rejected message leaves has_t.msg invalid.
+ *
+ * (E) With a .has file as argument: (C) for every message of the file.
  *
  * Explicit CHECK macro (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
@@ -183,6 +194,28 @@ static void make_msg2(bits_t* b) {
     put(b, 13, -4096); /* G05 NA */
     put(b, 13, 1);
     put(b, 13, -1);
+}
+
+/* clock full set of mask 3 at a given TOH and IOD set (as message 2) */
+static void make_clk(bits_t* b, int toh, int iodset) {
+    put_header(b, toh, 0x08, 3, iodset);
+    put(b, 4, 3);
+    put(b, 2, 1);
+    put(b, 2, 0);
+    put(b, 13, 10);
+    put(b, 13, -4096);
+    put(b, 13, 1);
+    put(b, 13, -1);
+}
+
+/* orbit only, mask 3, IOD set 8 (newer than message 1's set 7) */
+static void make_orb8(bits_t* b) {
+    put_header(b, 60, 0x10, 3, 8);
+    put(b, 4, 10);
+    orbit(b, 8, 46, 1, 1, 1);
+    orbit(b, 8, 78, 1, 1, 1);
+    orbit(b, 10, 702, 1, 1, 1);
+    orbit(b, 10, 703, 1, 1, 1);
 }
 
 /* message 3: clock full set of an IOD set not received */
@@ -429,6 +462,54 @@ int main(int argc, char** argv) {
         CHECK(stat.nback == 0, "B: no block out of epoch order");
         fclose(fin);
         fclose(fout);
+    }
+
+    /* ---- (B) the same pair an hour later, its orbit message not received ---- */
+    {
+        FILE *fin = tmpfile(), *fout = tmpfile();
+        has_bnc_stat_t stat;
+        char text[8192];
+        size_t n;
+
+        feed(NULL, fin, &m1, 3612);
+        feed(NULL, fin, &m2, 7222);
+        feed(NULL, fin, &m1, 10812);
+        feed(NULL, fin, &m2, 10822);
+        rewind(fin);
+        has_conv_bnc(fin, fout, (gtime_t){0}, (gtime_t){0}, "HASIS", &stat);
+        rewind(fout);
+        n = fread(text, 1, sizeof(text) - 1, fout);
+        text[n] = '\0';
+        CHECK(stat.nmsg == 4 && stat.ndup == 0 && stat.nout == 3 && stat.nblk == 9 && stat.nclkiod == 3 &&
+                  stat.nclknu == 2,
+              "B: clock an hour after its orbit block left out");
+        CHECK(!strstr(text, "> CLOCK 2024 02 04 02 00 20.0") && strstr(text, "> CLOCK 2024 02 04 03 00 20.0"),
+              "B: clock after the orbit block of the same hour written");
+        fclose(fin);
+        fclose(fout);
+    }
+
+    /* ---- (B) 30-minute window boundary; older IOD set after a newer orbit ---- */
+    {
+        has_t* has = has_new();
+        bits_t clk, orb8;
+
+        feed(has, NULL, &m1, 3612); /* orbit block of (3, 7) at 01:00:10 */
+        make_clk(&clk, 1809, 7);
+        CHECK(feed(has, NULL, &clk, 5411) == 10 && has->msg.sat[0].iodref == 45, "B: 1799 s after the orbit: IODref");
+        make_clk(&clk, 1810, 7);
+        CHECK(feed(has, NULL, &clk, 5412) == 10 && has->msg.sat[0].iodref == -1, "B: 1800 s after the orbit: none");
+        CHECK(cross_check(has) == 0, "B: ssr_t unaffected by the window");
+        has_free(has);
+
+        has = has_new();
+        feed(has, NULL, &m1, 3612);
+        make_orb8(&orb8);
+        CHECK(feed(has, NULL, &orb8, 3662) == 10, "B: orbit of IOD set 8 decoded");
+        make_clk(&clk, 70, 7);
+        CHECK(feed(has, NULL, &clk, 3672) == 10 && has->msg.sat[0].iodref == 45 && has->msg.sat[3].iodref == 701,
+              "B: clock of IOD set 7 after set 8 keeps the IODref of set 7");
+        has_free(has);
     }
 
     /* ---- (B) time window on the reference time ---- */

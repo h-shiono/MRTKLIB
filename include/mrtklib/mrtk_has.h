@@ -80,6 +80,7 @@ typedef struct {                       /* cached HAS mask (per Mask ID) */
 typedef struct {        /* cached IOD set (per Mask ID + IOD Set ID) */
     int valid;          /* 0:empty, 1:populated */
     uint32_t maskcrc;   /* has_mask_t.crc of the mask the orbit block was read with */
+    gtime_t t0;         /* reference time of the orbit block that defined it */
     int iodref[MAXSAT]; /* reference IOD per mask slot */
 } has_iodset_t;
 
@@ -216,13 +217,17 @@ int has_read_record(FILE* fp, int* prn, uint8_t* page56, gtime_t* time);
  * the layout of the BNC help, section "Broadcast Corrections", as BNC wrote it
  * before 2026-08 (11-field epoch record, no ORBIT source-format record). The
  * epoch is the message reference time; the update-interval field holds the
- * HAS validity interval index of the block ([1] Table 23), which is how the
- * EUSPA HAS reference user algorithm reads a mountpoint containing E6, HASIS
- * or HASJRC. The clocks of a full-set and of a subset block are written as two
- * CLOCK blocks, each with its own interval. Values keep the RTCM-SSR sense of ssr_t (orbit: subtracted from
- * the broadcast position; clock and biases: added). A clock without a known
- * IODref, or marked "shall not be used", is left out; a block without records
- * is not written.
+ * HAS validity interval index of the block (HAS SIS ICD Table 23), which is
+ * how the EUSPA HAS reference user algorithm reads a mountpoint containing
+ * E6, HASIS or HASJRC. The clocks of a full-set and of a subset block are
+ * written as two CLOCK blocks, each with its own interval. Values keep the
+ * RTCM-SSR sense of ssr_t (orbit: subtracted from the broadcast position;
+ * clock and biases: added).
+ *
+ * A clock is left out when it is marked "shall not be used", or when its
+ * IODref is unknown: its IOD set was not received with the same satellite
+ * list within 30 minutes (HAS SIS ICD 7.6.1). A block without records is not
+ * written.
  *
  * @param[in]     msg         Decoded message (has_t.msg, valid)
  * @param[in,out] fp          Output text file
