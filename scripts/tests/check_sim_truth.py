@@ -24,7 +24,10 @@ Checks
   arcs      the epochs with an observation in each RINEX file are the arcs of
             `arcs.csv`, and the reasons agree with the bounds of the period
   mask      a satellite with a truth is observed at exactly the epochs at
-            which its elevation, computed here, is above the elevation mask
+            which its elevation, computed here, is above the elevation mask.
+            The rows of `sat_orbit_clock.csv` stand for the truth: a gap of
+            the truth that is shorter than the rate of that table leaves no
+            row out, and this check would then fail a correct dataset
   obs       code and phase minus the model built from the tables: within the
             rounding when the noise is off, and distributed as the configured
             noise when it is on (mode final-product; in mode none the clock
@@ -611,7 +614,11 @@ def main():
         # every satellite with a truth, observed or not, at every epoch of the run
         run_dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in run_ms])
         for sat in sorted(tables):
-            _, _, el, inside = model_range(tables[sat], stations[sta], run_ms * 1e-3 - run_dtr)
+            trx = run_ms * 1e-3 - run_dtr
+            _, _, el, inside = model_range(tables[sat], stations[sta], trx)
+            # the simulator starts its light-time iteration at 0.075 s and
+            # needs a truth there too: next to a gap the two can differ
+            inside &= tables[sat].eval(trx - 0.075)[2]
             judged = inside & (np.abs(el - mask) > EL_TOL)
             observed = np.isin(run_ms, np.array(sorted(obs.get(sat, {})), dtype=np.int64))
             nmask += int(judged.sum())

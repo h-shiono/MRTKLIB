@@ -5851,8 +5851,8 @@ set_tests_properties(sim_multi_same PROPERTIES
 
 # Times that are not whole seconds: the period starts at a quarter of a second
 # and the tables have rates of 0.5 s, 1.5 s and 0.25 s, so their first rows lie
-# before the period start, two of them in the second before (00:29:59.750 and
-# 00:29:58.750).
+# before the period start, two of them at a fraction of an earlier second
+# (00:29:59.750 and 00:29:58.750).
 _sim_dataset(subsec START "2026-05-01T00:30:00.250" END "2026-05-01T00:31:00.250" ORBIT_CLOCK "${_SIM_FINAL}"
     OUTPUT "table_rates_s = { sat_orbit_clock = 0.5, sat_bias = 1.5, rcv_bias = 0.25 }"
     COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}")
@@ -5917,6 +5917,8 @@ _sim_reject_option(station        "station 'ST09' is not in" --stations ST01,ST0
 _sim_reject_option(span_outside   "the span is not inside the period" --span 2026-05-01T00:29:59 2026-05-01T00:35:00)
 _sim_reject_option(span_empty     "the span has no observation epoch" --span 2026-05-01T00:30:00.100 2026-05-01T00:30:00.900)
 _sim_reject_option(span_form      "a time has the form" --span 2026-05-01T-5:30:00 2026-05-01T00:35:00)
+_sim_reject_option(span_fraction  "a time has the form" --span 2026-05-01T00:30:00.1.2 2026-05-01T00:35:00)
+_sim_reject_option(span_digits    "a time has the form" --span 2026-05-01T00:30:00 2026-05-01T00:35:00.2500)
 # a period that the orbit product does not cover
 set(SIM_START "2026-05-01T01:55:00")
 set(SIM_END "2026-05-01T02:05:00")

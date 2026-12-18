@@ -227,27 +227,28 @@ static int hash_inputs(sim_cfg_t* cfg) {
 static int parse_time(const char* str, gtime_t* time) {
     static const int mday[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     static const char form[] = "dddd-dd-ddTdd:dd:dd";
-    double ep[6], ms;
-    int ymdhm[5], n = 0;
+    double ep[6];
+    int ymdhm[5], n, i;
     char sec[16];
 
-    /* sscanf() takes a sign and blanks where a digit belongs */
+    /* the form is checked character by character: sscanf() takes a sign or a
+       blank where a digit belongs */
     for (n = 0; form[n]; n++) {
         if (form[n] == 'd' ? !isdigit((unsigned char)str[n]) : str[n] != form[n]) {
             return 0;
         }
     }
-    if (sscanf(str, "%4d-%2d-%2dT%2d:%2d:%15[0-9.]%n", ymdhm, ymdhm + 1, ymdhm + 2, ymdhm + 3, ymdhm + 4, sec, &n) <
-            6 ||
-        str[n] || strlen(str) < 19 || !isdigit((unsigned char)sec[0]) || !isdigit((unsigned char)sec[1]) ||
-        (sec[2] && sec[2] != '.')) {
-        return 0;
+    if (str[n]) { /* a fraction of one to three digits */
+        for (i = 1; isdigit((unsigned char)str[n + i]); i++) {
+        }
+        if (str[n] != '.' || i < 2 || i > 4 || str[n + i]) {
+            return 0;
+        }
     }
+    sscanf(str, "%4d-%2d-%2dT%2d:%2d:%15s", ymdhm, ymdhm + 1, ymdhm + 2, ymdhm + 3, ymdhm + 4, sec);
     ep[5] = atof(sec);
-    ms = ep[5] * 1E3;
     if (ymdhm[0] < 1980 || ymdhm[0] > 2099 || ymdhm[1] < 1 || ymdhm[1] > 12 || ymdhm[2] < 1 ||
-        ymdhm[2] > mday[ymdhm[1] - 1] || ymdhm[3] > 23 || ymdhm[4] > 59 || ep[5] >= 60.0 ||
-        fabs(ms - floor(ms + 0.5)) > 1E-6) {
+        ymdhm[2] > mday[ymdhm[1] - 1] || ymdhm[3] > 23 || ymdhm[4] > 59 || ep[5] >= 60.0) {
         return 0;
     }
     if (ymdhm[1] == 2 && ymdhm[2] == 29 && ymdhm[0] % 4 != 0) {
