@@ -405,6 +405,37 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 
 ---
 
+### mrtk sim
+
+Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are drafts, and the command is built in stages.
+
+```bash
+mrtk sim [options] <sim.toml>
+```
+
+| Option | Description |
+|--------|-------------|
+| `-h`, `--help` | Show help |
+
+Everything else is in the configuration file. Relative paths in it are resolved from the directory of the file. A key that the specification does not define is an error, not a warning, so that a typo never changes a dataset silently; a value that the specification defines and this version does not implement is an error as well.
+
+What this version does:
+
+- GPS, signals `L1C` and `L2W`, code and carrier phase.
+- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself).
+- Error-free observations: geometric range and satellite clock. Every component of `[components]` must be absent or have `source = "none"`; the phase has no ambiguity yet.
+- Output: one RINEX 3.05 file per station, `<output.dir>/obs/<station>.rnx`. The truth tables and the manifest are not written yet.
+
+Two runs of the same configuration write the same bytes: the header date is the start of the period, not the time of the run.
+
+```bash
+mrtk sim network/sim.toml          # writes network/<output.dir>/obs/*.rnx
+```
+
+Positioning such a file with a configuration that models nothing but the range and the satellite clock (single point positioning, `ionosphere = "dual-freq"`, `troposphere = "off"`, no antenna file, `satellite_ephemeris = "precise"` for `final-product` and `"brdc"` for `none`) returns the station coordinates to about 1 mm, the rounding of the observation file.
+
+---
+
 ## Global Options
 
 | Option | Description |
@@ -413,7 +444,7 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 | `--version`, `-v` | Show version |
 
 > Inside a subcommand, the help-flag policy is per-subcommand. `-h` is the
-> help flag in eight of the ten subcommands; the exceptions are
+> help flag in nine of the eleven subcommands; the exceptions are
 > [`mrtk post`](#mrtk-post) (where `-h` means fix-and-hold AR) and
 > [`mrtk convert`](#mrtk-convert) (where `-h` is the HNAV output file).
 > In those two subcommands, use `--help` (or `-?` in `mrtk post`).

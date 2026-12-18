@@ -1,0 +1,24 @@
+# mrtk post configuration that models what mrtk sim composes when every
+# component is off: geometric range and satellite clock, nothing else.
+
+[positioning]
+mode = "single"
+signals = ["G1C", "G2W"]
+systems = ["GPS"]
+elevation_mask = 5.0
+satellite_ephemeris = "brdc"
+
+[positioning.corrections]
+satellite_antenna = false
+receiver_antenna = false
+phase_windup = "off"
+tidal_correction = "off"
+raim_fde = false
+
+[positioning.atmosphere]
+ionosphere = "dual-freq"
+troposphere = "off"
+
+[output]
+format = "xyz"
+time_decimals = 3

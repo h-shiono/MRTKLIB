@@ -1,6 +1,6 @@
 # Simulation Truth Specification (`mrtk sim`) — v0.2 (draft)
 
-Status: draft. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet.
+Status: draft. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
 
 Defines the truth output of `mrtk sim`, the network-scale observation simulator, and the conventions that both the simulator and an estimator validated against it must follow. Inputs to the simulator are specified in [Simulation Input Specification](sim-input.md).
 
@@ -34,7 +34,7 @@ L_r,j^s = rho + c (dt_r - dt^s) + T - mu_j I + lambda_j (N + b_r,j - b_j^s) + m_
 
 `I` relates to STEC by `I = 40.3e16 * STEC / f_L1^2` with STEC in TECU.
 
-**Epoch tag.** As in a real receiver, the epoch written with an observation is the receiver clock reading `t_tag`, which lies on the nominal epoch grid. The observation is taken at the true receive time `t = t_tag - dt_r`: the geometry (`rho`, satellite clock, atmosphere) is evaluated for that `t`, and `c dt_r` enters the ranges as written above. Nothing is corrected for the receiver clock afterwards (`RCV CLOCK OFFS APPL` is 0 in RINEX).
+**Epoch tag.** As in a real receiver, the epoch written with an observation is the receiver clock reading `t_tag`, which lies on the nominal epoch grid. The observation is taken at the true receive time `t = t_tag - dt_r`: the geometry (`rho`, satellite clock, atmosphere) is evaluated for that `t`, and `c dt_r` enters the ranges as written above. Nothing is corrected for the receiver clock afterwards: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied.
 
 ## 3. Conventions (must match between simulator and estimator)
 
@@ -163,7 +163,7 @@ Definitions:
 
 - `rinex-3.05` (default) for post-processing, and/or `rtcm3-msm7` for streaming. Conversion between the two may use existing MRTKLIB tools; the manifest lists every observation file with its format.
 - RINEX files are `obs/<station>.rnx`, one per station. v0.2 writes the code and the phase of every signal (`C1C L1C C2W L2W` for the v0 signals); Doppler and signal strength are not written.
-- The `DATE` field of the RINEX header is the period start, not the time of the run, so that two runs write the same bytes.
+- The `DATE` field of the RINEX header is the period start (in UTC, as the format asks), not the time of the run, so that two runs write the same bytes. `TIME OF FIRST OBS` and `TIME OF LAST OBS` are the first and the last epoch of the file that have an observation.
 - **Quantization**: RINEX and RTCM3 have finite resolution. Truth values are defined *before* quantization; the rounding error is part of the observation noise. It is far below a cycle, so a check of double-differenced ambiguities against integers is not affected.
 - Loss-of-lock indicators follow `slips.csv` (`lli_flagged`).
 
@@ -181,5 +181,6 @@ Definitions:
     - The manifest lists every component with the source actually used; `link_diagnostics` is a boolean; `params_sha256` is defined (§5.1).
     - New convention key `epoch_tag` (§2, §3).
     - Defined: the broadcast form of the relativistic term in mode `none` and the rule that selects the broadcast record of an epoch (§4), the sort order of tables without an `epoch` column and the scope of `arc_id` (§5, §5.2), which satellites `sat_orbit_clock.csv` holds and how `iode_changes.csv` is built (§5.2), RINEX file names, observation types and header date (§5.3), when `slips.csv` and `outages.csv` are written (§5).
+    - Reworded: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied (§2). Defined: the header date is in UTC, and `TIME OF FIRST OBS` / `TIME OF LAST OBS` are the first and the last epoch with an observation (§5.3).
     - The rules for matching an estimator's output against the truth are no longer part of this specification; §7 (versioning) became §6 and §5.4 became §5.3.
 - v0.1 (2026-12-04): defined the arc boundaries in `arcs.csv` (§5.2).

@@ -258,14 +258,23 @@ set(_MRTK_APP_SOURCES
     apps/dumpcssr/cssr_parse.c
     apps/cssr2rtcm3/cssr2rtcm3.c
     apps/l6extract/l6extract.c
+    apps/sim/sim.c
+    apps/sim/sim_config.c
+    apps/sim/sim_gen.c
 )
 add_executable(mrtk ${_MRTK_APP_SOURCES})
-target_include_directories(mrtk PRIVATE apps/rtkrcv)
+# src/core/tomlc99: mrtk sim walks its configuration file with the TOML parser
+# itself, to reject the keys the option loader of the library only warns about.
+target_include_directories(mrtk PRIVATE apps/rtkrcv src/core/tomlc99)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
 # rtkrcv.c and vt.c use C11 atomics for the console state and stop request
 # their threads share, and the command layer uses C11 as the core does;
 # override the global -ansi (P-01).
 set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
+    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+)
+# mrtk sim is new code and written in C11 (designated initializers, snprintf).
+set_source_files_properties(apps/sim/sim.c apps/sim/sim_config.c apps/sim/sim_gen.c PROPERTIES
     COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
 )
 
@@ -291,7 +300,7 @@ if(EMSCRIPTEN)
         "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
 
     add_executable(mrtk_web ${_MRTK_APP_SOURCES})
-    target_include_directories(mrtk_web PRIVATE apps/rtkrcv)
+    target_include_directories(mrtk_web PRIVATE apps/rtkrcv src/core/tomlc99)
     target_link_libraries(mrtk_web PRIVATE mrtklib)
     set_target_properties(mrtk_web PROPERTIES
         MRTK_WASM_WEB ON
@@ -5561,6 +5570,76 @@ _cssr2rtcm3_l6gap(_t5   5  230 10)
 add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
+
+# ── mrtk sim: observation simulator ─────────────────────────────────────────
+# Specification: docs/reference/sim-input.md, docs/reference/sim-truth.md.
+# Inputs: tests/data/sim/README.md. The orbit, clock and navigation files are
+# those of the dataset igs_iflc-v1; the stations are fictional points.
+#
+# sim_<mode>_gen writes 10 minutes at 1 Hz for three stations with every
+# component off. sim_<mode>_post_<station> positions them with a configuration
+# that models the geometric range and the satellite clock and nothing else, so
+# the position must be the given one: measured mean offset per component at
+# most 0.04 mm and largest 3D offset 1.1 mm (rounding of the code to 1 mm,
+# amplified about three times by the ionosphere-free combination). The check
+# also requires a solution at every epoch that uses every simulated satellite,
+# and that the phase times its wavelength is the code (measured within 0.6 mm):
+# positioning does not read the phase, which has no ambiguity or bias yet.
+set(_SIM_SRC ${CMAKE_SOURCE_DIR}/tests/data/sim)
+set(_SIM_CHECK ${CMAKE_SOURCE_DIR}/scripts/tests/check_sim_position.py)
+set(SIM_DATA ${_IFLCDATA})
+set(SIM_STATIONS ${_SIM_SRC}/stations.csv)
+set(_SIM_NAV ${_IFLCDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx)
+set(_SIM_final_EPH
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK)
+set(_SIM_final_CONF ${_SIM_SRC}/spp_precise.toml)
+set(_SIM_none_EPH "")
+set(_SIM_none_CONF ${_SIM_SRC}/spp_brdc.toml)
+
+foreach(_mode final none)
+    set(_dir ${CMAKE_BINARY_DIR}/sim/${_mode})
+    configure_file(${_SIM_SRC}/${_mode}.toml.in ${_dir}/sim.toml @ONLY)
+    add_test(NAME sim_${_mode}_gen COMMAND $<TARGET_FILE:mrtk> sim ${_dir}/sim.toml)
+    set_tests_properties(sim_${_mode}_gen PROPERTIES
+        FIXTURES_REQUIRED igs_iflc_data
+        FIXTURES_SETUP    sim_${_mode}_out
+        TIMEOUT           60
+        LABELS            "regression;sim")
+    foreach(_sta ST01 ST02 ST03)
+        add_test(NAME sim_${_mode}_post_${_sta}
+            COMMAND $<TARGET_FILE:mrtk> post -k ${_SIM_${_mode}_CONF} -o ${_dir}/${_sta}.pos
+                ${_dir}/out/obs/${_sta}.rnx ${_SIM_NAV} ${_SIM_${_mode}_EPH})
+        set_tests_properties(sim_${_mode}_post_${_sta} PROPERTIES
+            FIXTURES_REQUIRED "igs_iflc_data;sim_${_mode}_out"
+            FIXTURES_SETUP    sim_${_mode}_pos_${_sta}
+            TIMEOUT           60
+            LABELS            "regression;sim")
+        add_test(NAME sim_${_mode}_check_${_sta}
+            COMMAND ${Python3_EXECUTABLE} ${_SIM_CHECK}
+                --stations ${SIM_STATIONS} --station ${_sta} --phase-equals-code
+                --obs ${_dir}/out/obs/${_sta}.rnx ${_dir}/${_sta}.pos)
+        set_tests_properties(sim_${_mode}_check_${_sta} PROPERTIES
+            FIXTURES_REQUIRED "sim_${_mode}_out;sim_${_mode}_pos_${_sta}"
+            LABELS            "absolute;sim")
+    endforeach()
+endforeach()
+
+# A configuration the specification does not allow is refused with a message
+# that names the key, and nothing is written: an unknown key is an error, not a
+# warning. These files name inputs that do not exist; the configuration is
+# checked before any of them is opened.
+set(_SIM_REJECT_SH [=[out=$("$0" sim "$1" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -eq 1 ] && grep -qF "$2" <<<"$out"]=])
+function(_sim_reject name message)
+    add_test(NAME sim_reject_${name}
+        COMMAND bash -c "${_SIM_REJECT_SH}" $<TARGET_FILE:mrtk> ${_SIM_SRC}/reject/${name}.toml "${message}")
+    set_tests_properties(sim_reject_${name} PROPERTIES TIMEOUT 60 LABELS "regression;sim")
+endfunction()
+_sim_reject(unknown_key       "'sead' is not a key of the specification")
+_sim_reject(unknown_parameter "'components.noise.code_sigma' is not a key of the specification")
+_sim_reject(unused_key        "'orbit_clock.sp3' is not used by this mode")
+_sim_reject(missing_key       "'period.end' is required")
+_sim_reject(unsupported_value "'output.compress' = true is not supported in this version")
 
 # ── Test timeouts under instrumentation (#298) ──────────────────────────────
 # The sanitizer and coverage presets run every test several times slower; they
