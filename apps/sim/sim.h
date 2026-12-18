@@ -1,0 +1,572 @@
+/*------------------------------------------------------------------------------
+ * sim.h : internal definitions of the `mrtk sim` observation simulator
+ *
+ * Copyright (C) 2026, MRTKLIB Contributors, All rights reserved.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * description : Types and functions shared by the sources of `mrtk sim`. The
+ *               interface the simulator is built to is specified in
+ *               docs/reference/sim-input.md (configuration and inputs) and
+ *               docs/reference/sim-truth.md (conventions and outputs).
+ *
+ *-----------------------------------------------------------------------------*/
+#ifndef MRTK_SIM_H
+#define MRTK_SIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "mrtklib/mrtk_eph.h"
+#include "mrtklib/mrtk_foundation.h"
+#include "mrtklib/mrtk_nav.h"
+#include "mrtklib/mrtk_time.h"
+
+#define SIM_SPEC_INPUT "sim-input-v0" /* identifier of the input specification */
+#define SIM_SPEC_TRUTH "sim-truth-v0" /* identifier of the truth specification */
+#define SIM_SPEC_VERSION "0.2"        /* version of the specifications that this program follows */
+
+#define SIM_MAXPATH 1024                   /* max length of a file path, terminator included */
+#define SIM_MAXFILE 16                     /* max number of files of one orbit/clock key */
+#define SIM_MAXSIG NFREQ                   /* max number of signals: one observation slot each */
+#define SIM_MAXNAME 32                     /* max length of a station name, terminator included */
+#define SIM_MAXLABEL 64                    /* max length of a free-form station label, terminator included */
+#define SIM_MAXSCENARIO 256                /* max length of the scenario label, terminator included */
+#define SIM_MAXINPUT (1 + 3 * SIM_MAXFILE) /* max number of input files: stations, nav, sp3, clk */
+
+/* range of the integer ambiguity of an arc (cycles): wide enough that two arcs
+   rarely share a value, small enough that the phase stays close to the code */
+#define SIM_AMB_MAX 1000
+
+/* orbit and clock modes (sim-truth.md section 4) */
+enum { SIM_ORB_FINAL = 0, SIM_ORB_NONE };
+
+/* component sources */
+enum { SIM_SRC_NONE = 0, SIM_SRC_BUILTIN, SIM_SRC_EXTERNAL };
+
+/* components, in the order the truth manifest lists them */
+enum {
+    SIM_COMP_SAT_CODE_BIAS = 0,
+    SIM_COMP_SAT_PHASE_BIAS,
+    SIM_COMP_RCV_CLOCK,
+    SIM_COMP_RCV_CODE_BIAS,
+    SIM_COMP_RCV_PHASE_BIAS,
+    SIM_COMP_IONOSPHERE,
+    SIM_COMP_TROPOSPHERE,
+    SIM_COMP_MULTIPATH,
+    SIM_COMP_NOISE,
+    SIM_COMP_SLIPS,
+    SIM_COMP_OUTAGES,
+    SIM_NCOMP
+};
+
+/* tables whose rate `output.table_rates_s` sets */
+enum { SIM_RATE_SAT_ORBIT_CLOCK = 0, SIM_RATE_SAT_BIAS, SIM_RATE_RCV_BIAS, SIM_RATE_TROPO, SIM_RATE_IONO, SIM_NRATE };
+
+/* how an arc starts or ends (sim-truth.md section 5.2) */
+enum { SIM_ARC_START = 0, SIM_ARC_RISE, SIM_ARC_SET, SIM_ARC_NO_ORBIT_CLOCK, SIM_ARC_END };
+
+/* truth tables, in the order the manifest lists them */
+enum {
+    SIM_TAB_STATIONS = 0,
+    SIM_TAB_SAT_ORBIT_CLOCK,
+    SIM_TAB_IODE_CHANGES,
+    SIM_TAB_SAT_BIAS,
+    SIM_TAB_RCV_CLOCK,
+    SIM_TAB_RCV_BIAS,
+    SIM_TAB_ARCS,
+    SIM_TAB_SLIPS,
+    SIM_NTAB
+};
+
+/** @brief State of a SHA-256 computation. */
+typedef struct {
+    uint32_t h[8];   /**< hash state */
+    uint8_t buf[64]; /**< partial block */
+    uint64_t len;    /**< bytes hashed so far */
+} sim_sha256_t;
+
+/** @brief Key of one random stream (sim_stream()). */
+typedef struct {
+    uint64_t key[2];
+} sim_stream_t;
+
+/** @brief One simulated signal. Signal i fills observation slot i. */
+typedef struct {
+    char name[4];  /**< name of the specification, e.g. "L1C" */
+    uint8_t code;  /**< observation code (CODE_???) */
+    double freq;   /**< carrier frequency (Hz) */
+    double lambda; /**< carrier wavelength (m) */
+} sim_sig_t;
+
+#define SIM_MAXPARAM 4 /* max number of parameters of a builtin model */
+
+/** @brief One effective parameter of a builtin model, as the manifest holds it. */
+typedef struct {
+    const char* key; /**< key of the configuration */
+    const char* str; /**< value of a key that takes a name; NULL for a number */
+    double num;      /**< value of a key that takes a number */
+} sim_param_t;
+
+/** @brief Parameters of the builtin models (sim-input.md section 1.5). */
+typedef struct {
+    double clk_sigma, clk_tau;             /**< rcv_clock: sigma_s, tau_s */
+    double sat_code_sigma, sat_code_intra; /**< sat_code_bias: sigma_m, intra_freq_sigma_m */
+    double rcv_code_sigma;                 /**< rcv_code_bias: sigma_m */
+    double noise_code, noise_phase;        /**< noise: code_sigma_m, phase_sigma_m */
+    int noise_cosecant;                    /**< noise: elevation_dependence = "cosecant" */
+} sim_par_t;
+
+/** @brief One station of the station file. */
+typedef struct {
+    char name[SIM_MAXNAME];      /**< station name: the identifier everywhere */
+    char xyz[3][32];             /**< coordinates as written in the station file */
+    double rr[3];                /**< true position, ECEF (m) */
+    double pos[3];               /**< true position, geodetic {lat,lon,h} (rad,rad,m) */
+    char antenna[SIM_MAXLABEL];  /**< free-form label, copied through */
+    char receiver[SIM_MAXLABEL]; /**< free-form label, copied through */
+    char tier[SIM_MAXLABEL];     /**< free-form label, copied through */
+} sim_sta_t;
+
+/** @brief One input file of the configuration, as the manifest lists it. */
+typedef struct {
+    const char* role;          /**< "stations", "nav", "sp3" or "clk" */
+    const char* path;          /**< its resolved path: a field of the configuration */
+    char written[SIM_MAXPATH]; /**< its path as the configuration writes it */
+    char sha256[65];           /**< SHA-256 of its content (hex) */
+} sim_input_t;
+
+/** @brief A loaded `sim.toml`. Paths are resolved (sim-input.md section 1). */
+typedef struct {
+    char path[SIM_MAXPATH];         /**< the configuration file as given */
+    char config_sha256[65];         /**< hash of the configuration (sim-input.md section 1.6) */
+    char scenario[SIM_MAXSCENARIO]; /**< label of the scenario, copied to the manifest */
+    int ninput;                     /**< number of input files */
+    sim_input_t input[SIM_MAXINPUT];
+    int64_t seed;        /**< random seed */
+    gtime_t start, end;  /**< period (GPST), end not included */
+    int64_t interval_ms; /**< epoch interval (ms) */
+    int64_t nepoch;      /**< number of epochs of the period */
+    int navsys;          /**< systems (SYS_???) */
+    int nsig;            /**< number of signals */
+    sim_sig_t sig[SIM_MAXSIG];
+    int sigorder[SIM_MAXSIG]; /**< signal indices in the order of the signal names */
+    int nsat;                 /**< number of satellites of the selected systems */
+    int sat[MAXSAT];          /**< their numbers, in the order of their ids ("G01" < "G02") */
+    double elmask;            /**< elevation mask (rad) */
+    char stafile[SIM_MAXPATH];
+    int nsta;
+    sim_sta_t* sta; /**< stations, in the order of the station file */
+    int mode;       /**< orbit and clock mode (SIM_ORB_???) */
+    int nnav, nsp3, nclk;
+    char nav[SIM_MAXFILE][SIM_MAXPATH];
+    char sp3[SIM_MAXFILE][SIM_MAXPATH];
+    char clk[SIM_MAXFILE][SIM_MAXPATH];
+    int source[SIM_NCOMP];      /**< source of each component (SIM_SRC_???) */
+    sim_par_t par;              /**< parameters of the builtin models */
+    char outdir[SIM_MAXPATH];   /**< dataset directory */
+    int64_t rate_ms[SIM_NRATE]; /**< table rates (ms) */
+    char frame[8];              /**< reference frame of the truth, set by sim_load_products() */
+    int nsel;                   /**< number of stations this run generates */
+    int* sel;                   /**< their indices in sta[], in the order of the station names */
+    int64_t k0, k1;             /**< observation epochs this run generates: k0 <= k < k1 */
+    int64_t span_ms[2];         /**< span of the run as offsets from the period start (ms), end not included */
+    int partial;                /**< 1: the run generates a part, not every station and the whole period */
+    int overwrite;              /**< 1: replace the files that a manifest in the output directory lists */
+} sim_cfg_t;
+
+/** @brief Satellite biases of the builtin models, by satellite number - 1 and signal index. */
+typedef struct {
+    double code[MAXSAT][SIM_MAXSIG];  /**< code bias of the observed signals (m) */
+    double phase[MAXSAT][SIM_MAXSIG]; /**< phase bias of the observed signals (cycles) */
+    double datum[MAXSAT][2];          /**< code bias of the clock-datum signals L1W, L2W (m) */
+} sim_satbias_t;
+
+/** @brief Receiver clock of one station: a first-order Gauss-Markov process. */
+typedef struct {
+    sim_stream_t stream; /**< random stream of the station */
+    double phi, q;       /**< transition factor and deviation of the driving noise (s) */
+    double sigma;        /**< stationary deviation (s) */
+    double x;            /**< clock at the last step (s) */
+    int64_t k;           /**< number of steps taken */
+    int on;              /**< 0: the component is off and the clock is zero */
+} sim_clock_t;
+
+/** @brief One arc: a continuous tracking interval of a station, satellite and signal. */
+typedef struct {
+    int sat, sig;         /**< satellite number and signal index */
+    int id;               /**< arc_id, from 1 per station, satellite and signal */
+    int64_t kstart, kend; /**< first and last observation epoch, as indices in the whole period */
+    int64_t n;            /**< integer ambiguity (cycles) */
+    int sreason, ereason; /**< SIM_ARC_??? */
+} sim_arc_t;
+
+/** @brief Truth of one satellite at a GPST epoch: a row of `sat_orbit_clock.csv`. */
+typedef struct {
+    double rs[3];   /**< true position, ECEF at the epoch (m) */
+    double clk;     /**< true clock without the periodic relativistic term (s) */
+    int has_brdc;   /**< 1: a broadcast record is current, and the fields below are set */
+    int iode, svh;  /**< its issue of data and its health word */
+    double rb[3];   /**< broadcast position (m) */
+    double bclk;    /**< broadcast clock without the periodic relativistic term (s) */
+    double drac[3]; /**< truth minus broadcast: radial, along-track, cross-track (m) */
+    double dclk;    /**< truth minus broadcast clock (m) */
+} sim_satrow_t;
+
+/*----------------------------------------------------------------------------
+ * sim.c
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Report an error of `mrtk sim` on stderr.
+ * @param[in] format  printf format, without the trailing newline
+ * @return 0, so that a caller can `return sim_error(...)`
+ */
+int sim_error(const char* format, ...);
+
+/**
+ * @brief Report a warning of `mrtk sim` on stderr.
+ * @param[in] format  printf format, without the trailing newline
+ */
+void sim_warning(const char* format, ...);
+
+/**
+ * @brief Read the navigation, orbit and clock files the mode uses.
+ * @param[in,out] cfg  configuration; receives the reference frame of the truth
+ * @param[in,out] nav  navigation data, zeroed by the caller
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_load_products(sim_cfg_t* cfg, nav_t* nav);
+
+/*----------------------------------------------------------------------------
+ * sim_config.c
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Load and validate a configuration file.
+ *
+ * Every key the specification does not define is an error, and so is a value
+ * the specification defines but this version does not implement. The input
+ * files that a valid configuration names are hashed, and with them the
+ * configuration (sim-input.md section 1.6).
+ *
+ * @param[in]  path  configuration file (`sim.toml`)
+ * @param[out] cfg   configuration, zeroed by the caller; release with sim_free_config()
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_load_config(const char* path, sim_cfg_t* cfg);
+
+/**
+ * @brief Release what sim_load_config() and sim_select() allocated.
+ * @param[in,out] cfg  configuration
+ */
+void sim_free_config(sim_cfg_t* cfg);
+
+/**
+ * @brief Select the part of the dataset that this run generates.
+ * @param[in,out] cfg       loaded configuration
+ * @param[in]     stations  comma-separated station names, or NULL for all
+ * @param[in]     start     start of the span (GPST, as `period.start`), or NULL for the whole period
+ * @param[in]     end       end of the span, not included; NULL exactly when `start` is
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_select(sim_cfg_t* cfg, const char* stations, const char* start, const char* end);
+
+/**
+ * @brief Time at an offset from the period start.
+ * @param[in] cfg  configuration
+ * @param[in] ms   offset (ms)
+ * @return the time, built from whole milliseconds so that no rounding error accumulates
+ */
+gtime_t sim_time(const sim_cfg_t* cfg, int64_t ms);
+
+/**
+ * @brief Time of an observation epoch (the receiver clock reading).
+ * @param[in] cfg  configuration
+ * @param[in] k    epoch index in the period, 0 at the period start
+ * @return `start + k * interval`, computed from k so that it does not depend on where a run starts
+ */
+gtime_t sim_epoch(const sim_cfg_t* cfg, int64_t k);
+
+/**
+ * @brief Write a time of the period as `YYYY-MM-DDThh:mm:ss.sss` (GPST).
+ * @param[in]  cfg  configuration
+ * @param[in]  ms   offset from the period start (ms)
+ * @param[out] str  24 characters with the terminator
+ */
+void sim_time_str(const sim_cfg_t* cfg, int64_t ms, char* str);
+
+/**
+ * @brief Name of a component, as in `[components.<name>]`.
+ * @param[in] comp  component (SIM_COMP_???)
+ * @return the name
+ */
+const char* sim_comp_name(int comp);
+
+/**
+ * @brief Write a real number as the manifest and the hashes hold it.
+ *
+ * C's `%.17g`, with `.0` added when that has no decimal point (`3600.0`,
+ * `1.0e-08`): the text always reads as a real number and gives the same
+ * double back.
+ *
+ * @param[in]  val  a finite number
+ * @param[out] str  32 characters with the terminator
+ */
+void sim_real_str(double val, char* str);
+
+/**
+ * @brief Effective parameters of a builtin component, defaults included, sorted by key.
+ * @param[in]  cfg   configuration
+ * @param[in]  comp  component (SIM_COMP_???)
+ * @param[out] par   the parameters
+ * @return number of parameters; 0 when the component is not builtin or has no parameter
+ */
+int sim_params(const sim_cfg_t* cfg, int comp, sim_param_t par[SIM_MAXPARAM]);
+
+/*----------------------------------------------------------------------------
+ * sim_sha256.c, sim_rng.c
+ *---------------------------------------------------------------------------*/
+
+/** @brief Start a SHA-256 computation. */
+void sim_sha256_init(sim_sha256_t* ctx);
+
+/** @brief Add `n` bytes of `data` to a SHA-256 computation. */
+void sim_sha256_update(sim_sha256_t* ctx, const void* data, size_t n);
+
+/** @brief Finish a SHA-256 computation; `digest` receives 32 bytes. */
+void sim_sha256_final(sim_sha256_t* ctx, uint8_t* digest);
+
+/** @brief Write a 32-byte digest as 64 lower-case hexadecimal digits and a terminator. */
+void sim_sha256_hex(const uint8_t* digest, char* hex);
+
+/**
+ * @brief SHA-256 of the content of a file.
+ * @param[in]  path  file
+ * @param[out] hex   64 hexadecimal digits and a terminator
+ * @return 1 on success, 0 when the file cannot be opened or read (reported on stderr)
+ */
+int sim_sha256_file(const char* path, char* hex);
+
+/**
+ * @brief Key of the random stream that a set of names identifies.
+ *
+ * A name that does not apply is the empty string: a satellite bias has no
+ * station, a receiver bias no satellite. Names, not internal numbers, enter
+ * the key, so a stream does not depend on the position of a station in the
+ * station file or on how the program numbers satellites.
+ *
+ * @param[in]  seed     seed of the configuration
+ * @param[in]  comp     what the stream is for, e.g. "noise"
+ * @param[in]  station  station name or ""
+ * @param[in]  sat      satellite id such as "G01", or ""
+ * @param[in]  signal   signal name such as "L1C", or ""
+ * @param[in]  arc      arc number, or 0
+ * @param[out] stream   stream key
+ */
+void sim_stream(int64_t seed, const char* comp, const char* station, const char* sat, const char* signal, int64_t arc,
+                sim_stream_t* stream);
+
+/**
+ * @brief Two random 64-bit words: a function of the stream, the counter and the draw only.
+ * @param[in]  stream   stream key
+ * @param[in]  counter  position in the stream, e.g. the epoch index from the period start
+ * @param[in]  draw     which value at that position
+ * @param[out] out      two words
+ */
+void sim_random(const sim_stream_t* stream, uint64_t counter, uint64_t draw, uint64_t* out);
+
+/** @brief Uniform random number in [0, 1) (arguments as sim_random()). */
+double sim_uniform(const sim_stream_t* stream, uint64_t counter, uint64_t draw);
+
+/** @brief Standard normal random number (arguments as sim_random()). */
+double sim_normal(const sim_stream_t* stream, uint64_t counter, uint64_t draw);
+
+/** @brief Uniform random integer in [lo, hi] (other arguments as sim_random()). */
+int64_t sim_integer(const sim_stream_t* stream, uint64_t counter, uint64_t draw, int64_t lo, int64_t hi);
+
+/*----------------------------------------------------------------------------
+ * sim_model.c : builtin models
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Satellite code and phase biases of every satellite of the selected systems.
+ * @param[in]  cfg  configuration
+ * @param[out] sb   biases; zero for a component that is not builtin
+ */
+void sim_satbias_init(const sim_cfg_t* cfg, sim_satbias_t* sb);
+
+/**
+ * @brief Receiver code and phase biases of a station.
+ * @param[in]  cfg    configuration
+ * @param[in]  sta    station
+ * @param[out] code   code bias per signal index (m)
+ * @param[out] phase  phase bias per signal index (cycles)
+ */
+void sim_rcv_bias(const sim_cfg_t* cfg, const sim_sta_t* sta, double* code, double* phase);
+
+/**
+ * @brief Start the receiver clock of a station before the first epoch of the period.
+ * @param[in]  cfg  configuration
+ * @param[in]  sta  station
+ * @param[out] clk  clock state
+ */
+void sim_clock_init(const sim_cfg_t* cfg, const sim_sta_t* sta, sim_clock_t* clk);
+
+/**
+ * @brief Receiver clock at the next observation epoch.
+ *
+ * The first call returns the clock of epoch 0 of the period and each further
+ * call that of the next epoch. The process has to be stepped from epoch 0,
+ * also when a run starts later.
+ *
+ * @param[in,out] clk  clock state
+ * @return receiver clock reading minus GPST (s)
+ */
+double sim_clock_step(sim_clock_t* clk);
+
+/**
+ * @brief Integer ambiguity of an arc.
+ * @param[in] cfg  configuration
+ * @param[in] sta  station
+ * @param[in] sat  satellite number
+ * @param[in] sig  signal index
+ * @param[in] arc  arc_id
+ * @return ambiguity (cycles), an integer within +-SIM_AMB_MAX
+ */
+int64_t sim_ambiguity(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int sig, int arc);
+
+/**
+ * @brief Key of the noise stream of one station, satellite and signal.
+ * @param[in]  cfg     configuration
+ * @param[in]  sta     station
+ * @param[in]  sat     satellite number
+ * @param[in]  sig     signal index
+ * @param[out] stream  stream key for sim_noise()
+ */
+void sim_noise_stream(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int sig, sim_stream_t* stream);
+
+/**
+ * @brief Thermal noise of one code and phase observation.
+ * @param[in]  cfg     configuration
+ * @param[in]  stream  stream of sim_noise_stream()
+ * @param[in]  k       epoch index in the period
+ * @param[in]  el      elevation (rad)
+ * @param[out] code    code noise (m)
+ * @param[out] phase   phase noise (m)
+ */
+void sim_noise(const sim_cfg_t* cfg, const sim_stream_t* stream, int64_t k, double el, double* code, double* phase);
+
+/*----------------------------------------------------------------------------
+ * sim_gen.c : satellite truth and observations
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief The broadcast record that is current at an observation epoch.
+ * @param[in] nav   navigation data
+ * @param[in] teph  observation epoch
+ * @param[in] sat   satellite number
+ * @return the record, or NULL when the navigation data has none that is valid at the epoch
+ */
+const eph_t* sim_current_brdc(const nav_t* nav, gtime_t teph, int sat);
+
+/**
+ * @brief True satellite position, velocity and clock at a GPST time.
+ * @param[in]  cfg   configuration (orbit and clock mode)
+ * @param[in]  nav   navigation data
+ * @param[in]  time  time (GPST)
+ * @param[in]  teph  observation epoch that selects the broadcast record
+ * @param[in]  sat   satellite number
+ * @param[out] rs    position and velocity, ECEF at `time` {x,y,z,vx,vy,vz} (m|m/s)
+ * @param[out] dts   effective clock {bias,drift} (s|s/s), periodic relativistic term included
+ * @return 1 on success, 0 when the mode has no truth for the satellite at that time
+ */
+int sim_sat_truth(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, gtime_t teph, int sat, double* rs, double* dts);
+
+/**
+ * @brief Truth of a satellite at a GPST epoch, as the truth tables hold it.
+ * @param[in]  cfg   configuration
+ * @param[in]  nav   navigation data
+ * @param[in]  time  epoch (GPST); it also selects the broadcast record
+ * @param[in]  sat   satellite number
+ * @param[out] row   truth and broadcast values
+ * @return 1 on success, 0 when the mode has no truth for the satellite at that time
+ */
+int sim_sat_row(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, int sat, sim_satrow_t* row);
+
+/**
+ * @brief Generate the observation files of the selected stations and `arcs.csv`.
+ * @param[in] cfg  configuration
+ * @param[in] nav  navigation data
+ * @param[in] sb   satellite biases
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_generate(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb);
+
+/*----------------------------------------------------------------------------
+ * sim_truth.c : output directory, truth tables and manifest
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Check the output directory before anything is written.
+ *
+ * A directory that holds anything is an error, so that files of an earlier
+ * run never mix with new ones. With `overwrite`, the files that the manifest
+ * in the directory lists are removed first, and nothing else.
+ *
+ * @param[in] cfg  configuration
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_prepare_output(const sim_cfg_t* cfg);
+
+/**
+ * @brief Open a truth table for writing and write its header row.
+ * @param[in] cfg  configuration
+ * @param[in] tab  table (SIM_TAB_???)
+ * @return the file, or NULL on error (reported on stderr)
+ */
+FILE* sim_table_open(const sim_cfg_t* cfg, int tab);
+
+/**
+ * @brief Close a file that was written, and report a write error.
+ * @param[in] fp    file
+ * @param[in] name  its name, for the message
+ * @return 1 on success, 0 on a write error (reported on stderr)
+ */
+int sim_close(FILE* fp, const char* name);
+
+/**
+ * @brief Write the arcs of one station to `arcs.csv`, in the order of the table.
+ * @param[in]     fp    `arcs.csv`
+ * @param[in]     cfg   configuration
+ * @param[in]     sta   station
+ * @param[in,out] arcs  arcs of the station; sorted by this function
+ * @param[in]     n     number of arcs
+ */
+void sim_write_arcs(FILE* fp, const sim_cfg_t* cfg, const sim_sta_t* sta, sim_arc_t* arcs, int n);
+
+/**
+ * @brief Write the truth tables that do not come out of the observation pass.
+ * @param[in] cfg  configuration
+ * @param[in] nav  navigation data
+ * @param[in] sb   satellite biases
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb);
+
+/**
+ * @brief Write `manifest.json`.
+ *
+ * A run writes it twice: with the status `incomplete` before the first file of
+ * the dataset, so that an interrupted run leaves a directory that says so and
+ * lists its files, and with the status `complete` after the last one. The file
+ * is replaced as a whole (written under another name and renamed).
+ *
+ * @param[in] cfg       configuration
+ * @param[in] complete  1 = every file of the dataset is written, 0 = not yet
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_write_manifest(const sim_cfg_t* cfg, int complete);
+
+#endif /* MRTK_SIM_H */
