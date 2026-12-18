@@ -369,7 +369,7 @@ static int write_station(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbi
         sim_error("out of memory");
         goto done;
     }
-    if (!(fp = fopen(path, "w+"))) {
+    if (!(fp = fopen(path, "w+x"))) { /* as the tables: a file that is there is not written over */
         sim_error("%s: cannot open the output file", path);
         goto done;
     }

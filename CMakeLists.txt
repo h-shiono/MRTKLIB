@@ -5817,6 +5817,10 @@ set_tests_properties(sim_long_parts_stations sim_long_parts_spans sim_long_parts
 #              not observed, G07 is.
 #   multi      the orbit and the clock product in two files each, cut inside
 #              the period: the dataset is the one of `builtin`.
+#   overlap    three files each that hold the same epochs: one with every
+#              value moved, then the two halves of the satellites. The later
+#              file is used for a satellite that two files hold, so the
+#              dataset is again the one of `builtin`.
 add_test(NAME sim_inputs_gen
     COMMAND ${Python3_EXECUTABLE} ${_SIM_PY}/craft_sim_inputs.py --nav ${_SIM_NAV} --sp3 ${_SIM_SP3}
         --clk ${_SIM_CLK} --out ${_SIM_EDIT} --drop-nav G02 --unhealthy G07
@@ -5848,6 +5852,13 @@ add_test(NAME sim_multi_same
         ${_SIM_OUT}/builtin/out ${_SIM_OUT}/multi/out)
 set_tests_properties(sim_multi_same PROPERTIES
     FIXTURES_REQUIRED "sim_builtin_out;sim_multi_out" TIMEOUT 60 LABELS "regression;sim")
+_sim_dataset(overlap FIXTURES sim_inputs OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}${_SIM_NOISE}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_shift.sp3\", \"${_SIM_EDIT}/sp3_odd.sp3\", \"${_SIM_EDIT}/sp3_even.sp3\"]\nclk = [\"${_SIM_EDIT}/clk_shift.clk\", \"${_SIM_EDIT}/clk_odd.clk\", \"${_SIM_EDIT}/clk_even.clk\"]")
+add_test(NAME sim_overlap_same
+    COMMAND bash -c [=[diff -r -x manifest.json "$0" "$1" && grep -q '"file": "sp3_even.sp3"' "$1/manifest.json"]=]
+        ${_SIM_OUT}/builtin/out ${_SIM_OUT}/overlap/out)
+set_tests_properties(sim_overlap_same PROPERTIES
+    FIXTURES_REQUIRED "sim_builtin_out;sim_overlap_out" TIMEOUT 60 LABELS "regression;sim")
 
 # Times that are not whole seconds: the period starts at a quarter of a second
 # and the tables have rates of 0.5 s, 1.5 s and 0.25 s, so their first rows lie
@@ -5881,6 +5892,12 @@ add_test(NAME sim_overwrite
         ${_SIM_OUT}/overwrite)
 set_tests_properties(sim_overwrite PROPERTIES FIXTURES_REQUIRED igs_iflc_data TIMEOUT 120 LABELS "regression;sim")
 
+# A NUL character in the configuration or the station file would end the text
+# for the parsers: refused, as its escape in the configuration is (reject/nul_*).
+add_test(NAME sim_nul
+    COMMAND bash ${_SIM_PY}/check_sim_nul.sh $<TARGET_FILE:mrtk> ${_SIM_OUT}/final/sim.toml ${_SIM_OUT}/nul)
+set_tests_properties(sim_nul PROPERTIES FIXTURES_REQUIRED igs_iflc_data TIMEOUT 60 LABELS "regression;sim")
+
 # A period within five records of the start of the orbit product: generated,
 # with a warning that the orbit interpolation is one-sided there.
 _sim_dataset(edge START "2026-05-01T00:10:00" END "2026-05-01T00:10:05" ORBIT_CLOCK "${_SIM_FINAL}")
@@ -5904,6 +5921,9 @@ _sim_reject(missing_key       "'period.end' is required")
 _sim_reject(unsupported_value "'output.compress' = true is not supported in this version")
 _sim_reject(negative_sigma    "'components.noise.code_sigma_m' must not be negative")
 _sim_reject(scenario_control  "'scenario' must not hold a control character")
+_sim_reject(nul_value         "the escape of a NUL character")
+_sim_reject(nul_element       "the escape of a NUL character")
+_sim_reject(nul_key           "the escape of a NUL character")
 # options, with a configuration that is valid
 function(_sim_reject_option name message)
     add_test(NAME sim_reject_${name}
@@ -5931,6 +5951,24 @@ add_test(NAME sim_reject_outside
         "the period is not inside the orbit product")
 set_tests_properties(sim_reject_outside PROPERTIES
     FIXTURES_REQUIRED igs_iflc_data TIMEOUT 60 LABELS "regression;sim")
+# a product file without a record, after one that holds every epoch
+set(SIM_START "2026-05-01T00:30:00")
+set(SIM_END "2026-05-01T00:40:00")
+foreach(_kind sp3 clk)
+    if(_kind STREQUAL "sp3")
+        set(_files "sp3 = [\"${_SIM_SP3}\", \"${_SIM_EDIT}/sp3_empty.sp3\"]\nclk = [\"${_SIM_CLK}\"]")
+        set(_message "sp3_empty.sp3: no precise ephemeris")
+    else()
+        set(_files "sp3 = [\"${_SIM_SP3}\"]\nclk = [\"${_SIM_CLK}\", \"${_SIM_EDIT}/clk_empty.clk\"]")
+        set(_message "clk_empty.clk: no precise clock")
+    endif()
+    set(SIM_ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\n${_files}")
+    configure_file(${_SIM_SRC}/dataset.toml.in ${_SIM_OUT}/${_kind}_empty/sim.toml @ONLY)
+    add_test(NAME sim_reject_${_kind}_empty
+        COMMAND bash -c "${_SIM_REJECT_SH}" $<TARGET_FILE:mrtk> ${_SIM_OUT}/${_kind}_empty/sim.toml "${_message}")
+    set_tests_properties(sim_reject_${_kind}_empty PROPERTIES
+        FIXTURES_REQUIRED "igs_iflc_data;sim_inputs" TIMEOUT 60 LABELS "regression;sim")
+endforeach()
 
 # ── Test timeouts under instrumentation (#298) ──────────────────────────────
 # The sanitizer and coverage presets run every test several times slower; they

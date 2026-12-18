@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_sys.h"
@@ -202,14 +203,19 @@ static char* manifest_read(const sim_cfg_t* cfg, names_t* names) {
     }
     return text;
 }
-/* open the file that becomes the manifest -------------------------------------------------*/
+/* open the file that becomes the manifest ---------------------------------------------------
+ * An entry of that name, left by a run that stopped or put there by someone
+ * else, is removed, of a link the link only, and the file is created: the
+ * simulator never writes through an entry that it finds in the directory.
+ *-----------------------------------------------------------------------------*/
 static FILE* manifest_open(const sim_cfg_t* cfg) {
     FILE* fp;
     char tmp[SIM_MAXPATH + MAXENTRY];
 
     dataset_path(cfg, MANIFEST_TMP, tmp, sizeof(tmp));
     createdir(tmp);
-    if (!(fp = fopen(tmp, "w"))) {
+    remove(tmp);
+    if (!(fp = fopen(tmp, "wx"))) {
         sim_error("%s: cannot open the output file", tmp);
     }
     return fp;
@@ -217,21 +223,22 @@ static FILE* manifest_open(const sim_cfg_t* cfg) {
 /* put the manifest in place -----------------------------------------------------------------
  * The file is renamed onto the manifest, which POSIX does in one step: a run
  * that stops, or a disk that is full, leaves the manifest that was there and
- * never a part of one.
+ * never a part of one. On failure the file stays where it is, as after a run
+ * that stopped: the next run removes it, and when another run that started at
+ * the same time took the name, the file is not this run's to remove.
  *-----------------------------------------------------------------------------*/
 static int manifest_close(const sim_cfg_t* cfg, FILE* fp, int stat) {
     char path[SIM_MAXPATH + MAXENTRY], tmp[SIM_MAXPATH + MAXENTRY];
 
     dataset_path(cfg, MANIFEST, path, sizeof(path));
     dataset_path(cfg, MANIFEST_TMP, tmp, sizeof(tmp));
-    stat = sim_close(fp, tmp) && stat;
-    if (stat && rename(tmp, path)) {
-        stat = sim_error("%s: cannot replace the manifest", path);
+    if (!(sim_close(fp, tmp) && stat)) {
+        return 0;
     }
-    if (!stat) {
-        remove(tmp);
+    if (rename(tmp, path)) {
+        return sim_error("%s: cannot replace the manifest", path);
     }
-    return stat;
+    return 1;
 }
 /* mark the manifest of the output directory incomplete --------------------------------------
  * Done before a file of the dataset in the directory is removed: from then on
@@ -269,13 +276,11 @@ static int count_entries(const char* dir) {
     closedir(dp);
     return n;
 }
-static int file_exists(const char* path) {
-    FILE* fp = fopen(path, "rb");
+/* 1 = the directory has an entry of that name, also one that cannot be opened: a link to nothing */
+static int entry_exists(const char* path) {
+    struct stat st;
 
-    if (fp) {
-        fclose(fp);
-    }
-    return fp != NULL;
+    return !lstat(path, &st);
 }
 int sim_prepare_output(const sim_cfg_t* cfg) {
     names_t old = {0}, tables = {0}, obs = {0};
@@ -300,7 +305,7 @@ int sim_prepare_output(const sim_cfg_t* cfg) {
     for (i = 0; i < 2; i++) {
         for (j = 0; j < list[i]->n; j++) {
             dataset_path(cfg, list[i]->name[j], path, sizeof(path));
-            if (!has_name(&old, list[i]->name[j]) && file_exists(path)) {
+            if (!has_name(&old, list[i]->name[j]) && entry_exists(path)) {
                 sim_error("%s: exists and is not listed in the manifest of the output directory: nothing is removed",
                           path);
                 goto done;
@@ -334,7 +339,9 @@ FILE* sim_table_open(const sim_cfg_t* cfg, int tab) {
 
     dataset_path(cfg, table_names[tab], path, sizeof(path));
     createdir(path);
-    if (!(fp = fopen(path, "w"))) {
+    /* no file of the run is in the directory when the run starts
+       (sim_prepare_output()): one that is there now is not written over */
+    if (!(fp = fopen(path, "wx"))) {
         sim_error("%s: cannot open the output file", path);
         return NULL;
     }

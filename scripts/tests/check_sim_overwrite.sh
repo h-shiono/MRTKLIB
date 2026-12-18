@@ -62,6 +62,14 @@ refused "not listed in the manifest" --stations ST03 --overwrite
 [ -f "$dir/obs/ST01.rnx" ] && [ -f "$dir/manifest.json" ] || fail "a refused --overwrite removed files"
 rm "$dir/obs/ST03.rnx"
 
+# the same for a link to nothing, which no program can open for reading: it is
+# an entry of the directory, and writing to it would create the file it names
+ln -s "$work/elsewhere.rnx" "$dir/obs/ST03.rnx"
+refused "not listed in the manifest" --stations ST03 --overwrite
+[ -f "$dir/obs/ST01.rnx" ] && [ -f "$dir/manifest.json" ] || fail "a refused --overwrite removed files"
+[ ! -e "$work/elsewhere.rnx" ] || fail "a refused --overwrite wrote through a link"
+rm "$dir/obs/ST03.rnx"
+
 # a manifest that lists a file outside the dataset
 cp "$dir/manifest.json" "$work/manifest.good"
 sed 's|"stations.csv"|"../stations.csv"|' "$work/manifest.good" > "$dir/manifest.json"
@@ -102,5 +110,15 @@ mkdir -p "$part"
 echo x > "$part/manifest.json.tmp"
 "$mrtk" sim "$conf" --stations ST01 --output "$part" || fail "a directory with only manifest.json.tmp was refused"
 [ ! -e "$part/manifest.json.tmp" ] || fail "manifest.json.tmp was left"
+
+# nor is a link of that name: the link goes, and the file it names is not written
+rm -rf "$part"
+mkdir -p "$part"
+echo keep > "$work/linked.txt"
+ln -s "$work/linked.txt" "$part/manifest.json.tmp"
+"$mrtk" sim "$conf" --stations ST01 --output "$part" || fail "a directory with a link named manifest.json.tmp was refused"
+[ "$(cat "$work/linked.txt")" = keep ] || fail "the manifest was written through the link manifest.json.tmp"
+[ -f "$part/manifest.json" ] && [ ! -L "$part/manifest.json" ] || fail "the manifest is not a file of its own"
+grep -q '"status": "complete"' "$part/manifest.json" || fail "the run with the link did not finish"
 
 echo PASS

@@ -154,9 +154,37 @@ static void check_window(const sim_cfg_t* cfg, const nav_t* nav) {
             SP3_HALF);
     }
 }
+/* number of records that a product file holds by itself: -1 = error (reported) ---*/
+static int file_records(const char* file, int clk) {
+    nav_t* nav = (nav_t*)calloc(1, sizeof(nav_t));
+    int n;
+
+    if (!nav) {
+        sim_error("out of memory");
+        return -1;
+    }
+    if (clk) {
+        n = readrnxc(file, nav);
+    } else {
+        readsp3(file, nav, 0);
+        n = nav->ne;
+    }
+    freenav(nav, 0xFF);
+    free(nav);
+    return n;
+}
+/* read the navigation files and the products -------------------------------------------------
+ * readsp3() and readrnxc() merge the records of one epoch, so a file that
+ * repeats epochs of an earlier one need not add any: whether it holds records
+ * is then asked of the file alone. They give the records of the file they
+ * read the number 0 and merge in the order of that number, the later record
+ * over the earlier one; the records read before get -1, so that the file
+ * later in the list is the one used for a satellite and an epoch that two
+ * files hold, whatever the order qsort() leaves equal records in.
+ *-----------------------------------------------------------------------------*/
 int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
     char frame[8];
-    int i;
+    int i, j, n;
 
     for (i = 0; i < cfg->nnav; i++) {
         if (readrnx(cfg->nav[i], 0, "", NULL, nav, NULL) <= 0) {
@@ -168,7 +196,6 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
         return sim_error("%s: the navigation files have no ephemeris", cfg->path);
     }
     for (i = 0; i < cfg->nsp3; i++) {
-        int ne = nav->ne;
         if (!sp3_frame(cfg->sp3[i], frame)) {
             return 0;
         }
@@ -178,14 +205,25 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
                              cfg->sp3[0]);
         }
         strcpy(cfg->frame, frame);
+        for (j = 0; j < nav->ne; j++) {
+            nav->peph[j].index = -1;
+        }
+        n = nav->ne;
         readsp3(cfg->sp3[i], nav, 0);
-        if (nav->ne <= ne) {
-            return sim_error("%s: no precise ephemeris", cfg->sp3[i]);
+        if (nav->ne <= n && (n = file_records(cfg->sp3[i], 0)) <= 0) {
+            return n < 0 ? 0 : sim_error("%s: no precise ephemeris", cfg->sp3[i]);
         }
     }
     for (i = 0; i < cfg->nclk; i++) {
+        for (j = 0; j < nav->nc; j++) {
+            nav->pclk[j].index = -1;
+        }
+        n = nav->nc;
         if (readrnxc(cfg->clk[i], nav) <= 0) {
             return sim_error("%s: no precise clock", cfg->clk[i]);
+        }
+        if (nav->nc <= n && (n = file_records(cfg->clk[i], 1)) <= 0) {
+            return n < 0 ? 0 : sim_error("%s: no precise clock", cfg->clk[i]);
         }
     }
     if (cfg->mode != SIM_ORB_FINAL) {

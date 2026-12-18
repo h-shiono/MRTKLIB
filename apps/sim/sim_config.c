@@ -407,6 +407,48 @@ static int valid_label(const char* label) {
     }
     return 1;
 }
+/* text of a file that the simulator parses itself: NULL = error (reported) ------------------
+ * The parsers work on C strings, for which a NUL character ends the text: what
+ * follows one would never be read, and so never be checked.
+ *-----------------------------------------------------------------------------*/
+static char* read_text(const char* path, const char* what) {
+    FILE* fp;
+    char *text = NULL, *tmp;
+    size_t n = 0, size = 0, k = 0;
+    int stat = 1;
+
+    if (!(fp = fopen(path, "rb"))) {
+        sim_error("%s: cannot open the %s", path, what);
+        return NULL;
+    }
+    /* read to the end, without asking for the size: the file may be a pipe */
+    do {
+        if (n + 4096 >= size) {
+            size = 2 * size + 8192;
+            if (!(tmp = (char*)realloc(text, size))) {
+                stat = 0;
+                break;
+            }
+            text = tmp;
+        }
+        n += k = fread(text + n, 1, 4096, fp);
+    } while (k == 4096);
+
+    if (!stat || ferror(fp)) {
+        fclose(fp);
+        free(text);
+        sim_error("%s: cannot read the %s", path, what);
+        return NULL;
+    }
+    fclose(fp);
+    text[n] = '\0';
+    if (memchr(text, '\0', n)) {
+        free(text);
+        sim_error("%s: the %s holds a NUL character", path, what);
+        return NULL;
+    }
+    return text;
+}
 /* station file (sim-input.md section 1.3) ---------------------------------------*/
 static int load_stations(sim_cfg_t* cfg) {
     static const char* const header[] = {"station", "x_m", "y_m", "z_m", "antenna", "receiver", "tier"};
@@ -415,6 +457,11 @@ static int load_stations(sim_cfg_t* cfg) {
     char buf[MAXLINE], *line, *field[7], *end;
     int i, j, lineno = 0, nmax = 0, header_seen = 0, stat = 0;
 
+    /* fgets() below cannot tell a NUL character in a line from its end */
+    if (!(line = read_text(cfg->stafile, "station file"))) {
+        return 0;
+    }
+    free(line);
     if (!(fp = fopen(cfg->stafile, "r"))) {
         return sim_error("%s: cannot open the station file", cfg->stafile);
     }
@@ -1050,10 +1097,29 @@ static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
     order_lists(cfg);
     return hash_inputs(cfg) && config_hash(root, cfg);
 }
+/* 1 = the text holds the escape of a NUL character --------------------------------------------
+ * In a basic string or a quoted key an odd number of backslashes before
+ * u0000 or U00000000 is that escape. The same characters in a literal string
+ * or a comment are plain text and are refused as well: telling the cases
+ * apart takes a second parser, and one that disagreed with the real one would
+ * let a NUL character through.
+ *-----------------------------------------------------------------------------*/
+static int nul_escape(const char* text) {
+    const char* p = text;
+    size_t n;
+
+    while ((p = strchr(p, '\\'))) {
+        n = strspn(p, "\\");
+        p += n;
+        if (n % 2 && ((*p == 'u' && !strncmp(p + 1, "0000", 4)) || (*p == 'U' && !strncmp(p + 1, "00000000", 8)))) {
+            return 1;
+        }
+    }
+    return 0;
+}
 int sim_load_config(const char* path, sim_cfg_t* cfg) {
-    FILE* fp;
     toml_table_t* root;
-    char errbuf[256];
+    char errbuf[256], *text;
     int stat;
 
     if (strlen(path) >= SIM_MAXPATH) {
@@ -1062,11 +1128,17 @@ int sim_load_config(const char* path, sim_cfg_t* cfg) {
     strcpy(cfg->path, path);
     cfg_file = cfg->path;
 
-    if (!(fp = fopen(path, "r"))) {
-        return sim_error("%s: cannot open the configuration file", path);
+    /* the parser decodes strings and keys into C strings: a NUL character in
+       the file, or the escape of one, would cut off what follows it there */
+    if (!(text = read_text(path, "configuration file"))) {
+        return 0;
     }
-    root = toml_parse_file(fp, errbuf, sizeof(errbuf));
-    fclose(fp);
+    if (nul_escape(text)) {
+        free(text);
+        return sim_error("%s: the escape of a NUL character (\\u0000) is not accepted", path);
+    }
+    root = toml_parse(text, errbuf, sizeof(errbuf));
+    free(text);
     if (!root) {
         return sim_error("%s: %s", path, errbuf);
     }

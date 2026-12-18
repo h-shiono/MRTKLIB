@@ -12,6 +12,17 @@ it at test time, so that no edited product is stored:
   sp3_a.sp3, sp3_b.sp3, clk_a.clk, clk_b.clk
                  the orbit and the clock file cut in two at --split hh:mm:ss:
                  the epochs before it and the epochs from it on
+  sp3_odd.sp3, sp3_even.sp3, clk_odd.clk, clk_even.clk
+                 the orbit and the clock file cut in two by satellite: every
+                 epoch is in both files, and each satellite in one of them
+                 (in the SP3 file of the other half its position is the zero
+                 that marks a missing one)
+  sp3_shift.sp3, clk_shift.clk
+                 the orbit and the clock file with every position moved by
+                 1 km and every clock by 1 microsecond: read before the files
+                 above, none of its values may be left in the result
+  sp3_empty.sp3, clk_empty.clk
+                 the headers alone
 """
 
 import argparse
@@ -84,6 +95,54 @@ def read_sp3(src):
     return lines[:first], blocks
 
 
+def sp3_position(line, shift_km=None):
+    """Return a position line of an SP3 file moved along x, or marked missing without a shift."""
+    if shift_km is None:
+        return line[:4] + "{:14.6f}{:14.6f}{:14.6f}{:14.6f}".format(0, 0, 0, 999999.999999) + "\n"
+    return line[:4] + "{:14.6f}".format(float(line[4:18]) + shift_km) + line[18:]
+
+
+def clk_shift(line, shift_s):
+    """Return a satellite clock line of a RINEX clock file with the clock moved."""
+    f = line.split()
+    end = line.index(f[9], line.index(f[7]) + len(f[7])) + len(f[9])
+    value = "{:.12E}".format(float(f[9]) + shift_s)
+    return line[: end - len(value)] + value + line[end:]
+
+
+def write_overlap(out, clk_header, clk_data, sp3_header, blocks):
+    """Write the files that repeat the epochs of the products; return 0 when a half is empty."""
+    sats = sorted({line[1:4] for b in blocks for line in b[1] if line[0] == "P"})
+    halves = {"odd": set(sats[0::2]), "even": set(sats[1::2])}
+    as_lines = [x for x in clk_data if x.startswith("AS ")]
+    for name, half in halves.items():
+        clk = [x for x in as_lines if x.split()[1] in half]
+        if not half or not clk:
+            return 0
+        sp3 = [
+            x if x[0] != "P" or x[1:4] in half else sp3_position(x) for b in blocks for x in b[1]
+        ]
+        with open(os.path.join(out, "clk_{}.clk".format(name)), "w") as fp:
+            fp.writelines(clk_header + clk)
+        with open(os.path.join(out, "sp3_{}.sp3".format(name)), "w") as fp:
+            fp.writelines(sp3_header + sp3 + ["EOF\n"])
+    with open(os.path.join(out, "clk_shift.clk"), "w") as fp:
+        fp.writelines(clk_header + [clk_shift(x, 1e-6) for x in as_lines])
+    with open(os.path.join(out, "sp3_shift.sp3"), "w") as fp:
+        # a position of zero marks a missing one and stays so
+        lines = [
+            sp3_position(x, 1.0) if x[0] == "P" and float(x[4:18]) else x
+            for b in blocks
+            for x in b[1]
+        ]
+        fp.writelines(sp3_header + lines + ["EOF\n"])
+    with open(os.path.join(out, "clk_empty.clk"), "w") as fp:
+        fp.writelines(clk_header)
+    with open(os.path.join(out, "sp3_empty.sp3"), "w") as fp:
+        fp.writelines(sp3_header + ["EOF\n"])
+    return 1
+
+
 def main():
     """Write the edited files; return 1 when an edit finds nothing to change."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -133,6 +192,9 @@ def main():
             fp.writelines(header + part)
         with open(os.path.join(args.out, "sp3_{}.sp3".format(name)), "w") as fp:
             fp.writelines(sp3_header + [line for b in sp3_part for line in b[1]] + ["EOF\n"])
+    if not write_overlap(args.out, header, data, sp3_header, blocks):
+        print("a half of the satellites has no record")
+        return 1
     return 0
 
 
