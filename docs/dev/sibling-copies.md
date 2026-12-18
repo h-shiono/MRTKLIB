@@ -94,6 +94,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | `detslp_ll`: RTK keeps the previous flags of rover and base and handles half-cycle changes. The others treat bit 0 or bit 1 as a slip | upstream |
 | `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK used the flag of the current one, so the slip was applied one epoch late | fixed |
 | PPP compares every frequency with the first; the CLAS engines compare L1-L2 and L1-L5 | upstream |
+| Intervals above 30 s: when the current and the previous interval are both longer, PPP flags a jump above the threshold only if the rate of the previous interval does not explain it either ([#802](https://github.com/h-shiono/MRTKLIB/issues/802)). The other engines compare the jump with the threshold whatever the interval. Not measured there: RTK takes single differences, in which most of the ionosphere cancels on short baselines | open |
 
 ## `varerr` (RTK, PPP, PPP-RTK, VRS-RTK, SPP)
 

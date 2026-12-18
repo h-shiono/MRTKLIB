@@ -295,7 +295,7 @@ TOML section: `[slip_detection]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `threshold` | float | RTK, PPP, PPP-RTK, VRS | Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled. |
+| `threshold` | float | RTK, PPP, PPP-RTK, VRS | Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled. PPP: when the current and the previous interval of a satellite are both longer than 30 s, a jump above the threshold is a slip only if the rate of the previous interval does not explain it either (#802). |
 | `doppler` | float | RTK, PPP, PPP-RTK | Doppler-phase rate cycle slip detection threshold (cyc/s). 0 = disabled. |
 
 ## Kalman Filter
