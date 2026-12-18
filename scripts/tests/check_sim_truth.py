@@ -23,6 +23,8 @@ Checks
             broadcast as defined, computed from the other columns
   arcs      the epochs with an observation in each RINEX file are the arcs of
             `arcs.csv`, and the reasons agree with the bounds of the period
+  mask      a satellite with a truth is observed at exactly the epochs at
+            which its elevation, computed here, is above the elevation mask
   obs       code and phase minus the model built from the tables: within the
             rounding when the noise is off, and distributed as the configured
             noise when it is on (mode final-product; in mode none the clock
@@ -70,6 +72,12 @@ DEFAULTS = {
 FILE_KEYS = ("stations.file", "orbit_clock.nav", "orbit_clock.sp3", "orbit_clock.clk")
 INTEGER_KEYS = ("seed",)
 SPEC_VERSION = "0.2"
+
+# Elevations within this of the mask are not judged (rad). The simulator takes
+# the line of sight of geodist(), to the satellite position without the Earth
+# rotation of the light time, and this script the rotated one: up to 7e-6 rad
+# apart. An elevation changes by up to 1.5e-4 rad/s, so few epochs fall here.
+EL_TOL = 2e-5
 
 errors = []
 
@@ -358,14 +366,14 @@ def check_manifest(man, config, config_path, dataset):
 
 
 def check_rac(by_sat, epochs):
-    """Return the largest difference (m) between d_radial/along/cross and their definition.
+    """Return the largest error (m) of d_radial/along/cross and the number of rows compared.
 
     Truth minus broadcast, in the axes built from the broadcast position and
     velocity: along = v / |v|, cross = r x v / |r x v|, radial = along x cross.
     The velocity is the central difference of the broadcast positions of the
     rows before and after, where both come from the same record.
     """
-    worst = 0.0
+    worst, nrow = 0.0, 0
     for rows in by_sat.values():
         for a, r, b in zip(rows, rows[1:], rows[2:], strict=False):
             ta, tr, tb = (epochs.ms(x["epoch"]) for x in (a, r, b))
@@ -386,7 +394,8 @@ def check_rac(by_sat, epochs):
             want = np.array([radial @ d, along @ d, cross @ d])
             got = np.array([float(r[c]) for c in ("d_radial_m", "d_along_m", "d_cross_m")])
             worst = max(worst, np.abs(got - want).max())
-    return worst
+            nrow += 1
+    return worst, nrow
 
 
 def check_sorted(name, rows, keys):
@@ -512,13 +521,12 @@ def main():
                 )
             )
             break
-    worst_rac = check_rac(by_sat, epochs)
+    worst_rac, nrac = check_rac(by_sat, epochs)
     print(
-        "tables: {} rows of sat_orbit_clock.csv, d_radial/along/cross within {:.6f} m".format(
-            len(tab["sat_orbit_clock"]), worst_rac
-        )
+        "tables: {} rows of sat_orbit_clock.csv, d_radial/along/cross within {:.6f} m "
+        "in {} of them".format(len(tab["sat_orbit_clock"]), worst_rac, nrac)
     )
-    if worst_rac > 1e-4:
+    if worst_rac > 1e-4 or not nrac:
         fail("sat_orbit_clock.csv: d_radial_m, d_along_m, d_cross_m are not truth minus broadcast")
     tables = {}
     for sat, rows in by_sat.items():
@@ -592,12 +600,27 @@ def main():
         fail("manifest: observation files are not those of the stations")
 
     amb = {}  # (station, sat, signal) -> (float ambiguity per epoch, arc id per epoch)
-    seen, nobs, nout = set(), 0, 0
+    seen, nobs, nout, nmask = set(), 0, 0, 0
     res_code, res_phase, z_code, z_phase = [], [], [], []
+    mask = math.radians(config["observables"]["elevation_mask_deg"])
+    run_ms = np.arange(k0, k1, dtype=np.int64) * interval
     for sta in sorted(stations):
         obs, types = read_rinex(os.path.join(args.dataset, "obs", sta + ".rnx"), epochs)
         if types != [k + s[1:] for s in signals for k in "CL"]:
             fail("{}: observation types {}".format(sta, types))
+        # every satellite with a truth, observed or not, at every epoch of the run
+        run_dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in run_ms])
+        for sat in sorted(tables):
+            _, _, el, inside = model_range(tables[sat], stations[sta], run_ms * 1e-3 - run_dtr)
+            judged = inside & (np.abs(el - mask) > EL_TOL)
+            observed = np.isin(run_ms, np.array(sorted(obs.get(sat, {})), dtype=np.int64))
+            nmask += int(judged.sum())
+            wrong = judged & (observed != (el >= mask))
+            if wrong.any():
+                fail(
+                    "{} {}: at {} epochs the satellite is observed below the elevation mask "
+                    "or not observed above it".format(sta, sat, int(wrong.sum()))
+                )
         for sat in set(obs) | {k[1] for k in arcs if k[0] == sta}:
             rec = obs.get(sat, {})
             ms = np.array(sorted(rec), dtype=np.int64)
@@ -669,6 +692,9 @@ def main():
         return 1
     res_code, res_phase = np.concatenate(res_code), np.concatenate(res_phase)
     print("obs: {} satellite records, {} satellites".format(nobs, len(seen)))
+    print("mask: {} satellite epochs with a truth, observed exactly above the mask".format(nmask))
+    if not nmask:
+        fail("mask: no satellite epoch was compared with the elevation mask")
     if nout:
         print(
             "obs: {} records outside the rows of sat_orbit_clock.csv, checked in dd only".format(

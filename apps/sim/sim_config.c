@@ -226,10 +226,17 @@ static int hash_inputs(sim_cfg_t* cfg) {
 /* GPST "YYYY-MM-DDThh:mm:ss[.sss]" to time ------------------------------------*/
 static int parse_time(const char* str, gtime_t* time) {
     static const int mday[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    static const char form[] = "dddd-dd-ddTdd:dd:dd";
     double ep[6], ms;
     int ymdhm[5], n = 0;
     char sec[16];
 
+    /* sscanf() takes a sign and blanks where a digit belongs */
+    for (n = 0; form[n]; n++) {
+        if (form[n] == 'd' ? !isdigit((unsigned char)str[n]) : str[n] != form[n]) {
+            return 0;
+        }
+    }
     if (sscanf(str, "%4d-%2d-%2dT%2d:%2d:%15[0-9.]%n", ymdhm, ymdhm + 1, ymdhm + 2, ymdhm + 3, ymdhm + 4, sec, &n) <
             6 ||
         str[n] || strlen(str) < 19 || !isdigit((unsigned char)sec[0]) || !isdigit((unsigned char)sec[1]) ||
@@ -1077,10 +1084,11 @@ gtime_t sim_time(const sim_cfg_t* cfg, int64_t ms) {
     /* whole milliseconds from the second of the period start: no rounding
        error accumulates and the result does not depend on where a run starts */
     int64_t t = (int64_t)floor(cfg->start.sec * 1E3 + 0.5) + ms;
+    int64_t sec = t >= 0 ? t / 1000 : -((999 - t) / 1000); /* floor: a table row can precede the period */
     gtime_t time = cfg->start;
 
-    time.time += (time_t)(t / 1000);
-    time.sec = (double)(t % 1000) * 1E-3;
+    time.time += (time_t)sec;
+    time.sec = (double)(t - sec * 1000) * 1E-3;
     return time;
 }
 gtime_t sim_epoch(const sim_cfg_t* cfg, int64_t k) { return sim_time(cfg, k * cfg->interval_ms); }
