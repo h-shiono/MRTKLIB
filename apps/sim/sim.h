@@ -25,12 +25,15 @@
 
 #define SIM_SPEC_INPUT "sim-input-v0" /* identifier of the input specification */
 #define SIM_SPEC_TRUTH "sim-truth-v0" /* identifier of the truth specification */
+#define SIM_SPEC_VERSION "0.2"        /* version of the specifications that this program follows */
 
-#define SIM_MAXPATH 1024 /* max length of a file path, terminator included */
-#define SIM_MAXFILE 16   /* max number of files of one orbit/clock key */
-#define SIM_MAXSIG NFREQ /* max number of signals: one observation slot each */
-#define SIM_MAXNAME 32   /* max length of a station name, terminator included */
-#define SIM_MAXLABEL 64  /* max length of a free-form station label, terminator included */
+#define SIM_MAXPATH 1024                   /* max length of a file path, terminator included */
+#define SIM_MAXFILE 16                     /* max number of files of one orbit/clock key */
+#define SIM_MAXSIG NFREQ                   /* max number of signals: one observation slot each */
+#define SIM_MAXNAME 32                     /* max length of a station name, terminator included */
+#define SIM_MAXLABEL 64                    /* max length of a free-form station label, terminator included */
+#define SIM_MAXSCENARIO 256                /* max length of the scenario label, terminator included */
+#define SIM_MAXINPUT (1 + 3 * SIM_MAXFILE) /* max number of input files: stations, nav, sp3, clk */
 
 /* range of the integer ambiguity of an arc (cycles): wide enough that two arcs
    rarely share a value, small enough that the phase stays close to the code */
@@ -126,15 +129,27 @@ typedef struct {
     char tier[SIM_MAXLABEL];     /**< free-form label, copied through */
 } sim_sta_t;
 
+/** @brief One input file of the configuration, as the manifest lists it. */
+typedef struct {
+    const char* role;          /**< "stations", "nav", "sp3" or "clk" */
+    const char* path;          /**< its resolved path: a field of the configuration */
+    char written[SIM_MAXPATH]; /**< its path as the configuration writes it */
+    char sha256[65];           /**< SHA-256 of its content (hex) */
+} sim_input_t;
+
 /** @brief A loaded `sim.toml`. Paths are resolved (sim-input.md section 1). */
 typedef struct {
-    char path[SIM_MAXPATH]; /**< the configuration file as given */
-    int64_t seed;           /**< random seed */
-    gtime_t start, end;     /**< period (GPST), end not included */
-    int64_t interval_ms;    /**< epoch interval (ms) */
-    int64_t nepoch;         /**< number of epochs of the period */
-    int navsys;             /**< systems (SYS_???) */
-    int nsig;               /**< number of signals */
+    char path[SIM_MAXPATH];         /**< the configuration file as given */
+    char config_sha256[65];         /**< hash of the configuration (sim-input.md section 1.6) */
+    char scenario[SIM_MAXSCENARIO]; /**< label of the scenario, copied to the manifest */
+    int ninput;                     /**< number of input files */
+    sim_input_t input[SIM_MAXINPUT];
+    int64_t seed;        /**< random seed */
+    gtime_t start, end;  /**< period (GPST), end not included */
+    int64_t interval_ms; /**< epoch interval (ms) */
+    int64_t nepoch;      /**< number of epochs of the period */
+    int navsys;          /**< systems (SYS_???) */
+    int nsig;            /**< number of signals */
     sim_sig_t sig[SIM_MAXSIG];
     int sigorder[SIM_MAXSIG]; /**< signal indices in the order of the signal names */
     int nsat;                 /**< number of satellites of the selected systems */
@@ -232,7 +247,9 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav);
  * @brief Load and validate a configuration file.
  *
  * Every key the specification does not define is an error, and so is a value
- * the specification defines but this version does not implement.
+ * the specification defines but this version does not implement. The input
+ * files that a valid configuration names are hashed, and with them the
+ * configuration (sim-input.md section 1.6).
  *
  * @param[in]  path  configuration file (`sim.toml`)
  * @param[out] cfg   configuration, zeroed by the caller; release with sim_free_config()
@@ -288,6 +305,18 @@ void sim_time_str(const sim_cfg_t* cfg, int64_t ms, char* str);
 const char* sim_comp_name(int comp);
 
 /**
+ * @brief Write a real number as the manifest and the hashes hold it.
+ *
+ * C's `%.17g`, with `.0` added when that has no decimal point (`3600.0`,
+ * `1.0e-08`): the text always reads as a real number and gives the same
+ * double back.
+ *
+ * @param[in]  val  a finite number
+ * @param[out] str  32 characters with the terminator
+ */
+void sim_real_str(double val, char* str);
+
+/**
  * @brief Effective parameters of a builtin component, defaults included, sorted by key.
  * @param[in]  cfg   configuration
  * @param[in]  comp  component (SIM_COMP_???)
@@ -316,7 +345,7 @@ void sim_sha256_hex(const uint8_t* digest, char* hex);
  * @brief SHA-256 of the content of a file.
  * @param[in]  path  file
  * @param[out] hex   64 hexadecimal digits and a terminator
- * @return 1 on success, 0 when the file cannot be read (reported on stderr)
+ * @return 1 on success, 0 when the file cannot be opened or read (reported on stderr)
  */
 int sim_sha256_file(const char* path, char* hex);
 

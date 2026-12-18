@@ -111,6 +111,10 @@ int sim_sha256_file(const char* path, char* hex) {
     while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
         sim_sha256_update(&ctx, buf, n);
     }
+    if (ferror(fp)) {
+        fclose(fp);
+        return sim_error("%s: cannot read the file", path);
+    }
     fclose(fp);
     sim_sha256_final(&ctx, digest);
     sim_sha256_hex(digest, hex);

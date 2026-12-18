@@ -655,21 +655,43 @@ static void json_names(FILE* fp, const names_t* names) {
     }
     fputc(']', fp);
 }
-/* one input file: the manifest holds its name without the directory -------------------*/
-static int json_input(FILE* fp, const char* role, const char* path, int* n) {
-    const char* p = strrchr(path, FILEPATHSEP);
-    char hex[65];
+/* the input files: the name without the directory, the path as the configuration
+   writes it, and the hash --------------------------------------------------------------*/
+static void json_inputs(FILE* fp, const sim_cfg_t* cfg) {
+    const sim_input_t* in;
+    const char* p;
+    int i;
 
-    if (!sim_sha256_file(path, hex)) {
-        return 0;
+    for (i = 0; i < cfg->ninput; i++) {
+        in = cfg->input + i;
+        p = strrchr(in->written, FILEPATHSEP);
+        fprintf(fp, "%s\n    {\"role\": \"%s\", \"file\": ", i ? "," : "", in->role);
+        json_string(fp, p ? p + 1 : in->written);
+        fprintf(fp, ", \"path\": ");
+        json_string(fp, in->written);
+        fprintf(fp, ", \"sha256\": \"%s\"}", in->sha256);
     }
-    fprintf(fp, "%s\n    {\"role\": \"%s\", \"file\": ", (*n)++ ? "," : "", role);
-    json_string(fp, p ? p + 1 : path);
-    fprintf(fp, ", \"sha256\": \"%s\"}", hex);
+}
+/* the files of the dataset with their hashes, once they are all written ----------------*/
+static int json_outputs(FILE* fp, const sim_cfg_t* cfg, const names_t* tables, const names_t* obs) {
+    const names_t* list[2] = {tables, obs};
+    char path[SIM_MAXPATH + MAXENTRY], hex[65];
+    int i, j, n = 0;
+
+    for (i = 0; i < 2; i++) {
+        for (j = 0; j < list[i]->n; j++) {
+            dataset_path(cfg, list[i]->name[j], path, sizeof(path));
+            if (!sim_sha256_file(path, hex)) {
+                return 0;
+            }
+            fprintf(fp, "%s\n    {\"file\": \"%s\", \"sha256\": \"%s\"}", n++ ? "," : "", list[i]->name[j], hex);
+        }
+    }
     return 1;
 }
 /* one component: its source and the parameters of its builtin model -------------------
- * params_sha256 is over the lines "key=value\n" of the parameters.
+ * params_sha256 is over the lines "key=value\n" of the parameters, a number
+ * written as in params.
  *-----------------------------------------------------------------------------*/
 static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
     sim_param_t par[SIM_MAXPARAM];
@@ -681,7 +703,7 @@ static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
     fprintf(fp, "    \"%s\": {\"source\": \"%s\", \"params\": {", sim_comp_name(comp), source_names[cfg->source[comp]]);
     sim_sha256_init(&ctx);
     for (i = 0; i < n; i++) {
-        snprintf(value, sizeof(value), "%.17g", par[i].num);
+        sim_real_str(par[i].num, value);
         fprintf(fp, "%s\"%s\": ", i ? ", " : "", par[i].key);
         if (par[i].str) {
             json_string(fp, par[i].str);
@@ -699,18 +721,17 @@ static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
 }
 static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables, const names_t* obs, int complete) {
     static const char* const off[] = {"shapiro", "phase_windup", "solid_tide", "ocean_loading", "pole_tide"};
-    char hex[65], t1[24], t2[24];
-    int i, n = 0, final = cfg->mode == SIM_ORB_FINAL;
+    char t1[24], t2[24];
+    int i, final = cfg->mode == SIM_ORB_FINAL;
 
-    if (!sim_sha256_file(cfg->path, hex)) {
-        return 0;
-    }
-    fprintf(fp, "{\n  \"spec\": \"" SIM_SPEC_TRUTH "\",\n  %s,\n", complete ? status_complete : status_incomplete);
+    fprintf(fp, "{\n  \"spec\": \"" SIM_SPEC_TRUTH "\",\n  \"spec_version\": \"" SIM_SPEC_VERSION "\",\n  %s,\n",
+            complete ? status_complete : status_incomplete);
     fprintf(fp, "  \"generator\": {\"name\": \"mrtk sim\", \"version\": \"%s\", \"git\": ", MRTKLIB_VERSION_STRING);
     json_string(fp, mrtklib_git_hash_str);
     fprintf(fp, "},\n");
-    fprintf(fp, "  \"scenario\": {\"name\": \"\", \"source\": \"\", \"commit\": \"\"},\n");
-    fprintf(fp, "  \"config_sha256\": \"%s\",\n", hex);
+    fprintf(fp, "  \"scenario\": ");
+    json_string(fp, cfg->scenario);
+    fprintf(fp, ",\n  \"config_sha256\": \"%s\",\n", cfg->config_sha256);
     fprintf(fp, "  \"seed\": %lld,\n", (long long)cfg->seed);
 
     sim_time_str(cfg, 0, t1);
@@ -750,24 +771,7 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
         json_component(fp, cfg, i);
     }
     fprintf(fp, "  },\n  \"inputs\": [");
-    if (!json_input(fp, "stations", cfg->stafile, &n)) {
-        return 0;
-    }
-    for (i = 0; i < cfg->nnav; i++) {
-        if (!json_input(fp, "nav", cfg->nav[i], &n)) {
-            return 0;
-        }
-    }
-    for (i = 0; i < cfg->nsp3; i++) {
-        if (!json_input(fp, "sp3", cfg->sp3[i], &n)) {
-            return 0;
-        }
-    }
-    for (i = 0; i < cfg->nclk; i++) {
-        if (!json_input(fp, "clk", cfg->clk[i], &n)) {
-            return 0;
-        }
-    }
+    json_inputs(fp, cfg);
     fprintf(fp, "\n  ],\n  \"table_rates_s\": {");
     for (i = 0; i < SIM_NRATE; i++) {
         fprintf(fp, "%s\"%s\": %.3f", i ? ", " : "", rate_names[i], (double)cfg->rate_ms[i] * 1E-3);
@@ -776,7 +780,14 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
     json_names(fp, tables);
     fprintf(fp, ",\n  \"observation_outputs\": [{\"format\": \"rinex-3.05\", \"files\": ");
     json_names(fp, obs);
-    fprintf(fp, "}]\n}\n");
+    fprintf(fp, "}],\n  \"outputs\": [");
+    if (complete) {
+        if (!json_outputs(fp, cfg, tables, obs)) {
+            return 0;
+        }
+        fprintf(fp, "\n  ");
+    }
+    fprintf(fp, "]\n}\n");
     return 1;
 }
 int sim_write_manifest(const sim_cfg_t* cfg, int complete) {

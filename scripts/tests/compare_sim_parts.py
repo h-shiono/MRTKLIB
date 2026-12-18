@@ -149,11 +149,11 @@ def main():
             fail("{}: the run that wrote the part did not finish".format(part))
         if not sub["partial"]:
             fail("{}: the subset of a part is not marked partial".format(part))
-        skip = ("subset", "observation_outputs")
+        skip = ("subset", "observation_outputs", "outputs")
         if {k: v for k, v in pm.items() if k not in skip} != {
             k: v for k, v in man.items() if k not in skip
         }:
-            fail("{}: the manifest differs outside subset and observation files".format(part))
+            fail("{}: the manifest differs outside subset and the files".format(part))
         files = pm["observation_outputs"][0]["files"]
         if files != ["obs/{}.rnx".format(s) for s in sub["stations"]] or sub["stations"] != sorted(
             sub["stations"]

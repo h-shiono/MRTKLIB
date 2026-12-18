@@ -202,6 +202,27 @@ static int resolve_path(const char* where, const char* key, const char* path, ch
     }
     return 1;
 }
+/* an input file: the manifest lists it with the path as written and its hash ----*/
+static void add_input(sim_cfg_t* cfg, const char* role, const char* written, const char* path) {
+    sim_input_t* in = cfg->input + cfg->ninput++;
+
+    in->role = role;
+    in->path = path;
+    strcpy(in->written, written);
+}
+/* hash the input files: once the configuration is known to be valid, so that an
+   error of the configuration is reported whether or not its files exist, and
+   before the output directory is touched ----------------------------------------*/
+static int hash_inputs(sim_cfg_t* cfg) {
+    int i;
+
+    for (i = 0; i < cfg->ninput; i++) {
+        if (!sim_sha256_file(cfg->input[i].path, cfg->input[i].sha256)) {
+            return 0;
+        }
+    }
+    return 1;
+}
 /* GPST "YYYY-MM-DDThh:mm:ss[.sss]" to time ------------------------------------*/
 static int parse_time(const char* str, gtime_t* time) {
     static const int mday[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -494,10 +515,15 @@ static int load_stations_table(const toml_table_t* root, sim_cfg_t* cfg) {
         !resolve_path(where, "file", path, cfg->stafile)) {
         return 0;
     }
-    return load_stations(cfg);
+    if (!load_stations(cfg)) {
+        return 0;
+    }
+    add_input(cfg, "stations", path, cfg->stafile);
+    return 1;
 }
 /* a file list of [orbit_clock] ---------------------------------------------------*/
-static int load_files(const toml_table_t* tab, const char* key, int needed, char files[][SIM_MAXPATH], int* n) {
+static int load_files(const toml_table_t* tab, const char* key, int needed, sim_cfg_t* cfg, char files[][SIM_MAXPATH],
+                      int* n) {
     const char* where = "orbit_clock";
     char (*list)[SIM_MAXPATH];
     int i, stat;
@@ -514,7 +540,9 @@ static int load_files(const toml_table_t* tab, const char* key, int needed, char
         stat = key_error(where, key, "must name at least one file");
     }
     for (i = 0; stat && i < *n; i++) {
-        stat = resolve_path(where, key, list[i], files[i]);
+        if ((stat = resolve_path(where, key, list[i], files[i]))) {
+            add_input(cfg, key, list[i], files[i]);
+        }
     }
     free(list);
     return stat;
@@ -566,8 +594,9 @@ static int load_orbit_clock(const toml_table_t* root, sim_cfg_t* cfg) {
     }
     final = cfg->mode == SIM_ORB_FINAL;
 
-    return load_files(tab, "nav", 1, cfg->nav, &cfg->nnav) && load_files(tab, "sp3", final, cfg->sp3, &cfg->nsp3) &&
-           load_files(tab, "clk", final, cfg->clk, &cfg->nclk) &&
+    return load_files(tab, "nav", 1, cfg, cfg->nav, &cfg->nnav) &&
+           load_files(tab, "sp3", final, cfg, cfg->sp3, &cfg->nsp3) &&
+           load_files(tab, "clk", final, cfg, cfg->clk, &cfg->nclk) &&
            load_fixed(tab, "sp3_interp", final, "lagrange-10", NULL) &&
            load_fixed(tab, "clk_interp", final, "linear", NULL) &&
            load_fixed(tab, "clock_hf_noise", 1, "off", "builtin");
@@ -809,12 +838,163 @@ static void order_lists(sim_cfg_t* cfg) {
         cfg->sigorder[j] = i;
     }
 }
+void sim_real_str(double val, char* str) {
+    char* e;
+
+    snprintf(str, 32, "%.17g", val);
+    if (strchr(str, '.')) {
+        return;
+    }
+    if ((e = strchr(str, 'e'))) {
+        memmove(e + 2, e, strlen(e) + 1);
+        memcpy(e, ".0", 2);
+    } else {
+        strcat(str, ".0");
+    }
+}
+/* hash of the configuration (sim-input.md section 1.6) ------------------------------------
+ * The keys that the file holds, each as a line "key=value", sorted by key. A
+ * value is written from what the parser read, not as the file spells it, and
+ * the path of an input file is replaced by the hash of the file, so that the
+ * hash says what is configured and not where it lies.
+ *-----------------------------------------------------------------------------*/
+typedef struct {
+    char key[128];
+    char* value;
+} canon_t;
+
+typedef struct {
+    canon_t* line;
+    int n, nmax;
+    int error; /* out of memory */
+} canon_list_t;
+
+static void canon_append(canon_list_t* list, char** value, const char* str) {
+    size_t n = *value ? strlen(*value) : 0;
+    char* tmp = (char*)realloc(*value, n + strlen(str) + 1);
+
+    if (!tmp) {
+        list->error = 1;
+        return;
+    }
+    strcpy(tmp + n, str);
+    *value = tmp;
+}
+/* the value of one key that is not a table */
+static char* canon_value(canon_list_t* list, const toml_table_t* tab, const char* key, const char* name,
+                         const sim_cfg_t* cfg) {
+    static const char* const file_keys[][2] = {{"stations.file", "stations"},
+                                               {"orbit_clock.nav", "nav"},
+                                               {"orbit_clock.sp3", "sp3"},
+                                               {"orbit_clock.clk", "clk"}};
+    const toml_array_t* arr;
+    toml_datum_t d;
+    char num[32], *value = NULL;
+    int i, j, n = 0;
+
+    canon_append(list, &value, "");
+    /* the keys that name input files: `file` of a component joins them with
+       the external sources */
+    for (i = 0; i < 4; i++) {
+        if (strcmp(name, file_keys[i][0])) {
+            continue;
+        }
+        for (j = 0; j < cfg->ninput; j++) {
+            if (!strcmp(cfg->input[j].role, file_keys[i][1])) {
+                canon_append(list, &value, n++ ? "," : "");
+                canon_append(list, &value, cfg->input[j].sha256);
+            }
+        }
+        return value;
+    }
+    if ((arr = toml_array_in(tab, key))) {
+        for (i = 0; i < toml_array_nelem(arr); i++) {
+            d = toml_string_at(arr, i);
+            canon_append(list, &value, i ? "," : "");
+            canon_append(list, &value, d.ok ? d.u.s : "");
+            if (d.ok) {
+                free(d.u.s);
+            }
+        }
+    } else if ((d = toml_string_in(tab, key)).ok) {
+        canon_append(list, &value, d.u.s);
+        free(d.u.s);
+    } else if ((d = toml_bool_in(tab, key)).ok) {
+        canon_append(list, &value, d.u.b ? "true" : "false");
+    } else if (!strcmp(name, "seed")) {
+        snprintf(num, sizeof(num), "%lld", (long long)cfg->seed);
+        canon_append(list, &value, num);
+    } else {
+        /* every other number of the specification is a real one */
+        d = toml_double_in(tab, key);
+        sim_real_str(d.u.d, num);
+        canon_append(list, &value, num);
+    }
+    return value;
+}
+static void canon_table(canon_list_t* list, const toml_table_t* tab, const char* where, const sim_cfg_t* cfg) {
+    const toml_table_t* sub;
+    const char* key;
+    canon_t* tmp;
+    char name[128];
+    int i;
+
+    for (i = 0; (key = toml_key_in(tab, i)); i++) {
+        keyname(where, key, name, sizeof(name));
+        if ((sub = toml_table_in(tab, key))) {
+            canon_table(list, sub, name, cfg);
+            continue;
+        }
+        if (!strcmp(name, "output.dir")) {
+            continue; /* where the dataset goes, not what it is */
+        }
+        if (list->n >= list->nmax) {
+            if (!(tmp = (canon_t*)realloc(list->line, sizeof(canon_t) * (size_t)(list->nmax + 32)))) {
+                list->error = 1;
+                return;
+            }
+            list->line = tmp;
+            list->nmax += 32;
+        }
+        strcpy(list->line[list->n].key, name);
+        list->line[list->n++].value = canon_value(list, tab, key, name, cfg);
+    }
+}
+static int cmp_canon(const void* p1, const void* p2) {
+    return strcmp(((const canon_t*)p1)->key, ((const canon_t*)p2)->key);
+}
+static int config_hash(const toml_table_t* root, sim_cfg_t* cfg) {
+    canon_list_t list = {0};
+    sim_sha256_t ctx;
+    uint8_t digest[32];
+    int i;
+
+    canon_table(&list, root, "", cfg);
+    if (!list.error) {
+        qsort(list.line, (size_t)list.n, sizeof(canon_t), cmp_canon);
+        sim_sha256_init(&ctx);
+        for (i = 0; i < list.n; i++) {
+            sim_sha256_update(&ctx, list.line[i].key, strlen(list.line[i].key));
+            sim_sha256_update(&ctx, "=", 1);
+            sim_sha256_update(&ctx, list.line[i].value, strlen(list.line[i].value));
+            sim_sha256_update(&ctx, "\n", 1);
+        }
+        sim_sha256_final(&ctx, digest);
+        sim_sha256_hex(digest, cfg->config_sha256);
+    }
+    for (i = 0; i < list.n; i++) {
+        free(list.line[i].value);
+    }
+    free(list.line);
+    return list.error ? sim_error("%s: out of memory", cfg_file) : 1;
+}
 /* top level ------------------------------------------------------------------------------*/
 static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
-    static const char* const keys[] = {"spec",        "seed",        "period",     "observables", "stations",
-                                       "orbit_clock", "conventions", "components", "output",      NULL};
+    static const char* const keys[] = {"spec",        "seed",        "scenario",   "period", "observables", "stations",
+                                       "orbit_clock", "conventions", "components", "output", NULL};
     toml_datum_t seed;
     char spec[64];
+    const char* p;
 
     if (!check_keys(root, "", keys)) {
         return 0;
@@ -834,6 +1014,16 @@ static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
     }
     cfg->seed = seed.u.i;
 
+    /* a label for the reader of the manifest: copied, never interpreted */
+    if (get_string(root, "", "scenario", cfg->scenario, sizeof(cfg->scenario)) < 0) {
+        return 0;
+    }
+    for (p = cfg->scenario; *p; p++) {
+        if ((unsigned char)*p < 0x20 || *p == 0x7F) {
+            return key_error("", "scenario", "must not hold a control character");
+        }
+    }
+
     /* defaults of the builtin models (sim-input.md section 1.5) */
     cfg->par.clk_sigma = 3.0E-8;
     cfg->par.clk_tau = 3600.0;
@@ -850,7 +1040,7 @@ static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
         return 0;
     }
     order_lists(cfg);
-    return 1;
+    return hash_inputs(cfg) && config_hash(root, cfg);
 }
 int sim_load_config(const char* path, sim_cfg_t* cfg) {
     FILE* fp;
@@ -987,7 +1177,7 @@ int sim_params(const sim_cfg_t* cfg, int comp, sim_param_t par[SIM_MAXPARAM]) {
     if (cfg->source[comp] != SIM_SRC_BUILTIN) {
         return 0;
     }
-    /* in the order of the keys */
+    /* in alphabetical order of the keys */
     switch (comp) {
         case SIM_COMP_SAT_CODE_BIAS:
             par[n++] = (sim_param_t){"intra_freq_sigma_m", NULL, p->sat_code_intra};

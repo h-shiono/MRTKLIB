@@ -10,8 +10,12 @@ during the light time is applied as a rotation.
 
 Checks
 ------
-  manifest  the hashes of the configuration, of the inputs and of the
-            parameters of the builtin models are the ones computed here
+  manifest  the hashes of the configuration, of the inputs, of the outputs and
+            of the parameters of the builtin models are the ones computed
+            here. The hash of the configuration is rebuilt from the TOML file
+            by the procedure of docs/reference/sim-input.md section 1.6 and
+            from nothing of MRTKLIB; a real parameter is a real number in the
+            JSON text
   tables    rows are sorted; a table with a rate has the rows from the last
             grid epoch before the first observation epoch to the first one at
             or after the last; the satellite code biases satisfy the clock
@@ -61,6 +65,12 @@ DEFAULTS = {
     "noise": {"code_sigma_m": 0.3, "phase_sigma_m": 0.003, "elevation_dependence": "cosecant"},
 }
 
+# the keys of the configuration that name input files, and the one integer
+# (docs/reference/sim-input.md section 1.6)
+FILE_KEYS = ("stations.file", "orbit_clock.nav", "orbit_clock.sp3", "orbit_clock.clk")
+INTEGER_KEYS = ("seed",)
+SPEC_VERSION = "0.2"
+
 errors = []
 
 
@@ -74,6 +84,45 @@ def sha256_file(path):
     """Return the SHA-256 of a file as hexadecimal digits."""
     with open(path, "rb") as fp:
         return hashlib.sha256(fp.read()).hexdigest()
+
+
+def real_str(val):
+    """Write a real number as the manifest and the hashes hold it: %.17g with a decimal point."""
+    text = "%.17g" % val
+    if "." in text:
+        return text
+    mant, sep, exp = text.partition("e")
+    return mant + ".0" + sep + exp
+
+
+def config_sha256(config, base):
+    """Return the hash of a configuration: its keys as sorted `key=value` lines."""
+    lines = {}
+
+    def walk(table, prefix):
+        for key, val in table.items():
+            name = prefix + key
+            if isinstance(val, dict):
+                walk(val, name + ".")
+            elif name == "output.dir":
+                continue
+            elif name in FILE_KEYS:
+                files = val if isinstance(val, list) else [val]
+                lines[name] = ",".join(sha256_file(os.path.join(base, f)) for f in files)
+            elif isinstance(val, list):
+                lines[name] = ",".join(val)
+            elif isinstance(val, bool):
+                lines[name] = "true" if val else "false"
+            elif isinstance(val, str):
+                lines[name] = val
+            elif name in INTEGER_KEYS:
+                lines[name] = str(val)
+            else:
+                lines[name] = real_str(float(val))
+
+    walk(config, "")
+    text = "".join("{}={}\n".format(k, lines[k]) for k in sorted(lines))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def read_csv(path):
@@ -234,26 +283,34 @@ def expected_params(config):
             continue
         par = dict(DEFAULTS[comp])
         par.update({k: v for k, v in tab.items() if k != "source"})
+        # every number of a builtin model is a real one, also when the file writes an integer
+        par = {k: v if isinstance(v, str) else float(v) for k, v in par.items()}
         text = "".join(
-            "{}={}\n".format(k, v if isinstance(v, str) else "%.17g" % v)
+            "{}={}\n".format(k, v if isinstance(v, str) else real_str(v))
             for k, v in sorted(par.items())
         )
         out[comp] = (par, hashlib.sha256(text.encode()).hexdigest())
     return out
 
 
-def check_manifest(man, config, config_path):
+def check_manifest(man, config, config_path, dataset):
     """Check the manifest against the configuration and the files it names."""
     base = os.path.dirname(os.path.abspath(config_path))
     if man.get("status") != "complete":
         fail("manifest: status is {!r}: the dataset is not to be used".format(man.get("status")))
+    if man.get("spec_version") != SPEC_VERSION:
+        fail("manifest: spec_version is {!r}, not {}".format(man.get("spec_version"), SPEC_VERSION))
+    if man.get("scenario") != config.get("scenario", ""):
+        fail(
+            "manifest: scenario is {!r}, not that of the configuration".format(man.get("scenario"))
+        )
     sub, period = man["subset"], man["period"]
     if not sub["partial"] and (sub["start"], sub["end"]) != (period["start"], period["end"]):
         fail("manifest: subset.partial is false and the span is not the period")
     if not man["generator"]["version"] or not man["generator"]["git"]:
         fail("manifest: the generator has no version or no git description")
-    if man["config_sha256"] != sha256_file(config_path):
-        fail("manifest: config_sha256 is not the SHA-256 of " + config_path)
+    if man["config_sha256"] != config_sha256(config, base):
+        fail("manifest: config_sha256 is not the hash of the configuration " + config_path)
     oc = config["orbit_clock"]
     mode = oc.get("mode", "final-product")
     if man["orbit_clock"]["mode"] != mode:
@@ -261,10 +318,17 @@ def check_manifest(man, config, config_path):
     want = [("stations", config["stations"]["file"])]
     for role in ("nav", "sp3", "clk"):
         want += [(role, f) for f in oc.get(role, [])]
-    got = [(i["role"], i["file"], i["sha256"]) for i in man["inputs"]]
-    exp = [(r, os.path.basename(f), sha256_file(os.path.join(base, f))) for r, f in want]
+    got = [(i["role"], i["file"], i["path"], i["sha256"]) for i in man["inputs"]]
+    exp = [(r, os.path.basename(f), f, sha256_file(os.path.join(base, f))) for r, f in want]
     if got != exp:
-        fail("manifest: inputs differ from the files of the configuration and their SHA-256")
+        fail("manifest: inputs differ from the paths of the configuration and their SHA-256")
+    files = man["tables"] + [f for o in man["observation_outputs"] for f in o["files"]]
+    if [o["file"] for o in man["outputs"]] != files:
+        fail("manifest: outputs are not the tables and the observation files, in that order")
+    for out in man["outputs"]:
+        path = os.path.join(dataset, out["file"])
+        if not os.path.isfile(path) or out["sha256"] != sha256_file(path):
+            fail("manifest: the SHA-256 of {} is not that of the file".format(out["file"]))
     params = expected_params(config)
     for comp, entry in man["components"].items():
         source = config.get("components", {}).get(comp, {}).get("source", "none")
@@ -275,6 +339,8 @@ def check_manifest(man, config, config_path):
                 )
             )
         par, digest = params.get(comp, ({}, ""))
+        if any(type(v) is not type(par.get(k)) for k, v in entry["params"].items()):
+            fail("manifest: a real parameter of {} is not written as a real number".format(comp))
         if entry["params"] != par or list(entry["params"]) != sorted(par):
             fail(
                 "manifest: params of {} are {}, effective parameters {}".format(
@@ -364,11 +430,11 @@ def main():
     )
     args = ap.parse_args()
 
-    with open(os.path.join(args.dataset, "manifest.json")) as fp:
+    with open(os.path.join(args.dataset, "manifest.json"), encoding="utf-8") as fp:
         man = json.load(fp)
     with open(args.config, "rb") as fp:
         config = tomllib.load(fp)
-    check_manifest(man, config, args.config)
+    check_manifest(man, config, args.config, args.dataset)
 
     epochs = Epochs(man["period"]["start"])
     interval = round(man["period"]["interval_s"] * 1e3)

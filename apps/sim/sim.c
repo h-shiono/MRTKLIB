@@ -87,16 +87,6 @@ void sim_warning(const char* format, ...) {
     va_end(arg);
     fputc('\n', stderr);
 }
-/* a file that cannot be opened is reported by name; the readers only count -----*/
-static int readable(const char* path) {
-    FILE* fp = fopen(path, "r");
-
-    if (!fp) {
-        return sim_error("%s: cannot open the input file", path);
-    }
-    fclose(fp);
-    return 1;
-}
 /* the period must lie inside a product: outside it the interpolation of the
    positioning engines holds the last value or extrapolates ---------------------*/
 static int covers(const sim_cfg_t* cfg, const char* what, gtime_t first, gtime_t last) {
@@ -169,9 +159,6 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
     int i;
 
     for (i = 0; i < cfg->nnav; i++) {
-        if (!readable(cfg->nav[i])) {
-            return 0;
-        }
         if (readrnx(cfg->nav[i], 0, "", NULL, nav, NULL) <= 0) {
             return sim_error("%s: no navigation data", cfg->nav[i]);
         }
@@ -182,7 +169,7 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
     }
     for (i = 0; i < cfg->nsp3; i++) {
         int ne = nav->ne;
-        if (!readable(cfg->sp3[i]) || !sp3_frame(cfg->sp3[i], frame)) {
+        if (!sp3_frame(cfg->sp3[i], frame)) {
             return 0;
         }
         /* the simulator transforms no coordinates: one frame for all */
@@ -197,9 +184,6 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
         }
     }
     for (i = 0; i < cfg->nclk; i++) {
-        if (!readable(cfg->clk[i])) {
-            return 0;
-        }
         if (readrnxc(cfg->clk[i], nav) <= 0) {
             return sim_error("%s: no precise clock", cfg->clk[i]);
         }

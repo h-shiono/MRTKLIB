@@ -37,6 +37,7 @@ refused() {
 "$mrtk" sim "$conf" --stations ST01,ST02 --output "$dir" || fail "first run"
 cp "$dir/manifest.json" "$work/manifest.first"
 grep -q '"status": "complete"' "$dir/manifest.json" || fail "the manifest of a finished run is not complete"
+grep -q '{"file": "obs/ST02.rnx", "sha256": "[0-9a-f]\{64\}"}' "$dir/manifest.json" || fail "the complete manifest has no hash of an output"
 
 # the manifest names the build that wrote it, as `mrtk --version` does
 git=$("$mrtk" --version 2>&1 | sed -n 's/.* git \([^ )]*\)).*/\1/p' | head -1)
@@ -86,6 +87,7 @@ if (ulimit -c 0; ulimit -f 64; "$mrtk" sim "$conf" --output "$part" 2> "$err"); 
 fi
 grep -q '"status": "incomplete"' "$part/manifest.json" || fail "a run that stopped left no incomplete manifest"
 grep -q '"obs/ST03.rnx"' "$part/manifest.json" || fail "the incomplete manifest does not list the files of the run"
+grep -q '"outputs": \[\]' "$part/manifest.json" || fail "the incomplete manifest holds hashes of outputs"
 [ ! -e "$part/obs/ST03.rnx" ] || fail "the run was not stopped before its last file"
 if "$mrtk" sim "$conf" --output "$part" 2> "$err"; then
     fail "an incomplete dataset was written over without --overwrite"

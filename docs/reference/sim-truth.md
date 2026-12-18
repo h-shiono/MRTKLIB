@@ -1,6 +1,6 @@
-# Simulation Truth Specification (`mrtk sim`) — v0.2 (draft)
+# Simulation Truth Specification (`mrtk sim`) — v0.2
 
-Status: draft. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
+Status: v0.2, fixed as §6 says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
 
 Defines the truth output of `mrtk sim`, the network-scale observation simulator, and the conventions that both the simulator and an estimator validated against it must follow. Inputs to the simulator are specified in [Simulation Input Specification](sim-input.md).
 
@@ -112,9 +112,10 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 ```json
 {
   "spec": "sim-truth-v0",
+  "spec_version": "0.2",
   "status": "complete",
   "generator": {"name": "mrtk sim", "version": "", "git": ""},
-  "scenario": {"name": "", "source": "", "commit": ""},
+  "scenario": "",
   "config_sha256": "",
   "seed": 0,
   "period": {"start": "", "end": "", "interval_s": 1.0},
@@ -124,27 +125,31 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
   "conventions": {},
   "orbit_clock": {"mode": "final-product", "sp3_interp": "lagrange-10", "clk_interp": "linear", "clock_hf_noise": "off"},
   "components": {"<component>": {"source": "builtin|external|none", "params": {}, "params_sha256": ""}},
-  "inputs": [{"role": "stations|nav|sp3|clk|external", "file": "", "sha256": ""}],
+  "inputs": [{"role": "stations|nav|sp3|clk|external", "file": "", "path": "", "sha256": ""}],
   "table_rates_s": {"sat_orbit_clock": 30.0, "sat_bias": 30.0, "rcv_bias": 30.0, "tropo": 30.0, "iono": 30.0},
   "link_diagnostics": false,
   "tables": ["stations.csv", "sat_orbit_clock.csv"],
-  "observation_outputs": [{"format": "rinex-3.05", "files": []}, {"format": "rtcm3-msm7", "files": []}]
+  "observation_outputs": [{"format": "rinex-3.05", "files": []}, {"format": "rtcm3-msm7", "files": []}],
+  "outputs": [{"file": "stations.csv", "sha256": ""}]
 }
 ```
 
+- `spec` names this specification and its major version. `spec_version` is the version of this page that the dataset follows (`0.2`): a reader checks `spec`, and learns from `spec_version` which additions of the minor versions (§6) the dataset has.
 - `status` is `complete` when every file of the dataset is written, and `incomplete` before. The simulator writes the manifest first, with `incomplete` and the files the run is going to write, and replaces it at the end of the run; it also marks the manifest of a dataset `incomplete` before `--overwrite` removes a file of it. **A reader must not use a dataset whose `status` is not `complete`**: the run that wrote it stopped, and files that the manifest lists are missing or cut short. A manifest is replaced as a whole (written as `manifest.json.tmp` and renamed), so the directory never holds a part of one.
 - `generator` identifies the program: `version` is the MRTKLIB version and `git` is the description of the source it was built from, as `mrtk --version` prints it (`git describe --always --dirty --tags --match 'v*'`: the last version tag, the number of commits since, the abbreviated commit, and `-dirty` when the working tree had uncommitted changes). It is `unknown` for a build outside a git checkout. A dataset is determined by the configuration, its inputs, the seed and the generator; the bytes of the manifest therefore differ between two builds.
 - `components` lists every component of the input specification, each with the source actually used; a component omitted from the configuration appears with `"source": "none"`.
-- `params` of a builtin component holds the effective parameters of its model, every key of [sim-input.md §1.5](sim-input.md#15-components-and-builtin-models) with the value that was used, in the order of the keys: the value of the configuration, or the default of the generator where the configuration has none. Defaults can change between versions of the generator, so the values are written, not only their hash. It is an empty object for the other sources and for a builtin model without parameters.
+- `params` of a builtin component holds the effective parameters of its model, every key of [sim-input.md §1.5](sim-input.md#15-components-and-builtin-models) with the value that was used, in alphabetical order of the keys: the value of the configuration, or the default of the generator where the configuration has none. Defaults can change between versions of the generator, so the values are written, not only their hash. It is an empty object for the other sources and for a builtin model without parameters.
+- A parameter is written with its type ([sim-input.md §1.5](sim-input.md#15-components-and-builtin-models)). A real number is written as C's `%.17g` writes it, with `.0` added when that text has no decimal point, before the exponent if it has one: `1.0`, `3600.0`, `1.0e-08`, and `0.29999999999999999` for `0.3`. Seventeen significant digits give the same double back, and the decimal point makes the value a real number for every reader of JSON, also when the configuration wrote an integer. An integer parameter is written without a decimal point.
 - The manifest holds the values that were used, also where the configuration left a key out and a default applied (`orbit_clock.mode`, the table rates, `params`). `orbit_clock` has `sp3_interp` and `clk_interp` only in the mode that uses them.
-- `config_sha256` is the SHA-256 of the configuration file. It is the same for every part of a dataset.
+- `config_sha256` is the hash of the configuration as [sim-input.md §1.6](sim-input.md#16-hash-of-the-configuration) defines it: of its keys in a fixed order, with the value of a number and not its spelling, and with the content of an input file in place of its path. It does not depend on the directory of the configuration file or of its inputs, nor on `output.dir`, and it is the same for every part of a dataset.
 - `subset` says which part of the dataset the directory holds: `stations` in the order of their names, and the span `start` <= epoch < `end`. `partial` is `true` when the run generated a part of the dataset (`--stations` or `--span` left out a station or an epoch), and `false` for a run of the whole configuration, in which the stations are all those of the station file and the span is the period. It says nothing about whether the run finished: that is `status`.
 - `tables` lists the truth tables of the directory, and `observation_outputs` the observation files by format, only the formats that were written. Together with the manifest they are the files of the dataset; `mrtk sim --overwrite` removes these and no other.
-- `inputs` lists the station file and the orbit and clock files (roles `nav`, `sp3`, `clk`), in the order of the configuration, each with the name of the file without its directory and its SHA-256.
-- `params_sha256` of a builtin component is the SHA-256 of the parameters of `params`, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as C's `%.17g` writes it (`0.3` is `0.29999999999999999`). It is an empty string for the other sources and for a builtin model without parameters.
-- `scenario` identifies what the configuration was generated from. v0.2 has no configuration key for it and writes empty strings.
+- `outputs` lists every file of the dataset but the manifest, the tables in the order of `tables` and then the observation files in the order of `observation_outputs`, each with the SHA-256 of its content. The list is written when the status becomes `complete`; the manifest that a run writes first has an empty list. It says something only under the status `complete`: a manifest that `--overwrite` marked `incomplete` still holds the hashes of the files being removed.
+- `inputs` lists the station file and the orbit and clock files (roles `nav`, `sp3`, `clk`), in the order of the configuration, each with `file`, the name of the file without its directory, `path`, the path exactly as the configuration writes it, and the SHA-256 of its content. A relative path stays relative (to the directory of the configuration file, [sim-input.md §1](sim-input.md#1-configuration-file-simtoml)); nothing is made absolute.
+- `params_sha256` of a builtin component is the SHA-256 of the parameters of `params`, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as in `params` (`sigma_m=1.0`), a string without quotes. It is an empty string for the other sources and for a builtin model without parameters.
+- `scenario` is the string of the key `scenario` of the configuration, a label that the simulator copies and does not interpret; it is empty when the configuration has no such key.
 - `link_diagnostics` is a boolean, as in the configuration.
-- The manifest holds no wall-clock time and no absolute path, so that two runs of the same configuration with the same build write the same bytes.
+- The manifest holds no wall-clock time, and no path but those of `inputs`, which are the strings of the configuration: two runs of the same configuration file with the same build write the same bytes.
 
 ### 5.2 Tables
 
@@ -191,7 +196,7 @@ Definitions:
 
 - Adding a column, table or convention key with a default: minor (v0.x).
 - Changing a sign convention, a unit, a column meaning or the layout: major (v1).
-- v0.2 is a draft until the first implementation of `mrtk sim` is merged into the `develop` branch of MRTKLIB. Until then it is amended in place, each amendment with its date under Changes. From that merge on v0.2 is fixed, and every change to this specification or to the input specification takes a new version number.
+- v0.2 is fixed by the merge of the first implementation of `mrtk sim` into the `develop` branch of MRTKLIB. Before that merge it was a draft, amended in place, each amendment with its date under Changes. Every later change to this specification or to the input specification takes a new version number, and a dataset names the version it follows in `spec_version` of its manifest (§5.1).
 
 ### Changes
 
@@ -208,4 +213,5 @@ Definitions:
     - Amended (2026-12-18): `subset.complete` is renamed `subset.partial`, with the opposite value (`true` for a part), so that it is not read as the `complete` of `status` (§5.1).
     - Amended (2026-12-18): the manifest keys `status` and `params`, the content of `generator.git`, and how a manifest is replaced (§5.1).
     - Amended (2026-12-18): the rows of a table with a rate enclose the observations, from the grid epoch before the first observation epoch to the one at or after the last, instead of the grid epochs inside the period, and `iode_changes.csv` covers the rows of `sat_orbit_clock.csv` (§5, §5.2); the form of the Earth-rotation term (§2); the velocity behind the axes of `d_*` is the Earth-fixed one (§5.2); when v0.2 becomes fixed (§6).
+    - Amended (2026-12-18), the last amendments before v0.2 is fixed: the manifest keys `spec_version` and `outputs`; `scenario` is a string copied from the configuration, no longer an object; `config_sha256` is the hash of the configuration in a canonical form and no longer that of the file; an input has its `path` as the configuration writes it; `params` are in alphabetical order, as they were written, and a real number has a decimal point, in `params` and in the lines behind `params_sha256` (§5.1).
 - v0.1 (2026-12-04): defined the arc boundaries in `arcs.csv` (§5.2).
