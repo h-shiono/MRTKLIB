@@ -45,6 +45,12 @@ static const char* const builtin_keys[SIM_NCOMP][4] = {
     [SIM_COMP_NOISE] = {"code_sigma_m", "phase_sigma_m", "elevation_dependence", NULL},
 };
 
+/* builtin models this version generates */
+static const int builtin_supported[SIM_NCOMP] = {
+    [SIM_COMP_SAT_CODE_BIAS] = 1, [SIM_COMP_SAT_PHASE_BIAS] = 1, [SIM_COMP_RCV_CLOCK] = 1,
+    [SIM_COMP_RCV_CODE_BIAS] = 1, [SIM_COMP_RCV_PHASE_BIAS] = 1, [SIM_COMP_NOISE] = 1,
+};
+
 static const char* const rate_names[SIM_NRATE] = {"sat_orbit_clock", "sat_bias", "rcv_bias", "tropo", "iono"};
 
 /* dotted name of a key for messages ------------------------------------------*/
@@ -439,10 +445,11 @@ static int load_stations(sim_cfg_t* cfg) {
         }
         for (i = 0; i < 3; i++) {
             sta->rr[i] = strtod(field[1 + i], &end);
-            if (!*field[1 + i] || *end || !isfinite(sta->rr[i])) {
+            if (!*field[1 + i] || *end || !isfinite(sta->rr[i]) || strlen(field[1 + i]) >= sizeof(sta->xyz[i])) {
                 sim_error("%s:%d: '%s' is not a coordinate", cfg->stafile, lineno, field[1 + i]);
                 goto done;
             }
+            strcpy(sta->xyz[i], field[1 + i]);
         }
         /* a geocentric radius far from the Earth's surface is a wrong unit or a
            swapped column, and the elevation of a satellite is undefined there */
@@ -591,6 +598,47 @@ static int load_conventions(const toml_table_t* root) {
     }
     return 1;
 }
+/* a standard deviation of a builtin model: absent keeps the default --------------*/
+static int get_sigma(const toml_table_t* tab, const char* where, const char* key, double* val) {
+    if (get_double(tab, where, key, val) < 0) {
+        return 0;
+    }
+    return *val >= 0.0 ? 1 : key_error(where, key, "must not be negative");
+}
+/* parameters of a builtin model (sim-input.md section 1.5) -------------------------*/
+static int load_params(const toml_table_t* tab, const char* where, int comp, sim_par_t* par) {
+    char str[32];
+    int stat;
+
+    switch (comp) {
+        case SIM_COMP_SAT_CODE_BIAS:
+            return get_sigma(tab, where, "sigma_m", &par->sat_code_sigma) &&
+                   get_sigma(tab, where, "intra_freq_sigma_m", &par->sat_code_intra);
+        case SIM_COMP_RCV_CLOCK:
+            if (!get_sigma(tab, where, "sigma_s", &par->clk_sigma) ||
+                get_double(tab, where, "tau_s", &par->clk_tau) < 0) {
+                return 0;
+            }
+            return par->clk_tau > 0.0 ? 1 : key_error(where, "tau_s", "must be positive");
+        case SIM_COMP_RCV_CODE_BIAS:
+            return get_sigma(tab, where, "sigma_m", &par->rcv_code_sigma);
+        case SIM_COMP_NOISE:
+            if (!get_sigma(tab, where, "code_sigma_m", &par->noise_code) ||
+                !get_sigma(tab, where, "phase_sigma_m", &par->noise_phase) ||
+                (stat = get_string(tab, where, "elevation_dependence", str, sizeof(str))) < 0) {
+                return 0;
+            }
+            if (stat && strcmp(str, "cosecant") && strcmp(str, "none")) {
+                return key_error(where, "elevation_dependence", "must be \"cosecant\" or \"none\"");
+            }
+            if (stat) {
+                par->noise_cosecant = !strcmp(str, "cosecant");
+            }
+            return 1;
+        default:
+            return 1;
+    }
+}
 /* [components.<name>] ---------------------------------------------------------------*/
 static int load_component(const toml_table_t* tab, int comp, sim_cfg_t* cfg) {
     static const char* const keys_none[] = {"source", NULL};
@@ -621,6 +669,9 @@ static int load_component(const toml_table_t* tab, int comp, sim_cfg_t* cfg) {
         keys_builtin[1 + i] = NULL;
         if (!check_keys(tab, where, keys_builtin)) {
             return 0;
+        }
+        if (builtin_supported[comp]) {
+            return load_params(tab, where, comp, &cfg->par);
         }
     } else {
         return key_error(where, "source", "must be \"builtin\", \"external\" or \"none\"");
@@ -657,6 +708,7 @@ static int load_output(const toml_table_t* root, sim_cfg_t* cfg) {
     const char* where = "output";
     const char* key;
     char path[SIM_MAXPATH], list[4][32];
+    double rate;
     int i, j, n, flag, stat;
 
     if (!required(get_table(root, "", where, &tab), "", where) || !check_keys(tab, where, keys)) {
@@ -688,7 +740,7 @@ static int load_output(const toml_table_t* root, sim_cfg_t* cfg) {
         }
     }
     for (i = 0; i < SIM_NRATE; i++) {
-        cfg->table_rate[i] = 30.0;
+        cfg->rate_ms[i] = 30000;
     }
     if ((stat = get_table(tab, where, "table_rates_s", &rates)) < 0) {
         return 0;
@@ -701,12 +753,15 @@ static int load_output(const toml_table_t* root, sim_cfg_t* cfg) {
             if (j >= SIM_NRATE) {
                 return key_error(where, key, "is not a key of the specification");
             }
-            if (get_double(rates, where, key, cfg->table_rate + j) <= 0) {
+            if (get_double(rates, where, key, &rate) <= 0) {
                 return 0;
             }
-            if (cfg->table_rate[j] <= 0.0) {
-                return key_error(where, key, "must be positive");
+            /* a table is written on a grid of whole milliseconds from the period start */
+            rate *= 1E3;
+            if (rate < 0.5 || rate > 86400E3 || fabs(rate - floor(rate + 0.5)) > 1E-6) {
+                return key_error(where, key, "must be a multiple of 0.001 between 0.001 and 86400");
             }
+            cfg->rate_ms[j] = (int64_t)floor(rate + 0.5);
         }
         where = "output";
     }
@@ -725,6 +780,34 @@ static int load_output(const toml_table_t* root, sim_cfg_t* cfg) {
         return key_error(where, "compress", "= true is not supported in this version");
     }
     return 1;
+}
+/* satellites and signals in the order the tables list them ---------------------------*/
+static void order_lists(sim_cfg_t* cfg) {
+    char id[2][8];
+    int i, j, sat;
+
+    cfg->nsat = 0;
+    for (sat = 1; sat <= MAXSAT; sat++) {
+        if (!(satsys(sat, NULL) & cfg->navsys)) {
+            continue;
+        }
+        satno2id(sat, id[0]);
+        for (j = cfg->nsat; j > 0; j--) {
+            satno2id(cfg->sat[j - 1], id[1]);
+            if (strcmp(id[1], id[0]) <= 0) {
+                break;
+            }
+            cfg->sat[j] = cfg->sat[j - 1];
+        }
+        cfg->sat[j] = sat;
+        cfg->nsat++;
+    }
+    for (i = 0; i < cfg->nsig; i++) {
+        for (j = i; j > 0 && strcmp(cfg->sig[cfg->sigorder[j - 1]].name, cfg->sig[i].name) > 0; j--) {
+            cfg->sigorder[j] = cfg->sigorder[j - 1];
+        }
+        cfg->sigorder[j] = i;
+    }
 }
 /* top level ------------------------------------------------------------------------------*/
 static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
@@ -751,9 +834,23 @@ static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
     }
     cfg->seed = seed.u.i;
 
-    return load_period(root, cfg) && load_observables(root, cfg) && load_stations_table(root, cfg) &&
-           load_orbit_clock(root, cfg) && load_conventions(root) && load_components(root, cfg) &&
-           load_output(root, cfg);
+    /* defaults of the builtin models (sim-input.md section 1.5) */
+    cfg->par.clk_sigma = 3.0E-8;
+    cfg->par.clk_tau = 3600.0;
+    cfg->par.sat_code_sigma = 1.0;
+    cfg->par.sat_code_intra = 0.3;
+    cfg->par.rcv_code_sigma = 1.0;
+    cfg->par.noise_code = 0.3;
+    cfg->par.noise_phase = 0.003;
+    cfg->par.noise_cosecant = 1;
+
+    if (!load_period(root, cfg) || !load_observables(root, cfg) || !load_stations_table(root, cfg) ||
+        !load_orbit_clock(root, cfg) || !load_conventions(root) || !load_components(root, cfg) ||
+        !load_output(root, cfg)) {
+        return 0;
+    }
+    order_lists(cfg);
+    return 1;
 }
 int sim_load_config(const char* path, sim_cfg_t* cfg) {
     FILE* fp;
@@ -781,16 +878,130 @@ int sim_load_config(const char* path, sim_cfg_t* cfg) {
 }
 void sim_free_config(sim_cfg_t* cfg) {
     free(cfg->sta);
+    free(cfg->sel);
     cfg->sta = NULL;
-    cfg->nsta = 0;
+    cfg->sel = NULL;
+    cfg->nsta = cfg->nsel = 0;
 }
-gtime_t sim_epoch(const sim_cfg_t* cfg, int64_t k) {
+gtime_t sim_time(const sim_cfg_t* cfg, int64_t ms) {
     /* whole milliseconds from the second of the period start: no rounding
-       error accumulates and the result does not depend on the first k of a run */
-    int64_t ms = (int64_t)floor(cfg->start.sec * 1E3 + 0.5) + k * cfg->interval_ms;
+       error accumulates and the result does not depend on where a run starts */
+    int64_t t = (int64_t)floor(cfg->start.sec * 1E3 + 0.5) + ms;
     gtime_t time = cfg->start;
 
-    time.time += (time_t)(ms / 1000);
-    time.sec = (double)(ms % 1000) * 1E-3;
+    time.time += (time_t)(t / 1000);
+    time.sec = (double)(t % 1000) * 1E-3;
     return time;
+}
+gtime_t sim_epoch(const sim_cfg_t* cfg, int64_t k) { return sim_time(cfg, k * cfg->interval_ms); }
+
+void sim_time_str(const sim_cfg_t* cfg, int64_t ms, char* str) {
+    gtime_t time = sim_time(cfg, ms);
+    double ep[6];
+    int msec = (int)floor(time.sec * 1E3 + 0.5);
+
+    time.sec = 0.0;
+    time2epoch(time, ep);
+    snprintf(str, 24, "%04d-%02d-%02dT%02d:%02d:%02d.%03d", (int)ep[0], (int)ep[1], (int)ep[2], (int)ep[3], (int)ep[4],
+             (int)ep[5], msec);
+}
+/* offset of a time from the period start (ms) -------------------------------------------*/
+static int64_t offset_ms(const sim_cfg_t* cfg, gtime_t time) {
+    return (int64_t)(time.time - cfg->start.time) * 1000 + (int64_t)floor((time.sec - cfg->start.sec) * 1E3 + 0.5);
+}
+static const sim_sta_t* sort_sta; /* stations of the configuration being sorted */
+
+static int cmp_station(const void* p1, const void* p2) {
+    return strcmp(sort_sta[*(const int*)p1].name, sort_sta[*(const int*)p2].name);
+}
+int sim_select(sim_cfg_t* cfg, const char* stations, const char* start, const char* end) {
+    gtime_t time[2];
+    int64_t period = offset_ms(cfg, cfg->end);
+    const char *p, *q;
+    char name[SIM_MAXNAME];
+    int i, j;
+
+    if (!(cfg->sel = (int*)malloc(sizeof(int) * (size_t)cfg->nsta))) {
+        return sim_error("out of memory");
+    }
+    cfg->nsel = 0;
+    if (!stations) {
+        for (i = 0; i < cfg->nsta; i++) {
+            cfg->sel[cfg->nsel++] = i;
+        }
+    }
+    for (p = stations; p; p = *q ? q + 1 : NULL) {
+        if (!(q = strchr(p, ','))) {
+            q = p + strlen(p);
+        }
+        if (q == p || q - p >= SIM_MAXNAME) {
+            return sim_error("--stations: '%.*s' is not a station name", (int)(q - p), p);
+        }
+        snprintf(name, sizeof(name), "%.*s", (int)(q - p), p);
+        for (i = 0; i < cfg->nsta && strcmp(cfg->sta[i].name, name); i++) {
+        }
+        if (i >= cfg->nsta) {
+            return sim_error("--stations: station '%s' is not in %s", name, cfg->stafile);
+        }
+        for (j = 0; j < cfg->nsel; j++) {
+            if (cfg->sel[j] == i) {
+                return sim_error("--stations: station '%s' is named twice", name);
+            }
+        }
+        cfg->sel[cfg->nsel++] = i;
+    }
+    /* the order of the tables: by name, whatever the order of the station file */
+    sort_sta = cfg->sta;
+    qsort(cfg->sel, (size_t)cfg->nsel, sizeof(int), cmp_station);
+
+    cfg->span_ms[0] = 0;
+    cfg->span_ms[1] = period;
+    if (start) {
+        if (!parse_time(start, time) || !parse_time(end, time + 1)) {
+            return sim_error("--span: a time has the form YYYY-MM-DDThh:mm:ss[.sss] (GPST)");
+        }
+        cfg->span_ms[0] = offset_ms(cfg, time[0]);
+        cfg->span_ms[1] = offset_ms(cfg, time[1]);
+        if (cfg->span_ms[0] < 0 || cfg->span_ms[1] > period) {
+            return sim_error("--span: the span is not inside the period of %s", cfg->path);
+        }
+        if (cfg->span_ms[0] >= cfg->span_ms[1]) {
+            return sim_error("--span: the end must be later than the start");
+        }
+    }
+    /* epochs with span start <= epoch < span end */
+    cfg->k0 = (cfg->span_ms[0] + cfg->interval_ms - 1) / cfg->interval_ms;
+    cfg->k1 = (cfg->span_ms[1] + cfg->interval_ms - 1) / cfg->interval_ms;
+    if (cfg->k0 >= cfg->k1) {
+        return sim_error("--span: the span has no observation epoch");
+    }
+    cfg->complete = cfg->nsel == cfg->nsta && cfg->span_ms[0] == 0 && cfg->span_ms[1] == period;
+    return 1;
+}
+const char* sim_comp_name(int comp) { return comp_names[comp]; }
+
+void sim_params_text(const sim_cfg_t* cfg, int comp, char* text, size_t size) {
+    const sim_par_t* par = &cfg->par;
+
+    text[0] = '\0';
+    if (cfg->source[comp] != SIM_SRC_BUILTIN) {
+        return;
+    }
+    switch (comp) {
+        case SIM_COMP_SAT_CODE_BIAS:
+            snprintf(text, size, "intra_freq_sigma_m=%.17g\nsigma_m=%.17g\n", par->sat_code_intra, par->sat_code_sigma);
+            break;
+        case SIM_COMP_RCV_CLOCK:
+            snprintf(text, size, "sigma_s=%.17g\ntau_s=%.17g\n", par->clk_sigma, par->clk_tau);
+            break;
+        case SIM_COMP_RCV_CODE_BIAS:
+            snprintf(text, size, "sigma_m=%.17g\n", par->rcv_code_sigma);
+            break;
+        case SIM_COMP_NOISE:
+            snprintf(text, size, "code_sigma_m=%.17g\nelevation_dependence=%s\nphase_sigma_m=%.17g\n", par->noise_code,
+                     par->noise_cosecant ? "cosecant" : "none", par->noise_phase);
+            break;
+        default:
+            break;
+    }
 }

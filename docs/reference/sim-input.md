@@ -93,7 +93,7 @@ A signal is named by its RINEX 3 band and attribute with the prefix `L`: `L1C` i
 
 ### 1.3 Stations
 
-`stations.file` is a CSV file with the columns `station, x_m, y_m, z_m, antenna, receiver, tier`. Coordinates are ECEF in the frame of the orbit product. `station` identifies the station everywhere (file names, tables, random streams). `antenna`, `receiver` and `tier` are free-form labels: the simulator does not interpret them and copies them to the output `stations.csv`.
+`stations.file` is a CSV file with the columns `station, x_m, y_m, z_m, antenna, receiver, tier`. Coordinates are ECEF in the frame of the truth: the frame of the orbit product in `final-product` mode, WGS84 in `none` mode ([sim-truth.md §3](sim-truth.md#3-conventions-must-match-between-simulator-and-estimator)). The simulator transforms no coordinates, and the output `stations.csv` holds them as they are written here. `station` identifies the station everywhere (file names, tables, random streams). `antenna`, `receiver` and `tier` are free-form labels: the simulator does not interpret them and copies them to the output `stations.csv`.
 
 A station name has 1 to 31 characters out of letters, digits, `_` and `-`, and is unique in the file. A label has at most 63 characters and may be empty. Fields are separated by commas and are not quoted, so a label holds no comma, and no quote, backslash or control character either. Blanks around a field and empty lines are ignored.
 
@@ -109,17 +109,19 @@ The modes are defined in [sim-truth.md §4](sim-truth.md#4-orbit-and-clock-modes
 
 `sp3_interp`, `clk_interp` and `clock_hf_noise` default to the values of the example. A key that the mode does not use is an error when present.
 
-In `final-product` mode the period lies inside the time span of the SP3 files and inside that of the clock files: no observation epoch is earlier than the first record or later than the last one. Outside that span the product would be extrapolated, and such a period is an error.
+`nav`, `sp3` and `clk` are lists: the files of a key are read together, so that a period can cross a day boundary. The SP3 files name the same coordinate system in their headers; that name is the `frame` of the truth.
+
+In `final-product` mode the period lies inside the time span of the SP3 files and inside that of the clock files: no observation epoch is earlier than the first record or later than the last one. Outside that span the product would be extrapolated, and such a period is an error. The orbit interpolation takes 11 records, five on each side of an epoch where the product has them. Within five records of the first or the last one the records lie on one side, which is still the truth of the dataset and a poorer orbit: the simulator warns, and the files of the day before and the day after avoid it. A product with fewer than 11 orbit records is an error.
 
 ### 1.5 Components and builtin models
 
 Each component has one table `[components.<name>]` with a `source`. A component whose table is omitted has `source = "none"`. Whatever the configuration says, the truth manifest lists every component with the source actually used.
 
-`external` sources take `file` and, for time series, `interp` (§2). `builtin` sources take the parameters below; any other key is an error. `none` takes no further key.
+`external` sources take `file` and, for time series, `interp` (§2). `builtin` sources take the parameters below; any other key is an error. `none` takes no further key. A standard deviation is zero or positive and `tau_s` is positive.
 
 | Component | Builtin model | Parameters (default) |
 |---|---|---|
-| `rcv_clock` | Steered receiver clock: a first-order Gauss-Markov process per station, `x(k+1) = phi x(k) + w(k)` with `phi = exp(-interval_s / tau_s)`, stationary standard deviation `sigma_s`, started at the period start from its stationary distribution. Continuous and bounded; no millisecond jumps | `sigma_s` (`3.0e-8`), `tau_s` (`3600.0`) |
+| `rcv_clock` | Steered receiver clock: a first-order Gauss-Markov process per station over the observation epochs, `x(k+1) = phi x(k) + w(k)` with `phi = exp(-interval_s / tau_s)` and `w` of standard deviation `sigma_s sqrt(1 - phi^2)`, so that the standard deviation stays `sigma_s`; started at the period start from that distribution. Continuous and bounded; no millisecond jumps | `sigma_s` (`3.0e-8`), `tau_s` (`3600.0`) |
 | `sat_code_bias` | Constant per satellite and signal. For the signals of the clock datum: `d_C1W ~ N(0, sigma_m^2)` and `d_C2W = (f_L1 / f_L2)^2 d_C1W`, so that `IF(d_C1W, d_C2W) = 0`. For another signal on the frequency of a datum signal: the bias of that datum signal plus `N(0, intra_freq_sigma_m^2)` | `sigma_m` (`1.0`), `intra_freq_sigma_m` (`0.3`) |
 | `sat_phase_bias` | Constant per satellite and signal, uniform in `[-0.5, 0.5)` cycles | none |
 | `rcv_code_bias` | Constant per station and signal, `N(0, sigma_m^2)` | `sigma_m` (`1.0`) |
@@ -155,19 +157,22 @@ Satellite code biases supplied externally must satisfy the clock datum (`IF(d_C1
 
 ## 4. Arc rules (simulator-internal, stated for reference)
 
-- An arc is a continuous tracking interval of one station, satellite and signal. A new arc (new integer `N`) starts at: period start, rise above the elevation mask, injected slip, end of an outage, receiver reset.
+- An arc is a continuous tracking interval of one station, satellite and signal. A new arc (new integer `N`) starts at: period start, rise above the elevation mask, return of the truth of the satellite ([sim-truth.md §4](sim-truth.md#4-orbit-and-clock-modes)), injected slip, end of an outage, receiver reset.
 - Arcs are numbered per station, satellite and signal: `arc_id` starts at 1 at the first arc of the period and increases by one with every new arc.
-- The initial `N` makes the first phase of the arc close to the code range (realistic RINEX magnitudes).
-- `N` and all random draws come from streams keyed by `(seed, station, satellite, signal, arc)` so that output does not depend on generation order, parallelism or file splitting. The station enters the key by its name, not by its position in the station file.
+- `N` is a random integer between -1000 and 1000, so the phase of an arc stays close to the code range (realistic RINEX magnitudes).
+- Every random value is a function of the seed and of what it belongs to, so that the output does not depend on generation order, parallelism or file splitting: `N` of `(station, satellite, signal, arc)`, the noise of an observation of `(station, satellite, signal)` and the number of its epoch counted from the period start, a satellite bias of `(satellite, signal)`, a receiver bias of `(station, signal)`, the receiver clock of the station and the number of the epoch. A station enters by its name, not by its position in the station file, and a satellite by its identifier (`G01`). The noise does not depend on the arc: a slip leaves the noise of the epochs around it as it was.
 
 ## 5. Partial generation
 
 One `sim.toml` defines one dataset. `mrtk sim` can generate a part of it without a change to the file:
 
 - `--stations <name>[,<name>…]`: only these stations.
-- `--span <start> <end>`: only the epochs with `start <= epoch < end`, inside the period.
+- `--span <start> <end>`: only the epochs with `start <= epoch < end`. The two times are GPST in the form of `period.start` and lie inside the period; they need not be observation epochs.
+- `--output <dir>`: the directory to write to instead of `output.dir`, relative to the working directory.
 
-The observation records and table rows of a partial run are identical to the same records and rows of a full run. In particular an arc keeps the `arc_id`, the `N` and the bounds it has in the full run, also when the span starts or ends inside it.
+The observation records and table rows of a partial run are identical to the same records and rows of a full run. A table with a rate holds the rows that enclose the observations of the part, so the parts before and after a boundary both hold the rows around it ([sim-truth.md §5.2](sim-truth.md#52-tables)); the rows of all parts, without duplicates, are those of the full run. In particular an arc keeps the `arc_id`, the `N` and the bounds it has in the full run, also when the span starts or ends inside it: the simulator follows the visibility of the stations of the part from the period start, whatever the span. What a part writes is specified in [sim-truth.md §5](sim-truth.md#5-output-layout).
+
+Each run writes a dataset directory of its own, with its manifest. The directory must be empty or absent: files of an earlier run would otherwise mix with the new ones, and the parts of one configuration go to different directories (`--output`). With `--overwrite` the files that the `manifest.json` of the directory lists are removed first, and no other file is touched; a directory that is not empty and has no manifest of `mrtk sim` is refused.
 
 ## 6. Versioning
 
@@ -182,4 +187,6 @@ Same rules as [sim-truth.md §6](sim-truth.md#6-versioning).
     - External satellite code biases include the signals of the clock datum (§3).
     - Defined: which keys are required and the defaults of the others (§1), the end of the period is not included and the form of its times (§1.1), signal names (§1.2), the station file, its names and its free-form columns (§1.3), the keys each orbit and clock mode requires and the period it covers (§1.4), the numbering of arcs (§4), partial generation (§5).
     - The example writes to `out/example`.
+    - Added with the generation of the builtin components (2026-12-18): station coordinates are in the frame of the truth and are not transformed (§1.3); several orbit and clock files, the one-sided interpolation near the ends of a product (§1.4); the driving noise of the receiver clock and the valid ranges of the parameters (§1.5); an arc starts when the truth of a satellite returns, the range of `N`, and what each random value is a function of (§4); `--output`, `--overwrite`, the form of the span and the rule for the output directory (§5).
+    - Amended (2026-12-18): which rows of a table with a rate a part holds (§5); when v0.2 becomes fixed ([sim-truth.md §6](sim-truth.md#6-versioning)).
 - v0.1 (2026-12-04): defined the base directory of relative paths (§1).

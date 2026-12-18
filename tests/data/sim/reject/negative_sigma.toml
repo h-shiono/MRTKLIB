@@ -1,4 +1,4 @@
-# Test configuration of mrtk sim; @SIM_DATA@ is replaced by CMake.
+# mrtk sim must refuse this file: a standard deviation of a builtin model is not negative.
 spec = "sim-input-v0"
 seed = 1
 
@@ -13,11 +13,15 @@ signals = ["L1C", "L2W"]
 elevation_mask_deg = 10.0
 
 [stations]
-file = "@SIM_STATIONS@"
+file = "../stations.csv"
 
 [orbit_clock]
 mode = "none"
-nav = ["@SIM_DATA@/BRDM00DLR_S_20261210000_01D_MN.rnx"]
+nav = ["missing.rnx"]
+
+[components.noise]
+source = "builtin"
+code_sigma_m = -0.3
 
 [output]
 dir = "out"

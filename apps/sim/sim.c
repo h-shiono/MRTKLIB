@@ -10,9 +10,11 @@
  *               from. Configuration and inputs: docs/reference/sim-input.md.
  *               Conventions and outputs: docs/reference/sim-truth.md.
  *
- *               This version writes error-free observations (geometric range
- *               and satellite clock) as RINEX 3.05. Every other component of
- *               the specification is rejected until it is implemented.
+ *               This version generates GPS L1C and L2W with the builtin
+ *               receiver clock, code and phase biases, integer ambiguities and
+ *               noise, and writes RINEX 3.05 with the truth tables and the
+ *               manifest. Every other component of the specification is
+ *               rejected until it is implemented.
  *
  *-----------------------------------------------------------------------------*/
 #include "sim.h"
@@ -25,22 +27,42 @@
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_rinex.h"
 
+/* records on each side of an epoch that the orbit interpolation of the
+   positioning engines uses (11 points, pephpos()) */
+#define SP3_HALF 5
+
 static const char* const usage[] = {
     "Usage: mrtk sim [options] <sim.toml>",
     "",
-    "Simulate the GNSS observations of a network of stations.",
+    "Simulate the GNSS observations of a network of stations, and write them",
+    "with the truth they were composed from.",
     "",
     "The configuration file names the period, the signals, the station file,",
-    "the orbit and clock inputs and the output directory. Relative paths are",
-    "resolved from the directory of the configuration file. A key that the",
-    "specification does not define is an error.",
+    "the orbit and clock inputs, the error components and the output",
+    "directory. Relative paths are resolved from the directory of the",
+    "configuration file. A key that the specification does not define is an",
+    "error.",
     "",
-    "This version writes error-free observations (geometric range and",
-    "satellite clock) of GPS L1C and L2W as RINEX 3.05, one file per station:",
-    "<output.dir>/obs/<station>.rnx.",
+    "This version generates GPS L1C and L2W from a final orbit and clock",
+    "product or from the broadcast ephemeris, with the builtin models of the",
+    "receiver clock, the satellite and receiver code and phase biases and the",
+    "noise, and an integer ambiguity per arc. It writes RINEX 3.05, one file",
+    "per station (obs/<station>.rnx), the truth tables and manifest.json.",
     "",
     "Options:",
-    "  -h, --help   Show this help",
+    "  --stations <a>[,<b>...]  Generate only these stations",
+    "  --span <start> <end>     Generate only the epochs with start <= epoch < end",
+    "                           (GPST, YYYY-MM-DDThh:mm:ss[.sss], inside the period)",
+    "  --output <dir>           Write to this directory instead of output.dir",
+    "                           (relative to the working directory)",
+    "  --overwrite              Replace the dataset in the output directory: remove",
+    "                           the files that its manifest.json lists, then write",
+    "  -h, --help               Show this help",
+    "",
+    "A part generated with --stations or --span has the records and the table",
+    "rows that a run of the whole configuration has for it. The output",
+    "directory must be empty unless --overwrite is given, so the parts of one",
+    "configuration go to different directories (--output).",
     "",
     "Specification: docs/reference/sim-input.md, docs/reference/sim-truth.md",
     NULL,
@@ -55,6 +77,15 @@ int sim_error(const char* format, ...) {
     va_end(arg);
     fputc('\n', stderr);
     return 0;
+}
+void sim_warning(const char* format, ...) {
+    va_list arg;
+
+    fputs("mrtk sim: warning: ", stderr);
+    va_start(arg, format);
+    vfprintf(stderr, format, arg);
+    va_end(arg);
+    fputc('\n', stderr);
 }
 /* a file that cannot be opened is reported by name; the readers only count -----*/
 static int readable(const char* path) {
@@ -78,7 +109,63 @@ static int covers(const sim_cfg_t* cfg, const char* what, gtime_t first, gtime_t
     time2str(last, t2, 0);
     return sim_error("%s: the period is not inside the %s (%s to %s)", cfg->path, what, t1, t2);
 }
-int sim_load_products(const sim_cfg_t* cfg, nav_t* nav) {
+/* coordinate system of an SP3 file: columns 47 to 51 of its first line ----------*/
+static int sp3_frame(const char* path, char* frame) {
+    FILE* fp = fopen(path, "r");
+    char line[128] = "";
+    int i, n = 0;
+
+    if (fp) {
+        if (!fgets(line, sizeof(line), fp)) {
+            line[0] = '\0';
+        }
+        fclose(fp);
+    }
+    if (line[0] != '#' || strlen(line) < 51) {
+        return sim_error("%s: no coordinate system in the first line", path);
+    }
+    for (i = 46; i < 51; i++) {
+        if (line[i] != ' ') {
+            frame[n++] = line[i];
+        }
+    }
+    frame[n] = '\0';
+    return n > 0 ? 1 : sim_error("%s: no coordinate system in the first line", path);
+}
+/* number of orbit records before a time, as pephpos() counts them ----------------*/
+static int records_before(const nav_t* nav, gtime_t time) {
+    int i;
+
+    for (i = 0; i < nav->ne && timediff(nav->peph[i].time, time) < 0.0; i++) {
+    }
+    return i;
+}
+/* warn when the orbit interpolation cannot centre its window --------------------
+ * Near the first and the last record of the product the 11 points lie on one
+ * side of the epoch. The truth is still what the positioning engines
+ * interpolate, but less accurate as an orbit; files of the day before and
+ * after avoid it.
+ *-----------------------------------------------------------------------------*/
+static void check_window(const sim_cfg_t* cfg, const nav_t* nav) {
+    /* the transmit time of the first epoch is earlier than the epoch */
+    int first = records_before(nav, timeadd(sim_epoch(cfg, 0), -0.1)) - 1;
+    int last = records_before(nav, sim_epoch(cfg, cfg->nepoch - 1)) - 1;
+
+    if (first < SP3_HALF) {
+        sim_warning(
+            "the period starts within %d records of the first one of the orbit product: "
+            "the orbit interpolation is one-sided there",
+            SP3_HALF);
+    }
+    if (last + SP3_HALF >= nav->ne) {
+        sim_warning(
+            "the period ends within %d records of the last one of the orbit product: "
+            "the orbit interpolation is one-sided there",
+            SP3_HALF);
+    }
+}
+int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
+    char frame[8];
     int i;
 
     for (i = 0; i < cfg->nnav; i++) {
@@ -95,9 +182,15 @@ int sim_load_products(const sim_cfg_t* cfg, nav_t* nav) {
     }
     for (i = 0; i < cfg->nsp3; i++) {
         int ne = nav->ne;
-        if (!readable(cfg->sp3[i])) {
+        if (!readable(cfg->sp3[i]) || !sp3_frame(cfg->sp3[i], frame)) {
             return 0;
         }
+        /* the simulator transforms no coordinates: one frame for all */
+        if (i > 0 && strcmp(frame, cfg->frame)) {
+            return sim_error("%s: the coordinate system %s differs from %s of %s", cfg->sp3[i], frame, cfg->frame,
+                             cfg->sp3[0]);
+        }
+        strcpy(cfg->frame, frame);
         readsp3(cfg->sp3[i], nav, 0);
         if (nav->ne <= ne) {
             return sim_error("%s: no precise ephemeris", cfg->sp3[i]);
@@ -111,21 +204,28 @@ int sim_load_products(const sim_cfg_t* cfg, nav_t* nav) {
             return sim_error("%s: no precise clock", cfg->clk[i]);
         }
     }
-    if (cfg->mode == SIM_ORB_FINAL) {
-        if (nav->ne < 2 || nav->nc < 2) {
-            return sim_error("%s: the orbit and clock products have fewer than two epochs", cfg->path);
-        }
-        return covers(cfg, "orbit product", nav->peph[0].time, nav->peph[nav->ne - 1].time) &&
-               covers(cfg, "clock product", nav->pclk[0].time, nav->pclk[nav->nc - 1].time);
+    if (cfg->mode != SIM_ORB_FINAL) {
+        strcpy(cfg->frame, "WGS84"); /* the frame of the GPS broadcast ephemeris */
+        return 1;
     }
+    if (nav->ne < 2 * SP3_HALF + 1 || nav->nc < 2) {
+        return sim_error("%s: the orbit product has fewer than %d epochs or the clock product fewer than two",
+                         cfg->path, 2 * SP3_HALF + 1);
+    }
+    if (!covers(cfg, "orbit product", nav->peph[0].time, nav->peph[nav->ne - 1].time) ||
+        !covers(cfg, "clock product", nav->pclk[0].time, nav->pclk[nav->nc - 1].time)) {
+        return 0;
+    }
+    check_window(cfg, nav);
     return 1;
 }
 /* mrtk sim -------------------------------------------------------------------*/
 int mrtk_sim(int argc, char** argv) {
     sim_cfg_t* cfg;
     nav_t* nav;
-    const char* file = NULL;
-    int i, stat;
+    sim_satbias_t* sb;
+    const char *file = NULL, *stations = NULL, *span[2] = {NULL, NULL}, *outdir = NULL;
+    int i, overwrite = 0, stat;
 
     for (i = 1; i < argc; i++) {
         if (mrtk_is_help_flag(argv[i])) {
@@ -134,15 +234,28 @@ int mrtk_sim(int argc, char** argv) {
             }
             return 0;
         }
-        if (argv[i][0] == '-') {
+        if (!strcmp(argv[i], "--stations") && i + 1 < argc) {
+            stations = argv[++i];
+        } else if (!strcmp(argv[i], "--span") && i + 2 < argc) {
+            span[0] = argv[++i];
+            span[1] = argv[++i];
+        } else if (!strcmp(argv[i], "--output") && i + 1 < argc) {
+            outdir = argv[++i];
+        } else if (!strcmp(argv[i], "--overwrite")) {
+            overwrite = 1;
+        } else if (!strcmp(argv[i], "--stations") || !strcmp(argv[i], "--span") || !strcmp(argv[i], "--output")) {
+            sim_error("option '%s' needs %s (see mrtk sim --help)", argv[i],
+                      !strcmp(argv[i], "--span") ? "two values" : "a value");
+            return 1;
+        } else if (argv[i][0] == '-') {
             sim_error("unknown option '%s' (see mrtk sim --help)", argv[i]);
             return 1;
-        }
-        if (file) {
+        } else if (file) {
             sim_error("more than one configuration file (see mrtk sim --help)");
             return 1;
+        } else {
+            file = argv[i];
         }
-        file = argv[i];
     }
     if (!file) {
         sim_error("no configuration file (see mrtk sim --help)");
@@ -150,16 +263,36 @@ int mrtk_sim(int argc, char** argv) {
     }
     cfg = (sim_cfg_t*)calloc(1, sizeof(sim_cfg_t));
     nav = (nav_t*)calloc(1, sizeof(nav_t));
-    if (!cfg || !nav) {
+    sb = (sim_satbias_t*)calloc(1, sizeof(sim_satbias_t));
+    if (!cfg || !nav || !sb) {
         free(cfg);
         free(nav);
+        free(sb);
         sim_error("out of memory");
         return 1;
     }
-    stat = sim_load_config(file, cfg) && sim_load_products(cfg, nav) && sim_generate(cfg, nav);
+    stat = sim_load_config(file, cfg);
+    if (stat && outdir) {
+        /* room for the name of a file of the dataset, as for output.dir */
+        if (!*outdir || strlen(outdir) + SIM_MAXNAME + 16 > SIM_MAXPATH) {
+            stat = sim_error("--output: the directory name is empty or too long");
+        } else {
+            strcpy(cfg->outdir, outdir);
+        }
+    }
+    cfg->overwrite = overwrite;
 
+    /* the inputs are read before the output directory is touched, and the
+       manifest is written last: a dataset with a manifest is complete */
+    stat =
+        stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_products(cfg, nav) && sim_prepare_output(cfg);
+    if (stat) {
+        sim_satbias_init(cfg, sb);
+        stat = sim_write_tables(cfg, nav, sb) && sim_generate(cfg, nav, sb) && sim_write_manifest(cfg);
+    }
     freenav(nav, 0xFF);
     free(nav);
+    free(sb);
     sim_free_config(cfg);
     free(cfg);
     return stat ? 0 : 1;
