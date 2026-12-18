@@ -247,6 +247,9 @@ def check_manifest(man, config, config_path):
     base = os.path.dirname(os.path.abspath(config_path))
     if man.get("status") != "complete":
         fail("manifest: status is {!r}: the dataset is not to be used".format(man.get("status")))
+    sub, period = man["subset"], man["period"]
+    if not sub["partial"] and (sub["start"], sub["end"]) != (period["start"], period["end"]):
+        fail("manifest: subset.partial is false and the span is not the period")
     if not man["generator"]["version"] or not man["generator"]["git"]:
         fail("manifest: the generator has no version or no git description")
     if man["config_sha256"] != sha256_file(config_path):
@@ -508,7 +511,7 @@ def main():
         ids = [a[2] for a in lst]
         if any(b[0] <= a[1] + 1 for a, b in zip(lst, lst[1:], strict=False)) or ids != sorted(ids):
             fail("arcs.csv: arcs of {} {} {} overlap or touch".format(*key))
-        if man["subset"]["complete"] and ids != list(range(1, len(ids) + 1)):
+        if not man["subset"]["partial"] and ids != list(range(1, len(ids) + 1)):
             fail("arcs.csv: arc_id of {} {} {} does not count from 1".format(*key))
 
     # --- observations

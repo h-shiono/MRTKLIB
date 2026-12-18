@@ -720,7 +720,7 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
 
     sim_time_str(cfg, cfg->span_ms[0], t1);
     sim_time_str(cfg, cfg->span_ms[1], t2);
-    fprintf(fp, "  \"subset\": {\"complete\": %s, \"stations\": [", cfg->complete ? "true" : "false");
+    fprintf(fp, "  \"subset\": {\"partial\": %s, \"stations\": [", cfg->partial ? "true" : "false");
     for (i = 0; i < cfg->nsel; i++) {
         fprintf(fp, "%s\"%s\"", i ? ", " : "", cfg->sta[cfg->sel[i]].name);
     }

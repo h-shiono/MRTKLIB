@@ -975,7 +975,7 @@ int sim_select(sim_cfg_t* cfg, const char* stations, const char* start, const ch
     if (cfg->k0 >= cfg->k1) {
         return sim_error("--span: the span has no observation epoch");
     }
-    cfg->complete = cfg->nsel == cfg->nsta && cfg->span_ms[0] == 0 && cfg->span_ms[1] == period;
+    cfg->partial = cfg->nsel != cfg->nsta || cfg->span_ms[0] != 0 || cfg->span_ms[1] != period;
     return 1;
 }
 const char* sim_comp_name(int comp) { return comp_names[comp]; }

@@ -118,7 +118,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
   "config_sha256": "",
   "seed": 0,
   "period": {"start": "", "end": "", "interval_s": 1.0},
-  "subset": {"complete": true, "stations": [], "start": "", "end": ""},
+  "subset": {"partial": false, "stations": [], "start": "", "end": ""},
   "systems": ["GPS"],
   "signals": ["L1C", "L2W"],
   "conventions": {},
@@ -138,7 +138,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 - `params` of a builtin component holds the effective parameters of its model, every key of [sim-input.md §1.5](sim-input.md#15-components-and-builtin-models) with the value that was used, in the order of the keys: the value of the configuration, or the default of the generator where the configuration has none. Defaults can change between versions of the generator, so the values are written, not only their hash. It is an empty object for the other sources and for a builtin model without parameters.
 - The manifest holds the values that were used, also where the configuration left a key out and a default applied (`orbit_clock.mode`, the table rates, `params`). `orbit_clock` has `sp3_interp` and `clk_interp` only in the mode that uses them.
 - `config_sha256` is the SHA-256 of the configuration file. It is the same for every part of a dataset.
-- `subset` says which part of the dataset the directory holds: `stations` in the order of their names, and the span `start` <= epoch < `end`. `complete` is `true` for a run of the whole configuration, in which the span is the period.
+- `subset` says which part of the dataset the directory holds: `stations` in the order of their names, and the span `start` <= epoch < `end`. `partial` is `true` when the run generated a part of the dataset (`--stations` or `--span` left out a station or an epoch), and `false` for a run of the whole configuration, in which the stations are all those of the station file and the span is the period. It says nothing about whether the run finished: that is `status`.
 - `tables` lists the truth tables of the directory, and `observation_outputs` the observation files by format, only the formats that were written. Together with the manifest they are the files of the dataset; `mrtk sim --overwrite` removes these and no other.
 - `inputs` lists the station file and the orbit and clock files (roles `nav`, `sp3`, `clk`), in the order of the configuration, each with the name of the file without its directory and its SHA-256.
 - `params_sha256` of a builtin component is the SHA-256 of the parameters of `params`, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as C's `%.17g` writes it (`0.3` is `0.29999999999999999`). It is an empty string for the other sources and for a builtin model without parameters.
@@ -205,6 +205,7 @@ Definitions:
     - Reworded: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied (§2). Defined: the header date is in UTC, and `TIME OF FIRST OBS` / `TIME OF LAST OBS` are the first and the last epoch with an observation (§5.3).
     - The rules for matching an estimator's output against the truth are no longer part of this specification; §7 (versioning) became §6 and §5.4 became §5.3.
     - Added with the generation of the builtin components (2026-12-18): the manifest keys `config_sha256`, `subset` and `tables`, the input role `stations`, the rate `iono` and the number format behind `params_sha256` (§5.1); the column `health` of `sat_orbit_clock.csv` and its empty broadcast columns (§4, §5.2); the reason `no_orbit_clock` and when each reason applies (§4, §5.2); what a part of a dataset holds (§5, §5.2, §5.3); the grids of the tables, the axes of `d_*`, the empty columns of the bias tables (§5.2); `frame` comes from the product and `relativity_periodic` is `broadcast` in `none` mode (§3).
+    - Amended (2026-12-18): `subset.complete` is renamed `subset.partial`, with the opposite value (`true` for a part), so that it is not read as the `complete` of `status` (§5.1).
     - Amended (2026-12-18): the manifest keys `status` and `params`, the content of `generator.git`, and how a manifest is replaced (§5.1).
     - Amended (2026-12-18): the rows of a table with a rate enclose the observations, from the grid epoch before the first observation epoch to the one at or after the last, instead of the grid epochs inside the period, and `iode_changes.csv` covers the rows of `sat_orbit_clock.csv` (§5, §5.2); the form of the Earth-rotation term (§2); the velocity behind the axes of `d_*` is the Earth-fixed one (§5.2); when v0.2 becomes fixed (§6).
 - v0.1 (2026-12-04): defined the arc boundaries in `arcs.csv` (§5.2).

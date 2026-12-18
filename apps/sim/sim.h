@@ -157,7 +157,7 @@ typedef struct {
     int* sel;                   /**< their indices in sta[], in the order of the station names */
     int64_t k0, k1;             /**< observation epochs this run generates: k0 <= k < k1 */
     int64_t span_ms[2];         /**< span of the run as offsets from the period start (ms), end not included */
-    int complete;               /**< 1: the run covers every station and the whole period */
+    int partial;                /**< 1: the run generates a part, not every station and the whole period */
     int overwrite;              /**< 1: replace the files that a manifest in the output directory lists */
 } sim_cfg_t;
 
