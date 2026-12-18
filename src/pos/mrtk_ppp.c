@@ -192,6 +192,9 @@ extern int const_iono_corr(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, cons
 #define THRES_REJECT 4.0 /* reject threshold of posfit-res (sigma) */
 
 #define THRES_MW_JUMP 10.0
+/* shortest interval for the rate test of the geometry-free slip test (s): longer than
+   30 s, with a margin for time tags that are not exactly on the second (#802) */
+#define GF_RATE_MINDT 30.5
 
 #define VAR_POS SQR(60.0)    /* init variance receiver position (m^2) */
 #define VAR_VEL SQR(10.0)    /* init variance of receiver vel ((m/s)^2) */
@@ -1016,6 +1019,39 @@ static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         }
     }
 }
+/**
+ * @brief Geometry-free slip test of one satellite and frequency pair.
+ *
+ * A change of the geometry-free phase above the threshold is a slip. When the
+ * current and the previous interval are both longer than 30 s, it is a slip only
+ * if the rate of the previous interval does not explain it either (#802): with
+ * data every 120 s or 300 s the ionosphere alone moves the geometry-free phase
+ * by more than the threshold. Up to 30 s the test is that of upstream MADOCALIB.
+ *
+ * @param[in,out] ssat   Satellite status: gf[f], gft[f] and gfr[f] are updated.
+ * @param[in]     f      Frequency index of the pair (1: L1-L2, 2: L1-L5, ...).
+ * @param[in]     time   Observation time.
+ * @param[in]     g1     Geometry-free phase at time (m), not 0.
+ * @param[in]     thres  Slip threshold (m).
+ * @return 1: slip, 0: no slip. Not in a public header; exported for utest_t_ppp_gfslip.
+ */
+int ppp_gfslip(ssat_t* ssat, int f, gtime_t time, double g1, double thres) {
+    double g0 = ssat->gf[f], dg = g1 - g0, rate = ssat->gfr[f], dt;
+
+    /* signed, so that backward passes see the same intervals */
+    dt = g0 != 0.0 ? timediff(time, ssat->gft[f]) : 0.0;
+
+    ssat->gf[f] = g1;
+    ssat->gft[f] = time;
+    ssat->gfr[f] = fabs(dt) > GF_RATE_MINDT ? dg / dt : 0.0;
+
+    if (g0 == 0.0 || fabs(dg) <= thres) {
+        return 0;
+    }
+    /* rate is 0 unless the previous interval was long; a long previous interval does not
+       make the current one long */
+    return fabs(dt) <= GF_RATE_MINDT || fabs(dg - rate * dt) > thres;
+}
 /* detect cycle slip by geometry free phase jump -----------------------------*/
 static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     double g0, g1;
@@ -1034,11 +1070,10 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
             }
 
             g0 = rtk->ssat[obs[i].sat - 1].gf[f];
-            rtk->ssat[obs[i].sat - 1].gf[f] = g1;
 
             trace(NULL, 4, "detslip_gf: sat=%2d f=%d gf0=%8.3f gf1=%8.3f\n", obs[i].sat, f + 1, g0, g1);
 
-            if (g0 != 0.0 && fabs(g1 - g0) > rtk->opt.thresslip) {
+            if (ppp_gfslip(rtk->ssat + obs[i].sat - 1, f, obs[i].time, g1, rtk->opt.thresslip)) {
                 satno2id(obs[i].sat, satid);
                 trace(NULL, 2, "detslip_gf: slip detected %s sat=%2d f=%d gf=%8.3f->%8.3f\n", satid, obs[i].sat, f + 1,
                       g0, g1);

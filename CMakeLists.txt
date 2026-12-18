@@ -381,7 +381,7 @@ set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
     t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
-    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
+    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
 # These write plot data files that no test reads: into the build tree, not
 # into their working directory, which is the source tree (#723).
@@ -4210,6 +4210,53 @@ add_test(NAME igs_pppar_ge_isb_check
 )
 set_tests_properties(igs_pppar_ge_isb_check PROPERTIES
     FIXTURES_REQUIRED "igs_data;igs_pppar_ge_isb_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# Observations every 120 s with a steady ionospheric change (#802): the L1
+# delay of every GPS and Galileo satellite grows by 1 mm/s from the first
+# epoch, so the geometry-free phase changes by 7.8 cm (GPS L1-L2) and 9.5 cm
+# (Galileo E1-E5a) between two epochs. The geometry-free slip test compared
+# that change with the 0.05 m threshold whatever the interval, reset every
+# ambiguity at every epoch and never fixed (Q=1 0 %, 95 % 3D 2.16 m after 8
+# epochs). It now removes the rate of the previous interval when both
+# intervals are longer than 30 s: 100 %, 7.3 cm. At 30 s the change stays
+# below the threshold, and the same input fixes before and after the change
+# (100 %, 8.2 cm after 30 epochs).
+add_test(NAME igs_pppar_ge_ti120
+    COMMAND bash -c "${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py \
+        ${_IGSDATA}/30340210.26o ${CMAKE_BINARY_DIR}/igs_pppar_ge_ti120.obs --sys GE --iono-rate 0.001 && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${_IGS_3034_ANTENNA} \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 -ti 120 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_ti120.pos \
+        ${CMAKE_BINARY_DIR}/igs_pppar_ge_ti120.obs \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_ti120 PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_ti120_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_ti120_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 8
+        --min-fix-rate 90
+        --min-epochs 40
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_ti120.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_ti120_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_ti120_out"
     LABELS            "absolute;igs;ppp;pppar"
 )
 
