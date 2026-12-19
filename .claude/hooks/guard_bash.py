@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for the Bash tool: stop four mistakes before they run.
+"""PreToolUse hook for the Bash tool: stop six mistakes before they run.
 
 Reads the hook JSON on stdin and, when the command would
 
 1. run ctest without the host lock (scripts/tools/run_exclusive.sh),
 2. skip git hooks or signing (--no-verify, commit -n, --no-gpg-sign),
-3. push to main, or
-4. merge a pull request (the maintainer merges),
+3. push to main,
+4. merge a pull request, with `gh pr merge` or through `gh api` (the
+   maintainer merges),
+5. rewrite or delete history (reset --hard, a forced push, branch -D,
+   filter-branch, filter-repo, update-ref -d) or delete untracked files
+   (clean with --force), or
+6. throw away uncommitted work or a worktree (checkout or restore of paths,
+   checkout / switch with --force, stash drop / clear, worktree remove),
 
 answers with a "deny" decision and the reason, which the model sees. A
 command that carries the marker ``MRTK_GUARD_ASK=1`` gets "ask" instead: the
-user sees the reason and decides.
+user sees the reason and decides. The marker does not help for item 5: the
+permission rules of .claude/settings.json refuse those commands outright in
+their plain spelling, and this hook keeps that for the spellings a prefix
+rule cannot match (`git -C <dir> ...`, `sh -c '...'`, `... | xargs git ...`).
 
 Anything else exits 0 with no output, which leaves the normal permission
 flow untouched. An internal error also exits 0: a bug here must not block
@@ -86,10 +95,26 @@ REASON_MERGE = (
     "Never merge a pull request (CLAUDE.md section 3): the maintainer merges, after CI and "
     "the reviews are in."
 )
+REASON_REWRITE = (
+    "`git {what}` rewrites or deletes what cannot be brought back, and a branch or "
+    "worktree that looks finished may hold another session's work (CLAUDE.md section 3). "
+    "It is refused in every spelling: say what you wanted to reach and leave the command "
+    "to the user."
+)
+REASON_DISCARD = (
+    "`git {what}` throws away uncommitted work, which cannot be undone (CLAUDE.md "
+    "section 3). Look at what would be lost first (`git status --short`, `git diff`, "
+    "`git stash list`) and get the user's confirmation."
+)
 ESCAPE_HINT = (
     f" If this is a false positive, prefix the command with `{ASK_MARKER}`: the user is "
     "then asked instead."
 )
+# `gh api` endpoints that merge: a pull request, or one branch into another.
+GH_MERGE_ENDPOINT = re.compile(r"(^|/)pulls/[^/]+/merge$|(^|/)merges$")
+GH_MERGE_MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "mergeBranch")
+# Options of xargs whose value is the next word.
+XARGS_VALUE_FLAGS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-E", "-d"}
 
 
 def strip_heredocs(text):
@@ -193,9 +218,13 @@ def expand_nested(commands):
                     break
                 idx += 2 if opt[-1] in "oO" else 1
         elif prog == "xargs":
-            rest = [x for x in w[1:] if not x.startswith("-")]
-            if rest:
-                result.append(rest)
+            # Skip the options of xargs itself; the options of the program
+            # it runs stay (`xargs git branch -D`).
+            idx = 1
+            while idx < len(w) and w[idx].startswith("-"):
+                idx += 2 if w[idx] in XARGS_VALUE_FLAGS else 1
+            if idx < len(w):
+                result.append(w[idx:])
     return result
 
 
@@ -263,9 +292,84 @@ def pushes_to_main(args, cwd):
     return False
 
 
+def option_sets(args):
+    """Split the arguments of a git subcommand at `--`.
+
+    Returns the long options (without `=value`), the letters of the short
+    option clusters and the positional words in front of `--`, and the words
+    after it (None when there is no `--`).
+    """
+    longs, shorts, positional = set(), set(), []
+    for i, a in enumerate(args):
+        if a == "--":
+            return longs, shorts, positional, args[i + 1 :]
+        if a.startswith("--"):
+            longs.add(a.split("=", 1)[0])
+        elif a.startswith("-") and len(a) > 1:
+            shorts.update(a[1:])
+        else:
+            positional.append(a)
+    return longs, shorts, positional, None
+
+
+def discards_work(sub, args):
+    """Return (what, escapable) when `git <sub> <args>` destroys work, or None.
+
+    Not escapable: history and untracked files, which the permission rules
+    refuse outright. Escapable: uncommitted work, which the user may confirm.
+    `git checkout <commit> <path>` without `--` is not recognised: it reads
+    like a branch name.
+    """
+    longs, shorts, positional, paths = option_sets(args)
+    force = "--force" in longs or "f" in shorts
+    if sub == "reset" and "--hard" in longs:
+        return "reset --hard", False
+    if sub == "push":
+        if force or longs & {"--force-with-lease", "--mirror"}:
+            return "push --force", False
+        if any(ref.startswith("+") for ref in positional[1:]):
+            return "push +<refspec>", False
+    if sub == "branch" and ("D" in shorts or (force and ("--delete" in longs or "d" in shorts))):
+        return "branch -D", False
+    if sub in ("filter-branch", "filter-repo"):
+        return sub, False
+    if sub == "update-ref" and ("d" in shorts or "--delete" in longs):
+        return "update-ref -d", False
+    if sub == "clean" and force and not ("n" in shorts or "--dry-run" in longs):
+        return "clean --force", False
+    if sub == "checkout" and (force or paths or "." in positional):
+        return ("checkout --force" if force else "checkout -- <path>"), True
+    if sub == "switch" and (force or "--discard-changes" in longs):
+        return "switch --discard-changes", True
+    if sub == "restore":
+        staged = "--staged" in longs or "S" in shorts
+        worktree = "--worktree" in longs or "W" in shorts
+        if worktree or not staged:
+            return "restore", True
+    if sub == "stash" and positional[:1] in (["drop"], ["clear"]):
+        return "stash " + positional[0], True
+    if sub == "worktree" and positional[:1] == ["remove"]:
+        return "worktree remove", True
+    return None
+
+
 def check_git(words, cwd):
-    """Reason to stop a git command, or None."""
+    """Findings of a git command line: a list of (reason, escapable)."""
     sub, args, global_opts, cwd = git_subcommand(words, cwd)
+    findings = []
+    reason = git_rule_reason(sub, args, global_opts, cwd)
+    if reason:
+        findings.append((reason, True))
+    hit = discards_work(sub, args)
+    if hit:
+        what, escapable = hit
+        template = REASON_DISCARD if escapable else REASON_REWRITE
+        findings.append((template.format(what=what), escapable))
+    return findings
+
+
+def git_rule_reason(sub, args, global_opts, cwd):
+    """Reason to stop a git command that skips hooks or pushes to main, or None."""
     joined = " ".join(global_opts + args)
     if re.search(r"commit\.gpgsign=(false|0|no|off)", joined, re.I):
         return REASON_NO_VERIFY
@@ -298,6 +402,35 @@ def check_git(words, cwd):
     return None
 
 
+def gh_merges(words):
+    """True when a gh command line merges a pull request or a branch."""
+    if words[1:3] == ["pr", "merge"]:
+        return True
+    if words[1:2] != ["api"]:
+        return False
+    args = words[2:]
+    if any(name in a for a in args for name in GH_MERGE_MUTATIONS):
+        return True
+    method = ""
+    has_fields = False
+    endpoint = False
+    for i, a in enumerate(args):
+        if a in ("-X", "--method"):
+            method = args[i + 1] if i + 1 < len(args) else ""
+        elif a.startswith("--method="):
+            method = a.split("=", 1)[1]
+        elif a.startswith("-X"):
+            method = a[2:]
+        elif a.startswith(("-f", "-F", "--field", "--raw-field", "--input")):
+            has_fields = True
+        elif GH_MERGE_ENDPOINT.search(a.split("?")[0].rstrip("/")):
+            endpoint = True
+    # Without a method gh sends GET, or POST when there are fields. A GET of
+    # pulls/<n>/merge only asks whether the pull request is merged.
+    method = method.upper() or ("POST" if has_fields else "GET")
+    return endpoint and method != "GET"
+
+
 def check_command(command, cwd=""):
     """Return (decision, reason) for a Bash command, or None to let it pass."""
     findings = []
@@ -319,22 +452,19 @@ def check_command(command, cwd=""):
             cwd = os.path.join(cwd or ".", os.path.expanduser(w[1]))
             continue
         if prog == "ctest" and not (set(w[1:]) & CTEST_READ_ONLY):
-            findings.append(("deny", REASON_CTEST))
+            findings.append((REASON_CTEST, True))
         elif prog == "git":
-            reason = check_git(w, cwd)
-            if reason:
-                findings.append(("deny", reason))
-        elif prog == "gh" and w[1:3] == ["pr", "merge"]:
-            findings.append(("deny", REASON_MERGE))
+            findings.extend(check_git(w, cwd))
+        elif prog == "gh" and gh_merges(w):
+            findings.append((REASON_MERGE, True))
     if not findings:
         return None
-    decisions = {d for d, _ in findings}
-    reason = " ".join(dict.fromkeys(r for _, r in findings))
-    if "deny" in decisions:
-        if ASK_MARKER in command:
-            return "ask", reason
-        return "deny", reason + ESCAPE_HINT
-    return "ask", reason
+    reason = " ".join(dict.fromkeys(r for r, _ in findings))
+    if not all(escapable for _, escapable in findings):
+        return "deny", reason
+    if ASK_MARKER in command:
+        return "ask", reason
+    return "deny", reason + ESCAPE_HINT
 
 
 # (command, expected decision or None). cwd-dependent cases are not listed.
@@ -372,6 +502,60 @@ SELFTEST = [
     ("bash -euo pipefail -c 'ctest --test-dir build'", "deny"),
     ("bash --norc -O extglob -c 'git commit -n -m x'", "deny"),
     ("(cd build && ctest -j4)", "deny"),
+    ("gh api -X PUT repos/h-shiono/MRTKLIB/pulls/1/merge", "deny"),
+    ("gh api --method PUT /repos/o/r/pulls/12/merge -f merge_method=squash", "deny"),
+    ("gh api -XPUT repos/o/r/pulls/$PR/merge", "deny"),
+    ("gh api repos/o/r/merges -f base=develop -f head=feat/x", "deny"),
+    (
+        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+        "deny",
+    ),
+    # history and untracked files: refused in every spelling, marker or not
+    ("git reset --hard", "deny"),
+    ("git -C ../MRTKLIB-sim reset --hard HEAD~1", "deny"),
+    ("cd ../MRTKLIB-sim && git reset --hard origin/develop", "deny"),
+    ("bash -c 'git reset --hard'", "deny"),
+    ("MRTK_GUARD_ASK=1 git -C ../MRTKLIB-sim reset --hard", "deny"),
+    ("git push --force origin feat/x", "deny"),
+    ("git -C ../x push -f origin feat/x", "deny"),
+    ("git push --force-with-lease=feat/x origin feat/x", "deny"),
+    ("git push origin +feat/x", "deny"),
+    ("git branch -D feat/x", "deny"),
+    ("git -C ../x branch -D feat/x", "deny"),
+    ("git branch --delete --force feat/x", "deny"),
+    ("git branch -d -f feat/x", "deny"),
+    ("git branch --merged | xargs git branch -D", "deny"),
+    ("git branch --merged | xargs -n 1 git branch -D", "deny"),
+    ("git filter-branch --tree-filter 'rm -f x' HEAD", "deny"),
+    ("git filter-repo --path data --invert-paths", "deny"),
+    ("git update-ref -d refs/heads/feat/x", "deny"),
+    ("git clean -fd", "deny"),
+    ("git clean -xfd", "deny"),
+    ("git -C ../x clean -fdx", "deny"),
+    ("git clean --force -d tests/data", "deny"),
+    ("sh -c 'git clean -fd'", "deny"),
+    ("MRTK_GUARD_ASK=1 git clean -fd", "deny"),
+    # uncommitted work: stopped, and the marker asks the user
+    ("git checkout -- src/pos/mrtk_ppp.c", "deny"),
+    ("git checkout .", "deny"),
+    ("git checkout HEAD~1 -- CHANGELOG.md", "deny"),
+    ("git -C ../x checkout -- .", "deny"),
+    ("git checkout -f develop", "deny"),
+    ("git switch --discard-changes develop", "deny"),
+    ("git switch -f develop", "deny"),
+    ("git restore src/pos/mrtk_ppp.c", "deny"),
+    ("git restore .", "deny"),
+    ("git restore --staged --worktree src/pos/mrtk_ppp.c", "deny"),
+    ("git stash drop", "deny"),
+    ("git stash drop stash@{1}", "deny"),
+    ("git stash clear", "deny"),
+    ("git -C ../x stash drop", "deny"),
+    ("git worktree remove ../MRTKLIB-x", "deny"),
+    ("git worktree remove --force ../MRTKLIB-x", "deny"),
+    ("MRTK_GUARD_ASK=1 git worktree remove ../MRTKLIB-x", "ask"),
+    ("MRTK_GUARD_ASK=1 git checkout -- src/pos/mrtk_ppp.c", "ask"),
+    # one refused command in the line decides, whatever else is in it
+    ("MRTK_GUARD_ASK=1 git stash drop && git reset --hard", "deny"),
     # the marker turns a deny into a question to the user
     ("MRTK_GUARD_ASK=1 ctest --test-dir build -R utest_foo", "ask"),
     ("gh pr merge 123 --merge", "deny"),
@@ -407,6 +591,52 @@ SELFTEST = [
     ("gh pr create --base develop --title x --body-file b.md", None),
     ("cmake --build build -j8", None),
     ("ls build/Testing && cat build/Testing/Temporary/LastTest.log | grep ctest", None),
+    ("gh api repos/h-shiono/MRTKLIB/pulls/1/merge", None),
+    ("gh api repos/h-shiono/MRTKLIB/pulls/1 --jq .mergeable", None),
+    ("gh api repos/h-shiono/MRTKLIB/rulesets", None),
+    ("git reset HEAD~1", None),
+    ("git reset --soft HEAD~1", None),
+    ("git reset -- src/pos/mrtk_ppp.c", None),
+    ("git push origin --delete feat/x", None),
+    ("git branch -d feat/x", None),
+    ("git branch -m old new", None),
+    ("git branch --show-current", None),
+    ("git clean -n", None),
+    ("git clean -fdn", None),
+    ("git clean --dry-run -fd", None),
+    ("git checkout develop", None),
+    ("git checkout -b feat/x origin/develop", None),
+    ("git checkout -B develop upstream/develop", None),
+    ("git switch develop", None),
+    ("git switch -c feat/x", None),
+    ("git restore --staged src/pos/mrtk_ppp.c", None),
+    ("git restore -S .", None),
+    ("git stash push -u -m 'wip: drop'", None),
+    ("git stash list --format='%H %gs'", None),
+    ("git stash apply stash@{0}", None),
+    ("git stash show -p", None),
+    ("git worktree add ../MRTKLIB-x -b feat/x origin/develop", None),
+    ("git worktree list", None),
+    ("git worktree prune", None),
+    ("git update-ref refs/heads/feat/x 55e60b54", None),
+    ("git log --oneline -- .", None),
+    ("git diff --stat -- .", None),
+    ("git commit -m 'fix: refuse git reset --hard and git clean -fd'", None),
+    ("echo 'git stash drop'", None),
+    # incomplete command lines: no rule applies, and none may raise (an
+    # exception lets every command pass)
+    ("git", None),
+    ("git -C", None),
+    ("git -C ../x", None),
+    ("git stash", None),
+    ("git worktree", None),
+    ("git checkout", None),
+    ("gh", None),
+    ("gh api", None),
+    ("gh api -X", None),
+    ("xargs", None),
+    ("xargs -n", None),
+    ("git ls-files -z '*.c' | xargs -0 -r clang-format --dry-run --Werror", None),
 ]
 
 
