@@ -7,13 +7,13 @@
 PROJECT_NAME           = "MRTKLIB"
 PROJECT_NUMBER         = @MRTKLIB_VERSION_STRING@
 PROJECT_BRIEF          = "Modernized GNSS Positioning Library"
-OUTPUT_DIRECTORY       = @CMAKE_BINARY_DIR@/doc
+OUTPUT_DIRECTORY       = @PROJECT_BINARY_DIR@/doc
 
 #---------------------------------------------------------------------------
 # Input
 #---------------------------------------------------------------------------
-INPUT                  = @CMAKE_SOURCE_DIR@/src \
-                         @CMAKE_SOURCE_DIR@/include
+INPUT                  = @PROJECT_SOURCE_DIR@/src \
+                         @PROJECT_SOURCE_DIR@/include
 FILE_PATTERNS          = *.c *.h *.h.in
 RECURSIVE              = YES
 EXCLUDE_PATTERNS       = */build/* */vcpkg/*
