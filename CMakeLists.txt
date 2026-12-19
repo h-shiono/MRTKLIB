@@ -1,27 +1,78 @@
 cmake_minimum_required(VERSION 3.15)
 project(MRTKLIB VERSION 0.7.20 LANGUAGES C)
 
+# ── Standalone or embedded (docs/guide/library.md) ───────────────────────────
+# MRTKLIB is the top-level project when it is configured on its own, and
+# embedded when another project brings it in with add_subdirectory() or
+# FetchContent. PROJECT_IS_TOP_LEVEL needs CMake 3.21; this is the 3.15 form.
+# Embedded, only the library is built by default: no applications, tests,
+# documentation or install rules, and no external BLAS/LAPACK.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(MRTK_IS_TOP_LEVEL ON)
+else()
+    set(MRTK_IS_TOP_LEVEL OFF)
+endif()
+option(MRTK_BUILD_APPS "Build the mrtk command-line application" ${MRTK_IS_TOP_LEVEL})
+if(MRTK_IS_TOP_LEVEL AND MRTK_BUILD_APPS)
+    set(_mrtk_tests_default ON)
+else()
+    set(_mrtk_tests_default OFF)
+endif()
+option(MRTK_BUILD_TESTS "Build and register the MRTKLIB test suite (needs MRTK_BUILD_APPS)"
+    ${_mrtk_tests_default})
+unset(_mrtk_tests_default)
+option(MRTK_BUILD_DOCS "Define the mrtk_doc (Doxygen) target when Doxygen is found"
+    ${MRTK_IS_TOP_LEVEL})
+option(MRTK_BUILD_UTILS "Build the utility tools under util/" OFF)
+option(MRTK_INSTALL "Generate the MRTKLIB install rules" ${MRTK_IS_TOP_LEVEL})
+option(MRTK_USE_LAPACK "Use an external BLAS/LAPACK for the matrix operations (OFF: internal)"
+    ${MRTK_IS_TOP_LEVEL})
+option(MRTK_DETERMINISTIC_BLAS
+    "Pin BLAS to single-threaded OpenBLAS for bit-reproducible results" OFF)
+# The test suite runs $<TARGET_FILE:mrtk> and its paths assume the source and
+# build trees of a standalone configuration.
+if(MRTK_BUILD_TESTS AND NOT MRTK_IS_TOP_LEVEL)
+    message(FATAL_ERROR
+        "MRTK_BUILD_TESTS=ON is supported only when MRTKLIB is the top-level "
+        "project. To run the MRTKLIB tests, configure MRTKLIB on its own:\n"
+        "  cmake --preset default   (in the MRTKLIB source tree)\n"
+        "  cmake --build build\n"
+        "  ctest --test-dir build --output-on-failure")
+endif()
+if(MRTK_BUILD_TESTS AND NOT MRTK_BUILD_APPS)
+    message(FATAL_ERROR
+        "MRTK_BUILD_TESTS=ON needs MRTK_BUILD_APPS=ON: the tests run the mrtk application.")
+endif()
+if(MRTK_DETERMINISTIC_BLAS AND NOT MRTK_USE_LAPACK)
+    message(FATAL_ERROR
+        "MRTK_DETERMINISTIC_BLAS=ON pins the external OpenBLAS, but MRTK_USE_LAPACK=OFF "
+        "selects the internal matrix operations. Set MRTK_USE_LAPACK=ON, or leave "
+        "MRTK_DETERMINISTIC_BLAS OFF.")
+endif()
+
 # ── Version header generation ─────────────────────────────────────────────────
 set(MRTKLIB_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(MRTKLIB_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(MRTKLIB_VERSION_PATCH ${PROJECT_VERSION_PATCH})
 set(MRTKLIB_VERSION_STRING ${PROJECT_VERSION})
 configure_file(
-    ${CMAKE_SOURCE_DIR}/include/mrtklib/mrtk_version.h.in
-    ${CMAKE_BINARY_DIR}/include/mrtklib/mrtk_version.h
+    ${PROJECT_SOURCE_DIR}/include/mrtklib/mrtk_version.h.in
+    ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_version.h
     @ONLY
 )
 
 # ── Build-time git hash for `mrtk --version` (#120) ──────────────────────────
-# Regenerates ${CMAKE_BINARY_DIR}/generated/mrtk_git_version.c on every build.
+# Regenerates ${PROJECT_BINARY_DIR}/generated/mrtk_git_version.c on every build.
 # The script only rewrites the file when the resolved hash changes, so a
-# no-op build does not recompile unrelated translation units.
-set(MRTK_GIT_VERSION_C ${CMAKE_BINARY_DIR}/generated/mrtk_git_version.c)
+# no-op build does not recompile unrelated translation units. It reads the
+# git checkout of MRTKLIB itself: an embedded copy without its own .git
+# reports "unknown", never the hash of the enclosing project.
+set(MRTK_GIT_VERSION_C ${PROJECT_BINARY_DIR}/generated/mrtk_git_version.c)
 add_custom_target(mrtk_git_version_gen ALL
     COMMAND ${CMAKE_COMMAND}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
-        -DBINARY_DIR=${CMAKE_BINARY_DIR}
-        -P ${CMAKE_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DBINARY_DIR=${PROJECT_BINARY_DIR}
+        -P ${PROJECT_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
     BYPRODUCTS ${MRTK_GIT_VERSION_C}
     COMMENT "Refreshing mrtk git version metadata"
     VERBATIM
@@ -30,9 +81,9 @@ add_custom_target(mrtk_git_version_gen ALL
 # compile; subsequent builds get refreshed by the custom target above.
 execute_process(
     COMMAND ${CMAKE_COMMAND}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
-        -DBINARY_DIR=${CMAKE_BINARY_DIR}
-        -P ${CMAKE_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DBINARY_DIR=${PROJECT_BINARY_DIR}
+        -P ${PROJECT_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
 )
 
 # Expose POSIX/BSD APIs hidden by -ansi (matches makefile platform detection)
@@ -64,6 +115,11 @@ add_library(mrtklib STATIC
     src/core/mrtk_sys.c
     src/core/mrtk_trace.c
     src/core/mrtk_cli.c
+    # Defaults of the progress callbacks, one per object file so that a
+    # program can replace any of them alone (mrtk_const.h).
+    src/core/mrtk_cb_showmsg.c
+    src/core/mrtk_cb_settspan.c
+    src/core/mrtk_cb_settime.c
     # ── models/ (物理・環境モデル) ─────────────────────────────────────────────
     src/models/mrtk_atmos.c
     src/models/mrtk_astro.c
@@ -139,9 +195,13 @@ add_library(mrtklib STATIC
     # Generated at every build by mrtk_git_version_gen (see top of file).
     ${MRTK_GIT_VERSION_C}
 )
+add_library(mrtklib::mrtklib ALIAS mrtklib)
 add_dependencies(mrtklib mrtk_git_version_gen)
 set_source_files_properties(${MRTK_GIT_VERSION_C} PROPERTIES GENERATED TRUE)
-target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
+target_include_directories(mrtklib PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
@@ -156,9 +216,35 @@ if(CMAKE_C_FLAGS MATCHES "--coverage")
     set_source_files_properties(src/models/mrtk_geoid.c src/core/mrtk_trace.c
         PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
 endif()
-target_compile_definitions(mrtklib PUBLIC
-    ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
+# Macros that change the layout of the public structs. They are PUBLIC, so a
+# program linking mrtklib compiles with the same values. MRTK_USE_BUILD_CONFIG
+# makes mrtk_foundation.h include the generated mrtk_build_config.h and stop
+# the compilation with #error when a program has defined one of them to a
+# value the library was not built with. A compiler run outside CMake does not
+# define it and is not checked, as before. The library compiles with the
+# check on too, so these values and the definitions below cannot drift apart.
+set(MRTK_NFREQ 5)
+set(MRTK_NEXOBS 5)
+# The header default (mrtk_foundation.h); MRTKLIB does not define MAXOBS.
+set(MRTK_MAXOBS 96)
+# 1: the system is enabled (ENA* defined below), 0: not.
+set(MRTK_ENAGLO 1)
+set(MRTK_ENAGAL 1)
+set(MRTK_ENAQZS 1)
+set(MRTK_ENACMP 1)
+set(MRTK_ENAIRN 1)
+set(MRTK_ENALEO 0)
+configure_file(
+    ${PROJECT_SOURCE_DIR}/include/mrtklib/mrtk_build_config.h.in
+    ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_build_config.h
+    @ONLY
 )
+target_compile_definitions(mrtklib PUBLIC
+    ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=${MRTK_NFREQ} NEXOBS=${MRTK_NEXOBS} MRTK_USE_BUILD_CONFIG=1
+)
+# Trace output to a file (mrtk_trace.c). Only the library tests it, so it is
+# not passed on to the programs that link the library.
+target_compile_definitions(mrtklib PRIVATE TRACE)
 # Server sockets (tcpsvr/udpsvr in mrtk_stream.c) set SO_REUSEADDR so a
 # restarted relay/run can rebind while an old connection is in FIN-WAIT-2
 # (#367). The #ifdef is in the library, so the define must be on mrtklib.
@@ -183,105 +269,75 @@ else()
 endif()
 
 # ── System LAPACK/BLAS integration for fast matrix operations ────────────────
-# Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
-if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
-    if(DEFINED BLA_SIZEOF_INTEGER AND NOT "${BLA_SIZEOF_INTEGER}" STREQUAL "4")
-        message(FATAL_ERROR
-            "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface). "
-            "Set -DBLA_SIZEOF_INTEGER=4 or unset it.")
-    endif()
-    set(BLA_SIZEOF_INTEGER 4 CACHE STRING
-        "BLAS/LAPACK integer size (MRTKLIB requires 4)")
-endif()
-
-# Opt-in reproducible-numerics build: pin the BLAS provider to single-threaded
-# OpenBLAS so every run is bit-identical. The default (this option OFF) uses
-# whatever LAPACK CMake finds (Accelerate on macOS, system LAPACK on Linux),
-# which is faster but whose threaded reductions are not run-to-run reproducible.
-# Needed for stable benchmarking/regression of AR-margin (storm-day) cases.
-option(MRTK_DETERMINISTIC_BLAS
-    "Pin BLAS to single-threaded OpenBLAS for bit-reproducible results" OFF)
-if(MRTK_DETERMINISTIC_BLAS)
-    set(BLA_VENDOR OpenBLAS)
-    message(STATUS "MRTK_DETERMINISTIC_BLAS=ON: pinning BLAS provider to OpenBLAS (single-threaded).")
-endif()
-
-find_package(LAPACK)
-if(LAPACK_FOUND)
-    target_compile_definitions(mrtklib PRIVATE LAPACK)
-    target_link_libraries(mrtklib PRIVATE LAPACK::LAPACK)
-    if(MRTK_DETERMINISTIC_BLAS)
-        # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
-        # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
-        # mrtk_mat.c references openblas_set_num_threads(), which would then
-        # fail at link time with a confusing error. Verify the resolved
-        # libraries actually are OpenBLAS before enabling the pin.
-        string(TOLOWER "${LAPACK_LIBRARIES}" _mrtk_lapack_lower)
-        if(NOT _mrtk_lapack_lower MATCHES "openblas")
+# MRTK_USE_LAPACK=OFF (the default when embedded) uses the internal matrix
+# operations and skips this block whole: no BLAS/LAPACK search, no BLA_*
+# variable set, and nothing taken from a LAPACK the enclosing project found.
+# The backend is fixed when the library is built.
+if(MRTK_USE_LAPACK)
+    # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
+        if(DEFINED BLA_SIZEOF_INTEGER AND NOT "${BLA_SIZEOF_INTEGER}" STREQUAL "4")
             message(FATAL_ERROR
-                "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
-                "LAPACK is: ${LAPACK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
-                "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
-                "OpenBLAS install.")
+                "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface). "
+                "Set -DBLA_SIZEOF_INTEGER=4 or unset it.")
         endif()
-        unset(_mrtk_lapack_lower)
-        # Force a single thread at load time (mrtk_mat.c constructor) so the
-        # reduction order is deterministic; OpenBLAS otherwise threads by default.
-        target_compile_definitions(mrtklib PRIVATE MRTK_DETERMINISTIC_BLAS)
-        message(STATUS "Reproducible numerics: OpenBLAS forced to a single thread at startup.")
+        if(MRTK_IS_TOP_LEVEL)
+            set(BLA_SIZEOF_INTEGER 4 CACHE STRING
+                "BLAS/LAPACK integer size (MRTKLIB requires 4)")
+        else()
+            # A normal variable: the request holds in this directory and
+            # leaves the cache of the enclosing project as it was.
+            set(BLA_SIZEOF_INTEGER 4)
+        endif()
     endif()
-    message(STATUS "Matrix backend: LAPACK/BLAS (${LAPACK_LIBRARIES})")
-elseif(MRTK_DETERMINISTIC_BLAS)
-    message(FATAL_ERROR
-        "MRTK_DETERMINISTIC_BLAS=ON but OpenBLAS LAPACK was not found. "
-        "Install OpenBLAS (e.g. 'brew install openblas') and/or pass "
-        "-DCMAKE_PREFIX_PATH=<openblas-prefix>.")
-else()
-    message(WARNING "LAPACK not found. Falling back to internal (slower) matrix math.")
-    message(STATUS "Matrix backend: internal LU")
-endif()
 
-# ── mrtk (unified CLI) ────────────────────────────────────────────────────────
-set(_MRTK_APP_SOURCES
-    apps/mrtk/mrtk_main.c
-    apps/rnx2rtkp/rnx2rtkp.c
-    apps/rtkrcv/rtkrcv.c
-    apps/rtkrcv/rcvcmd.c
-    apps/rtkrcv/rcvevent.c
-    apps/rtkrcv/vt.c
-    apps/str2str/str2str.c
-    apps/convbin/convbin.c
-    apps/ssr2obs/ssr2obs.c
-    apps/ssr2osr/ssr2osr.c
-    apps/recvbias/recvbias.c
-    apps/dumpcssr/dumpcssr.c
-    apps/dumpcssr/cssr_parse.c
-    apps/cssr2rtcm3/cssr2rtcm3.c
-    apps/l6extract/l6extract.c
-    apps/sim/sim.c
-    apps/sim/sim_config.c
-    apps/sim/sim_gen.c
-    apps/sim/sim_model.c
-    apps/sim/sim_rng.c
-    apps/sim/sim_sha256.c
-    apps/sim/sim_truth.c
-)
-add_executable(mrtk ${_MRTK_APP_SOURCES})
-# src/core/tomlc99: mrtk sim walks its configuration file with the TOML parser
-# itself, to reject the keys the option loader of the library only warns about.
-target_include_directories(mrtk PRIVATE apps/rtkrcv src/core/tomlc99)
-target_link_libraries(mrtk PRIVATE mrtklib pthread)
-# rtkrcv.c and vt.c use C11 atomics for the console state and stop request
-# their threads share, and the command layer uses C11 as the core does;
-# override the global -ansi (P-01).
-set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
-)
-# mrtk sim is new code and written in C11 (designated initializers, snprintf).
-set_source_files_properties(apps/sim/sim.c apps/sim/sim_config.c apps/sim/sim_gen.c apps/sim/sim_model.c
-    apps/sim/sim_rng.c apps/sim/sim_sha256.c apps/sim/sim_truth.c PROPERTIES
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
-)
+    # Opt-in reproducible-numerics build: pin the BLAS provider to single-threaded
+    # OpenBLAS so every run is bit-identical. The default (this option OFF) uses
+    # whatever LAPACK CMake finds (Accelerate on macOS, system LAPACK on Linux),
+    # which is faster but whose threaded reductions are not run-to-run reproducible.
+    # Needed for stable benchmarking/regression of AR-margin (storm-day) cases.
+    if(MRTK_DETERMINISTIC_BLAS)
+        set(BLA_VENDOR OpenBLAS)
+        message(STATUS "MRTK_DETERMINISTIC_BLAS=ON: pinning BLAS provider to OpenBLAS (single-threaded).")
+    endif()
+
+    find_package(LAPACK)
+    if(LAPACK_FOUND)
+        target_compile_definitions(mrtklib PRIVATE LAPACK)
+        target_link_libraries(mrtklib PRIVATE LAPACK::LAPACK)
+        if(MRTK_DETERMINISTIC_BLAS)
+            # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
+            # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
+            # mrtk_mat.c references openblas_set_num_threads(), which would then
+            # fail at link time with a confusing error. Verify the resolved
+            # libraries actually are OpenBLAS before enabling the pin.
+            string(TOLOWER "${LAPACK_LIBRARIES}" _mrtk_lapack_lower)
+            if(NOT _mrtk_lapack_lower MATCHES "openblas")
+                message(FATAL_ERROR
+                    "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
+                    "LAPACK is: ${LAPACK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
+                    "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
+                    "OpenBLAS install.")
+            endif()
+            unset(_mrtk_lapack_lower)
+            # Force a single thread at load time (mrtk_mat.c constructor) so the
+            # reduction order is deterministic; OpenBLAS otherwise threads by default.
+            target_compile_definitions(mrtklib PRIVATE MRTK_DETERMINISTIC_BLAS)
+            message(STATUS "Reproducible numerics: OpenBLAS forced to a single thread at startup.")
+        endif()
+        message(STATUS "Matrix backend: LAPACK/BLAS (${LAPACK_LIBRARIES})")
+    elseif(MRTK_DETERMINISTIC_BLAS)
+        message(FATAL_ERROR
+            "MRTK_DETERMINISTIC_BLAS=ON but OpenBLAS LAPACK was not found. "
+            "Install OpenBLAS (e.g. 'brew install openblas') and/or pass "
+            "-DCMAKE_PREFIX_PATH=<openblas-prefix>.")
+    else()
+        message(WARNING "LAPACK not found. Falling back to internal (slower) matrix math.")
+        message(STATUS "Matrix backend: internal LU")
+    endif()
+else()
+    message(STATUS "Matrix backend: internal LU (MRTK_USE_LAPACK=OFF)")
+endif()
 
 # ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
 # `emcmake cmake --preset wasm` builds the same sources twice over:
@@ -296,44 +352,104 @@ set_source_files_properties(apps/sim/sim.c apps/sim/sim_config.c apps/sim/sim_ge
 # which the release workflow checks, so the tests cover what is shipped.
 # 128 MB initial memory: the static data alone needs 63 MB plus the 8 MB
 # stack, which the main thread of a native build also has.
+# These link settings are for the executables of this directory (mrtk,
+# mrtk_web, the tests) and not for a program that links the library: they
+# are directory options, set before the first executable is created, and
+# not interface options of mrtklib. Only -sUSE_ZLIB=1 is passed on.
 if(EMSCRIPTEN)
     set(_MRTK_WASM_COMMON
         -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB
         -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1)
-    target_link_options(mrtklib INTERFACE
+    add_link_options(
         ${_MRTK_WASM_COMMON}
         "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
+endif()
 
-    add_executable(mrtk_web ${_MRTK_APP_SOURCES})
-    target_include_directories(mrtk_web PRIVATE apps/rtkrcv src/core/tomlc99)
-    target_link_libraries(mrtk_web PRIVATE mrtklib)
-    set_target_properties(mrtk_web PROPERTIES
-        MRTK_WASM_WEB ON
-        OUTPUT_NAME mrtk
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
-    target_link_options(mrtk_web PRIVATE
-        -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
-        -sINVOKE_RUN=0 -lworkerfs.js
-        -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+# ── mrtk (unified CLI) ────────────────────────────────────────────────────────
+if(MRTK_BUILD_APPS)
+    set(_MRTK_APP_SOURCES
+        apps/mrtk/mrtk_main.c
+        apps/rnx2rtkp/rnx2rtkp.c
+        apps/rtkrcv/rtkrcv.c
+        apps/rtkrcv/rcvcmd.c
+        apps/rtkrcv/rcvevent.c
+        apps/rtkrcv/vt.c
+        apps/str2str/str2str.c
+        apps/convbin/convbin.c
+        apps/ssr2obs/ssr2obs.c
+        apps/ssr2osr/ssr2osr.c
+        apps/recvbias/recvbias.c
+        apps/dumpcssr/dumpcssr.c
+        apps/dumpcssr/cssr_parse.c
+        apps/cssr2rtcm3/cssr2rtcm3.c
+        apps/l6extract/l6extract.c
+        apps/sim/sim.c
+        apps/sim/sim_config.c
+        apps/sim/sim_gen.c
+        apps/sim/sim_model.c
+        apps/sim/sim_rng.c
+        apps/sim/sim_sha256.c
+        apps/sim/sim_truth.c
+    )
+    add_executable(mrtk ${_MRTK_APP_SOURCES})
+    # src/core/tomlc99: mrtk sim walks its configuration file with the TOML parser
+    # itself, to reject the keys the option loader of the library only warns about.
+    target_include_directories(mrtk PRIVATE apps/rtkrcv src/core/tomlc99)
+    target_link_libraries(mrtk PRIVATE mrtklib pthread)
+    # rtkrcv.c and vt.c use C11 atomics for the console state and stop request
+    # their threads share, and the command layer uses C11 as the core does;
+    # override the global -ansi (P-01).
+    set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
+        COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+    )
+    # mrtk sim is new code and written in C11 (designated initializers, snprintf).
+    set_source_files_properties(apps/sim/sim.c apps/sim/sim_config.c apps/sim/sim_gen.c apps/sim/sim_model.c
+        apps/sim/sim_rng.c apps/sim/sim_sha256.c apps/sim/sim_truth.c PROPERTIES
+        COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+    )
+
+    # Browser build (see the WebAssembly section above).
+    if(EMSCRIPTEN)
+        add_executable(mrtk_web ${_MRTK_APP_SOURCES})
+        target_include_directories(mrtk_web PRIVATE apps/rtkrcv src/core/tomlc99)
+        target_link_libraries(mrtk_web PRIVATE mrtklib)
+        set_target_properties(mrtk_web PROPERTIES
+            MRTK_WASM_WEB ON
+            OUTPUT_NAME mrtk
+            RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/web)
+        target_link_options(mrtk_web PRIVATE
+            -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
+            -sINVOKE_RUN=0 -lworkerfs.js
+            -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+    endif()
+
+    target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
 endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.
-foreach(_target mrtklib mrtk)
+set(_mrtk_warn_targets mrtklib)
+if(MRTK_BUILD_APPS)
+    list(APPEND _mrtk_warn_targets mrtk)
+endif()
+foreach(_target IN LISTS _mrtk_warn_targets)
     target_compile_options(${_target} PRIVATE
         -Wshadow
         $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
 endforeach()
-target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
+unset(_mrtk_warn_targets)
 
 # ── Install ───────────────────────────────────────────────────────────────────
 # cmake --install build  →  copies binaries to bin/ (matches make install)
-install(TARGETS mrtk RUNTIME DESTINATION bin)
+if(MRTK_INSTALL AND MRTK_BUILD_APPS)
+    install(TARGETS mrtk RUNTIME DESTINATION bin)
+endif()
 
 # ── Utility tools (optional) ─────────────────────────────────────────────────
-# Build with: cmake --preset default -DBUILD_UTILS=ON
-option(BUILD_UTILS "Build utility tools" OFF)
-if(BUILD_UTILS)
+# Build with: cmake --preset default -DMRTK_BUILD_UTILS=ON. The earlier
+# -DBUILD_UTILS=ON still works in a standalone build; it is not an option of
+# its own, so an embedded MRTKLIB leaves that generic name to its parent.
+if(MRTK_BUILD_UTILS OR (MRTK_IS_TOP_LEVEL AND BUILD_UTILS))
     # Tools that depend on mrtklib
     add_executable(mrtk_rnx2rtcm  util/rnx2rtcm/rnx2rtcm.c)
     # Excluded (depend on removed/changed internal types):
@@ -354,21 +470,32 @@ if(BUILD_UTILS)
 endif()
 
 # ── Doxygen documentation ────────────────────────────────────────────────────
-# Build with: cmake --build build --target doc
-find_package(Doxygen)
-if(DOXYGEN_FOUND)
-    configure_file(
-        ${CMAKE_SOURCE_DIR}/Doxyfile.in
-        ${CMAKE_BINARY_DIR}/Doxyfile
-        @ONLY
-    )
-    add_custom_target(doc
-        COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_BINARY_DIR}/Doxyfile
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        COMMENT "Generating API documentation with Doxygen"
-        VERBATIM
-    )
+# Build with: cmake --build build --target mrtk_doc (or doc, standalone)
+if(MRTK_BUILD_DOCS)
+    find_package(Doxygen)
+    if(DOXYGEN_FOUND)
+        configure_file(
+            ${PROJECT_SOURCE_DIR}/Doxyfile.in
+            ${PROJECT_BINARY_DIR}/Doxyfile
+            @ONLY
+        )
+        add_custom_target(mrtk_doc
+            COMMAND ${DOXYGEN_EXECUTABLE} ${PROJECT_BINARY_DIR}/Doxyfile
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMENT "Generating API documentation with Doxygen"
+            VERBATIM
+        )
+        # The earlier name; target names are global, so only standalone.
+        if(MRTK_IS_TOP_LEVEL)
+            add_custom_target(doc DEPENDS mrtk_doc)
+        endif()
+    endif()
 endif()
+
+# ── Tests (MRTK_BUILD_TESTS) ─────────────────────────────────────────────────
+# Everything from here to the end of the file is the test suite. It stays at
+# the top indentation level; the matching endif() is the last line.
+if(MRTK_BUILD_TESTS)
 
 # ── Regression tests ──────────────────────────────────────────────────────────
 # Run with: ctest --test-dir build --output-on-failure -j16
@@ -5970,6 +6097,9 @@ foreach(_kind sp3 clk)
         FIXTURES_REQUIRED "igs_iflc_data;sim_inputs" TIMEOUT 60 LABELS "regression;sim")
 endforeach()
 
+# ── MRTKLIB as a library of other CMake projects ────────────────────────────
+include(${PROJECT_SOURCE_DIR}/tests/consumer/consumer_tests.cmake)
+
 # ── Test timeouts under instrumentation (#298) ──────────────────────────────
 # The sanitizer and coverage presets run every test several times slower; they
 # scale each TIMEOUT above instead of raising it for the default build.
@@ -5984,3 +6114,5 @@ if(NOT MRTK_TEST_TIMEOUT_SCALE EQUAL 1)
         endif()
     endforeach()
 endif()
+
+endif() # MRTK_BUILD_TESTS
