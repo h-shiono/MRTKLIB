@@ -164,6 +164,16 @@ static int has_bits_ok(int i, int n, int nbit) { return i >= 0 && n >= 0 && i + 
  * leaving a wide margin for the real signal ([1] 6.4.1 collection window). */
 #define HAS_MAX_LATENCY 600.0
 
+/* a Mask ID or IOD Set ID may roll over after 30 minutes: within any 30-minute
+ * window a Mask ID + IOD Set ID pair has no more than one definition ([1]
+ * 7.6.1) */
+#define HAS_ID_WINDOW 1800.0
+
+/* orbit / clock link of ssr_t.iod[]: messages relate only when both the Mask
+ * ID and the IOD Set ID coincide ([1] 7.6.1); the IOD Set ID alone restarts
+ * at 0 under each new Mask ID */
+#define HAS_IOD(mid, iodset) ((mid) * HAS_MAX_IODSET + (iodset))
+
 /* count set bits in a HAS satellite mask span -------------------------------*/
 static int popcount_field(const uint8_t* buff, int pos, int len) {
     int i, cnt = 0;
@@ -192,7 +202,7 @@ static gtime_t has_t_mt1(gtime_t time, int toh) {
 /* decode MT1 mask block ([1] 5.2.1) -----------------------------------------
  * fills has->mask[mid]; returns updated bit position, -1 on unknown GNSS,
  * slot overflow, duplicate GNSS, or a read past the recovered message */
-static int decode_has_mask(has_t* has, const uint8_t* msg, int i, int nbit, int mid) {
+static int decode_has_mask(has_t* has, const uint8_t* msg, int i, int nbit, int mid, gtime_t t0) {
     has_mask_t* m = &has->mask[mid];
     int j, k, s, nsys, gnssid, cmaf, nm, nsat, nsig, sys, prn;
     int seen_gnss[16] = {0}; /* GNSS ID is 4 bits; one mask per GNSS ([1] 5.2.1) */
@@ -303,6 +313,7 @@ static int decode_has_mask(has_t* has, const uint8_t* msg, int i, int nbit, int 
 
     m->nsat = s;
     m->valid = 1;
+    m->t0 = t0;
 
     for (k = 0; k < s; k++) {
         if (m->sat[k]) {
@@ -361,10 +372,11 @@ static int decode_has_orbit(has_t* has, const uint8_t* msg, int i, int nbit, int
         has->ssr[sat - 1].iode = iodref;
         /* Orbit block owns iod[0]/t0[0] only; the clock block owns iod[1]/t0[1].
          * Keeping them separate makes satpos_ssr's iod[0]==iod[1] gate reject a
-         * stale clock from a previous IOD set against the new IODref ephemeris
-         * at an IOD-set transition (clock-only messages lag the mask+orbit by up
-         * to ~10 s in real broadcast). */
-        has->ssr[sat - 1].iod[0] = iodset;
+         * stale clock from a previous IOD set, or of the same IOD Set ID under
+         * a previous Mask ID, against the new IODref ephemeris at a transition
+         * (clock-only messages lag the mask+orbit by up to ~10 s in real
+         * broadcast). */
+        has->ssr[sat - 1].iod[0] = HAS_IOD(mid, iodset);
         has->ssr[sat - 1].t0[0] = t0;
         has->ssr[sat - 1].udi[0] = 0.0;
         has->ssr[sat - 1].update = 1;
@@ -424,7 +436,7 @@ static int decode_has_clock(has_t* has, const uint8_t* msg, int i, int nbit, int
         has->ssr[sat - 1].dclk[1] = 0.0;
         has->ssr[sat - 1].dclk[2] = 0.0;
         has->ssr[sat - 1].hrclk = 0.0;
-        has->ssr[sat - 1].iod[1] = iodset;
+        has->ssr[sat - 1].iod[1] = HAS_IOD(mid, iodset);
         has->ssr[sat - 1].t0[1] = t0;
         has->ssr[sat - 1].udi[1] = 0.0;
         has->ssr[sat - 1].update = 1;
@@ -503,7 +515,7 @@ static int decode_has_clock_subset(has_t* has, const uint8_t* msg, int i, int nb
             has->ssr[sat - 1].dclk[1] = 0.0;
             has->ssr[sat - 1].dclk[2] = 0.0;
             has->ssr[sat - 1].hrclk = 0.0;
-            has->ssr[sat - 1].iod[1] = iodset;
+            has->ssr[sat - 1].iod[1] = HAS_IOD(mid, iodset);
             has->ssr[sat - 1].t0[1] = t0;
             has->ssr[sat - 1].udi[1] = 0.0;
             has->ssr[sat - 1].update = 1;
@@ -690,13 +702,20 @@ static int decode_has_mt1(has_t* has, const uint8_t* msg, int nbit, gtime_t time
           forbit, fcfull, fcsub, fcb, fpb, mid, iodset);
 
     if (fmask) {
-        if ((i = decode_has_mask(has, msg, i, nbit, mid)) < 0) {
+        if ((i = decode_has_mask(has, msg, i, nbit, mid, t0)) < 0) {
             return -1;
         }
     }
     if (!has->mask[mid].valid) {
         trace(NULL, 2, "decode_has_mt1: %s, mask id=%d not yet received\n", time_str(t0, 3), mid);
         return -1; /* cannot interpret body without a cached mask */
+    }
+    if (fabs(timediff(t0, has->mask[mid].t0)) >= HAS_ID_WINDOW) {
+        /* the Mask ID may have been redefined by a mask that was not received:
+         * the body would be read against another satellite list */
+        trace(NULL, 2, "decode_has_mt1: %s, mask id=%d defined %.0f s before, not used\n", time_str(t0, 3), mid,
+              timediff(t0, has->mask[mid].t0));
+        return -1;
     }
 
     if (forbit) {

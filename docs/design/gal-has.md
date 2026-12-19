@@ -123,7 +123,11 @@ previously received mask with the same Mask ID (keep a cache of up to 32
 masks keyed by Mask ID; in practice the current + previous suffice but the
 cache is cheap). The same applies to IOD Set ID for orbit-less messages
 (§7.6: corrections link to Reference IODs of a prior orbit block with the
-same Mask ID + IOD Set ID pair).
+same Mask ID + IOD Set ID pair). A cached mask is used for 30 minutes after
+the message that last carried it: a pair has no more than one definition
+within any 30-minute window, after which a Mask ID or IOD Set ID may roll
+over (§7.6.1), so an older mask may have been redefined by a message that was
+not received (#805).
 
 **Orbit block**: VI(4); per masked satellite (all GNSS, mask order):
 IODref(10 for GAL, 8 for GPS) | DR(13, 0.0025 m) | DIT(12, 0.0080 m) |
@@ -160,7 +164,11 @@ d̃t = dt + δC/c (Eq. 23). Therefore:
 - `deph[0] = −DR`, `deph[1] = −DIT`, `deph[2] = −DCT` (**negated**), `ddeph = 0`.
 - `dclk[0] = +DCC × DCM_multiplier`, `dclk[1] = dclk[2] = 0`, `hrclk = 0`.
 - `iode = IODref` (IODnav for GAL, IODE for GPS).
-- `iod[0..5] = IOD Set ID` (satpos_ssr requires iod[0]==iod[1]).
+- `iod[0]` (orbit) and `iod[1]` (clock) `= Mask ID × 32 + IOD Set ID`
+  (satpos_ssr requires iod[0]==iod[1]; `iod[2..5]` stay 0). Messages
+  relate only when both IDs coincide (§7.6.1); the broadcast restarts the IOD
+  Set ID at 0 under each new Mask ID, so the IOD Set ID alone would relate a
+  late clock of the previous mask to the new orbit (#805).
 - `t0[0..5] = t_MT1` of the providing message; `udi[*] = 0` (HAS reference time
   is t_MT1 directly; no RTCM-style udi/2 shift).
 - `cbias[code−1] = +CB` [m], `vcbias=1`. HAS code biases are **added** to the

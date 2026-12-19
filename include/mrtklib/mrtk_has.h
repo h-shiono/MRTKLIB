@@ -54,6 +54,7 @@ extern "C" {
 
 typedef struct {                       /* cached HAS mask (per Mask ID) */
     int valid;                         /* 0:empty, 1:populated */
+    gtime_t t0;                        /* reference time of the message that last defined it */
     int nsys;                          /* number of GNSS in the mask */
     int nsat;                          /* total masked satellites (all GNSS) */
     int sat[MAXSAT];                   /* satno per mask slot (0:unsupported) */
