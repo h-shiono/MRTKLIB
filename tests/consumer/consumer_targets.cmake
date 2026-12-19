@@ -11,6 +11,12 @@
 
 set(_src ${CMAKE_CURRENT_LIST_DIR}/src)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# A multi-config generator (Ninja Multi-Config, Xcode) would add a
+# configuration directory; the tests look in bin/ for every configuration.
+foreach(_cfg IN LISTS CMAKE_CONFIGURATION_TYPES)
+    string(TOUPPER ${_cfg} _cfg)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${_cfg} ${CMAKE_BINARY_DIR}/bin)
+endforeach()
 
 # Warnings of the consumer's own code, errors on GCC and Clang. The MRTKLIB
 # headers are ordinary (not SYSTEM) include directories, so they are checked

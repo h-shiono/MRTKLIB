@@ -51,6 +51,7 @@ set(_CONSUMER_DRIVER
     -DC_COMPILER=${CMAKE_C_COMPILER}
     -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DBUILD_TYPE=${_consumer_build_type}
+    -DCONFIG=$<CONFIG>
     "-DC_FLAGS=${_consumer_c_flags}"
     "-DCXX_FLAGS=${_consumer_cxx_flags}"
     "-DLINKER_FLAGS=${_consumer_linker_flags}")

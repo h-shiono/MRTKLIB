@@ -16,9 +16,16 @@
 # Common inputs: SOURCE (consumer project), BINARY (its build directory),
 # MRTKLIB (MRTKLIB source tree), GENERATOR, MAKE_PROGRAM, C_COMPILER,
 # CXX_COMPILER, BUILD_TYPE, C_FLAGS, CXX_FLAGS, LINKER_FLAGS, and ARGS: more
-# -D arguments for the configure step, separated by "|".
+# -D arguments for the configure step, separated by "|". CONFIG, the
+# configuration ctest runs ($<CONFIG>), replaces BUILD_TYPE when it is set: a
+# multi-config build has no CMAKE_BUILD_TYPE, and the consumer is built and
+# installed in the configuration under test.
 
 cmake_minimum_required(VERSION 3.15)
+
+if(CONFIG)
+    set(BUILD_TYPE ${CONFIG})
+endif()
 
 function(fail)
     string(REPLACE ";" " " _msg "${ARGN}")
@@ -102,7 +109,7 @@ if(MODE STREQUAL "build-fail")
     foreach(_i RANGE ${_last})
         list(GET _targets ${_i} _t)
         list(GET _expects ${_i} _e)
-        execute_process(COMMAND ${CMAKE_COMMAND} --build ${BINARY} --target ${_t}
+        execute_process(COMMAND ${CMAKE_COMMAND} --build ${BINARY} --config ${BUILD_TYPE} --target ${_t}
             RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
         if(_rc EQUAL 0)
             fail("${_t} compiled; expected an error matching '${_e}'")
@@ -127,7 +134,7 @@ if(NOT _rc EQUAL 0)
     fail("configure failed:\n${_log}")
 endif()
 message("${_log}")
-execute_process(COMMAND ${CMAKE_COMMAND} --build ${BINARY} --parallel 4
+execute_process(COMMAND ${CMAKE_COMMAND} --build ${BINARY} --config ${BUILD_TYPE} --parallel 4
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
 if(NOT _rc EQUAL 0)
     fail("build failed:\n${_out}")
@@ -171,7 +178,7 @@ endif()
 # The parent's install: only what the parent installs, nothing of MRTKLIB.
 set(_prefix ${BINARY}/parent-install)
 file(REMOVE_RECURSE ${_prefix})
-execute_process(COMMAND ${CMAKE_COMMAND} --install ${BINARY} --prefix ${_prefix}
+execute_process(COMMAND ${CMAKE_COMMAND} --install ${BINARY} --config ${BUILD_TYPE} --prefix ${_prefix}
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
 if(NOT _rc EQUAL 0)
     fail("install failed:\n${_out}")
