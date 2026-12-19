@@ -313,6 +313,7 @@ static int decode_has_mask(has_t* has, const uint8_t* msg, int i, int nbit, int 
 
     m->nsat = s;
     m->valid = 1;
+    m->crc = rtk_crc24q((const uint8_t*)m->sat, s * (int)sizeof(int));
     m->t0 = t0;
 
     for (k = 0; k < s; k++) {
@@ -329,14 +330,19 @@ static int decode_has_mask(has_t* has, const uint8_t* msg, int i, int nbit, int 
 static int decode_has_orbit(has_t* has, const uint8_t* msg, int i, int nbit, int mid, int iodset, gtime_t t0) {
     const has_mask_t* m = &has->mask[mid];
     has_iodset_t* io = &has->iodset[mid][iodset];
+    has_msgsat_t* rs;
     int j, sat, nb, iodref, dr, dit, dct;
 
     if (!has_bits_ok(i, 4, nbit)) {
         return -1;
     }
-    i += 4; /* VI (validity interval index; unused: t0 carries applicability) */
+    /* VI: recorded for the text output only; t0 carries applicability */
+    has->msg.vi[HAS_BLK_ORB] = (int)getbitu(msg, i, 4);
+    i += 4;
 
     memset(io, 0, sizeof(has_iodset_t));
+    io->maskcrc = m->crc;
+    io->t0 = t0;
 
     for (j = 0; j < m->nsat; j++) {
         nb = has_iodref_bits(m->gnssid[j]);
@@ -353,6 +359,13 @@ static int decode_has_orbit(has_t* has, const uint8_t* msg, int i, int nbit, int
         i += 12;
 
         io->iodref[j] = iodref;
+
+        rs = &has->msg.sat[j];
+        rs->iodref = iodref;
+        rs->dr = dr;
+        rs->dit = dit;
+        rs->dct = dct;
+        rs->orb = (dr == HAS_DR_NA || dit == HAS_DIT_NA || dct == HAS_DCT_NA) ? HAS_ST_NA : HAS_ST_OK;
 
         sat = m->sat[j];
         if (sat == 0) {
@@ -385,6 +398,17 @@ static int decode_has_orbit(has_t* has, const uint8_t* msg, int i, int nbit, int
     return i;
 }
 
+/* record a clock of the message (has_t.msg) --------------------------------*/
+static void has_rec_clock(has_msgsat_t* rs, int blk, int dcc, int mult) {
+    if (dcc == HAS_DCC_NA && rs->clk == HAS_ST_OK) {
+        return; /* the decoder keeps the full-set clock when the subset has none */
+    }
+    rs->clkblk = (uint8_t)blk;
+    rs->dcc = dcc;
+    rs->mult = mult;
+    rs->clk = dcc == HAS_DCC_NA ? HAS_ST_NA : (dcc == HAS_DCC_NU ? HAS_ST_NU : HAS_ST_OK);
+}
+
 /* decode MT1 clock full-set block ([1] 5.2.3) -------------------------------*/
 static int decode_has_clock(has_t* has, const uint8_t* msg, int i, int nbit, int mid, int iodset, gtime_t t0) {
     const has_mask_t* m = &has->mask[mid];
@@ -393,7 +417,8 @@ static int decode_has_clock(has_t* has, const uint8_t* msg, int i, int nbit, int
     if (!has_bits_ok(i, 4, nbit)) {
         return -1;
     }
-    i += 4; /* VI */
+    has->msg.vi[HAS_BLK_CLK] = (int)getbitu(msg, i, 4);
+    i += 4;
 
     /* DCM(2 bits) per GNSS, in mask order. m->nsys <= 15 (4-bit Nsys) and
      * dcm[] is sized HAS_MAX_SIG (16), so the index is bounded. */
@@ -417,6 +442,7 @@ static int decode_has_clock(has_t* has, const uint8_t* msg, int i, int nbit, int
         }
         dcc = getbits(msg, i, 13);
         i += 13;
+        has_rec_clock(&has->msg.sat[j], HAS_BLK_CLK, dcc, mult);
 
         sat = m->sat[j];
         if (sat == 0) {
@@ -452,7 +478,8 @@ static int decode_has_clock_subset(has_t* has, const uint8_t* msg, int i, int nb
     if (!has_bits_ok(i, 4 + 4, nbit)) {
         return -1;
     }
-    i += 4; /* VI */
+    has->msg.vi[HAS_BLK_CLKSUB] = (int)getbitu(msg, i, 4);
+    i += 4;
     nsys_sub = (int)getbitu(msg, i, 4);
     i += 4;
 
@@ -498,6 +525,7 @@ static int decode_has_clock_subset(has_t* has, const uint8_t* msg, int i, int nb
             }
             dcc = getbits(msg, i, 13);
             i += 13;
+            has_rec_clock(&has->msg.sat[base + j], HAS_BLK_CLKSUB, dcc, mult);
 
             sat = m->sat[base + j];
             if (sat == 0) {
@@ -532,7 +560,8 @@ static int decode_has_codebias(has_t* has, const uint8_t* msg, int i, int nbit, 
     if (!has_bits_ok(i, 4, nbit)) {
         return -1;
     }
-    i += 4; /* VI */
+    has->msg.vi[HAS_BLK_CB] = (int)getbitu(msg, i, 4);
+    i += 4;
 
     for (j = 0; j < m->nsat; j++) {
         sat = m->sat[j];
@@ -555,6 +584,8 @@ static int decode_has_codebias(has_t* has, const uint8_t* msg, int i, int nbit, 
             }
             cb = getbits(msg, i, 11);
             i += 11;
+            has->msg.sat[j].cb[c] = (int16_t)cb;
+            has->msg.sat[j].cbst[c] = cb == HAS_CB_NA ? HAS_ST_NA : HAS_ST_OK;
 
             if (sat == 0) {
                 continue;
@@ -591,7 +622,8 @@ static int decode_has_phasebias(has_t* has, const uint8_t* msg, int i, int nbit,
     if (!has_bits_ok(i, 4, nbit)) {
         return -1;
     }
-    i += 4; /* VI */
+    has->msg.vi[HAS_BLK_PB] = (int)getbitu(msg, i, 4);
+    i += 4;
 
     for (j = 0; j < m->nsat; j++) {
         sat = m->sat[j];
@@ -615,6 +647,9 @@ static int decode_has_phasebias(has_t* has, const uint8_t* msg, int i, int nbit,
             i += 11;
             pdi = (int)getbitu(msg, i, 2);
             i += 2;
+            has->msg.sat[j].pb[c] = (int16_t)pb;
+            has->msg.sat[j].pdi[c] = (uint8_t)pdi;
+            has->msg.sat[j].pbst[c] = pb == HAS_PB_NA ? HAS_ST_NA : HAS_ST_OK;
 
             if (sat == 0) {
                 continue;
@@ -647,12 +682,49 @@ static int decode_has_phasebias(has_t* has, const uint8_t* msg, int i, int nbit,
     return i;
 }
 
+/* start the record of a message whose mask is known (has_t.msg) -----------
+ * The IODref of a slot comes from the IOD-set cache only when the cache was
+ * read with a mask of the same satellite list (a Mask ID reused for another
+ * list, or a cache older than a flush, maps slots to other satellites) and
+ * the orbit block that defined it is less than 30 minutes from the message:
+ * within that window the pair has one definition only ([1] 7.6.1), later the
+ * pair may have been redefined by an orbit message that was not received. */
+static void has_rec_start(has_t* has, int mid, int iodset, gtime_t t0) {
+    const has_mask_t* m = &has->mask[mid];
+    const has_iodset_t* io = &has->iodset[mid][iodset];
+    has_msgsat_t* rs;
+    int j, c, cache = io->valid && io->maskcrc == m->crc;
+
+    if (io->valid && !cache) {
+        trace(NULL, 2, "has_rec_start: iodset (mid=%d,id=%d) read with another mask\n", mid, iodset);
+    } else if (cache && fabs(timediff(t0, io->t0)) >= HAS_ID_WINDOW) {
+        trace(NULL, 2, "has_rec_start: iodset (mid=%d,id=%d) defined %.0f s before\n", mid, iodset,
+              timediff(t0, io->t0));
+        cache = 0;
+    }
+    has->msg.nsat = m->nsat;
+    for (j = 0; j < m->nsat; j++) {
+        rs = &has->msg.sat[j];
+        rs->sat = m->sat[j];
+        rs->iodref = cache ? io->iodref[j] : -1;
+        rs->nsig = m->nsig[j];
+        for (c = 0; c < m->nsig[j]; c++) {
+            rs->code[c] = m->code[j][c];
+        }
+    }
+}
+
 /* decode a recovered MT1 message ([1] section 5) ----------------------------*/
 static int decode_has_mt1(has_t* has, const uint8_t* msg, int nbit, gtime_t time) {
-    int i = 0, toh, fmask, forbit, fcfull, fcsub, fcb, fpb, mid, iodset, week;
+    has_msg_t* rec = &has->msg;
+    int i = 0, k, toh, fmask, forbit, fcfull, fcsub, fcb, fpb, mid, iodset, week;
     double sow_r, latency;
     gtime_t t0;
 
+    memset(rec, 0, sizeof(has_msg_t));
+    for (k = 0; k < HAS_NBLK; k++) {
+        rec->vi[k] = -1;
+    }
     if (nbit < 32) {
         return -1;
     }
@@ -717,6 +789,14 @@ static int decode_has_mt1(has_t* has, const uint8_t* msg, int nbit, gtime_t time
               timediff(t0, has->mask[mid].t0));
         return -1;
     }
+    rec->time = time;
+    rec->t0 = t0;
+    rec->toh = toh;
+    rec->mid = mid;
+    rec->iodset = iodset;
+    rec->mask = fmask;
+    rec->crc = rtk_crc24q(msg, nbit / 8);
+    has_rec_start(has, mid, iodset, t0);
 
     if (forbit) {
         if ((i = decode_has_orbit(has, msg, i, nbit, mid, iodset, t0)) < 0) {
@@ -747,6 +827,7 @@ static int decode_has_mt1(has_t* has, const uint8_t* msg, int nbit, gtime_t time
             return -1;
         }
     }
+    rec->valid = 1;
     return 10;
 }
 
@@ -908,26 +989,37 @@ extern int has_input_msg(has_t* has, int prn, const uint8_t* msg, int nbyte, gti
 }
 
 /* ---------------------------------------------------------------------------*/
-extern int has_input_file(has_t* has, FILE* fp, gtime_t tmax) {
+extern int has_read_record(FILE* fp, int* prn, uint8_t* page56, gtime_t* time) {
     uint8_t rec[64];
-    gtime_t time;
     uint32_t tow_ms;
-    int wnc, prn, ret, completed = 0;
+    int wnc;
 
-    while (fread(rec, 1, 64, fp) == 64) {
-        /* little-endian record fields ([1] design doc 3) */
-        tow_ms = (uint32_t)rec[0] | ((uint32_t)rec[1] << 8) | ((uint32_t)rec[2] << 16) | ((uint32_t)rec[3] << 24);
-        wnc = (int)((uint16_t)rec[4] | ((uint16_t)rec[5] << 8));
-        prn = rec[6];
+    if (fread(rec, 1, 64, fp) != 64) {
+        return 0;
+    }
+    /* little-endian record fields ([1] design doc 3) */
+    tow_ms = (uint32_t)rec[0] | ((uint32_t)rec[1] << 8) | ((uint32_t)rec[2] << 16) | ((uint32_t)rec[3] << 24);
+    wnc = (int)((uint16_t)rec[4] | ((uint16_t)rec[5] << 8));
+    *prn = rec[6];
+    *time = gpst2time(wnc, tow_ms * 1.0e-3);
+    memcpy(page56, rec + 8, 56);
+    return 1;
+}
 
-        time = gpst2time(wnc, tow_ms * 1.0e-3);
+/* ---------------------------------------------------------------------------*/
+extern int has_input_file(has_t* has, FILE* fp, gtime_t tmax) {
+    uint8_t page56[56];
+    gtime_t time;
+    int prn, ret, completed = 0;
+
+    while (has_read_record(fp, &prn, page56, &time)) {
         if (tmax.time != 0 && timediff(time, tmax) > 0.0) {
             /* rewind so the next call re-reads this record */
             fseek(fp, -64, SEEK_CUR);
             break;
         }
 
-        ret = has_input_page(has, prn, rec + 8, time);
+        ret = has_input_page(has, prn, page56, time);
         if (ret == 10) {
             completed = 10;
         } else if (ret < 0) {

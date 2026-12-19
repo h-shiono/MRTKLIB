@@ -336,7 +336,21 @@ mrtk dump [options] l6file [navfile...]
 | `-te`, `--end Y/M/D H:M:S` | End time |
 | `-ch N` | L6 channel (0 or 1) |
 | `-x`, `--trace LEVEL` | Trace level |
+| `--has-bnc` | Input is a Galileo HAS `.has` file; write BNC broadcast-correction text |
+| `--mountpoint NAME` | Source indicator of `--has-bnc` output (default: `HASIS`) |
 | `-h`, `--help` | Show help |
+
+With `--has-bnc`, `mrtk dump` decodes the HAS pages of a `.has` file (from
+`mrtk l6extract`) and writes each message once as ORBIT, CLOCK, CODE_BIAS and
+PHASE_BIAS blocks in the format of the BNC broadcast-correction files, for the
+EUSPA HAS reference user algorithm. `-ts` / `-te` select messages by their
+reference time. The update-interval field holds the HAS validity interval
+index. The layout and its provisional choices are in
+[the HAS design note](../design/gal-has.md), section 12.
+
+```bash
+mrtk dump --has-bnc -o G5P3296u.ssr G5P3296u_has.has
+```
 
 ---
 

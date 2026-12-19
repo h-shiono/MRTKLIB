@@ -109,6 +109,7 @@ add_library(mrtklib STATIC
     src/madoca/mrtk_madoca_local_comb.c
     # ── has/ (Galileo HAS処理) ─────────────────────────────────────────────────
     src/has/mrtk_has.c
+    src/has/mrtk_has_bnc.c
     src/has/mrtk_has_rs.c
     # ── b2b/ (BeiDou PPP-B2b処理) ──────────────────────────────────────────────
     src/b2b/mrtk_b2b.c
@@ -474,6 +475,16 @@ target_link_libraries(utest_has_mt1 PRIVATE mrtklib)
 add_test(NAME utest_has_mt1 COMMAND utest_has_mt1
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_has_mt1 PROPERTIES LABELS "utest")
+
+# Galileo HAS corrections as BNC broadcast-correction text (#763): golden text
+# from synthetic MT1 messages, repeats, IODref of clock-only messages, record
+# against ssr_t. The has-v2 run of the same binary is utest_has_bnc_data.
+add_executable(utest_has_bnc ${_UTEST_DIR}/utest_has_bnc.c)
+target_compile_options(utest_has_bnc PRIVATE -std=c11)
+target_link_libraries(utest_has_bnc PRIVATE mrtklib)
+add_test(NAME utest_has_bnc COMMAND utest_has_bnc
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_has_bnc PROPERTIES LABELS "utest")
 
 # RTCM local-correction lazy-allocation test (issue #295). Drives the public
 # rtcm_lclblk()/encode/decode path for RTCM3 types 2001-2016 (no regression
@@ -4731,6 +4742,36 @@ set_tests_properties(has_convert PROPERTIES
     FIXTURES_REQUIRED has_data
     FIXTURES_SETUP    has_inputs
     TIMEOUT           120
+    LABELS            "regression;has"
+)
+
+# ── dump --has-bnc: .has → BNC broadcast-correction text (#763) ───────────────
+# utest_has_bnc_data: the record of every decoded message matches the ssr_t the
+# decoder wrote. has_bnc: the 15-min file decodes 874 messages, 109 distinct
+# (the collector restarts on the next page of a completed message), written as
+# 128 blocks (19 ORBIT + 19 CODE_BIAS from orbit messages, 90 CLOCK) with no
+# epoch going back and no clock left out; check_has_bnc.py checks the layout.
+# The counts are fixture constants like the record count of has_extract.
+add_test(NAME utest_has_bnc_data
+    COMMAND utest_has_bnc ${_HASDATA}/G5P3162a_15m.has
+    WORKING_DIRECTORY ${_UTEST_DIR}
+)
+set_tests_properties(utest_has_bnc_data PROPERTIES
+    FIXTURES_REQUIRED has_inputs
+    TIMEOUT           60
+    LABELS            "regression;has"
+)
+add_test(NAME has_bnc
+    COMMAND bash -c "\"$0\" dump --has-bnc -o \"$1\" \"$2\" 2>&1 | grep -q '^874 messages decoded, 765 repeats skipped, 109 messages written (128 blocks); 0 blocks out of epoch order; clocks left out: 0 without IODref, 0 not to be used$' && \"$3\" \"$4\" \"$1\" --expect ORBIT=19 --expect CLOCK=90 --expect CODE_BIAS=19 --expect PHASE_BIAS=0"
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_has_bnc.ssr
+        ${_HASDATA}/G5P3162a_15m.has
+        ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/scripts/tests/check_has_bnc.py
+)
+set_tests_properties(has_bnc PROPERTIES
+    FIXTURES_REQUIRED has_inputs
+    TIMEOUT           60
     LABELS            "regression;has"
 )
 
