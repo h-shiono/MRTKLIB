@@ -119,8 +119,9 @@ typedef struct { /* counts of has_conv_bnc() */
     int ndup;    /* repeats skipped */
     int nout;    /* messages written */
     int nblk;    /* blocks written */
-    int nback;   /* blocks whose epoch precedes the previous block of the same type */
-    int nclkiod; /* clocks skipped: IODref unknown */
+    int nback;   /* blocks written with an epoch before the previous block of the same type (ORBIT, CLOCK,
+                    CODE_BIAS, PHASE_BIAS) */
+    int nclkiod; /* clocks never written: IODref unknown */
     int nclknu;  /* clocks skipped: "shall not be used" */
 } has_bnc_stat_t;
 
@@ -243,7 +244,11 @@ int has_write_bnc(const has_msg_t* msg, FILE* fp, const char* mountpoint, has_bn
  *
  * Decodes every record from the start of the file and writes each completed
  * MT1 once with has_write_bnc(): a message received again (the same reference
- * time and content) is skipped. Messages are written in decode order.
+ * time and content) is skipped. One exception: when a repeat is decoded after
+ * the orbit block of its IOD set and so gives the IODref of clocks that were
+ * left out, the CLOCK blocks of the message are written again, unless a CLOCK
+ * block of a later epoch has been written since. Messages are written in
+ * decode order.
  *
  * @param[in]     fpin        Open .has file pointer
  * @param[in,out] fpout       Output text file
@@ -251,7 +256,8 @@ int has_write_bnc(const has_msg_t* msg, FILE* fp, const char* mountpoint, has_bn
  * @param[in]     te          Write messages with a reference time at or before te ({0}: no limit)
  * @param[in]     mountpoint  Source / stream indicator written in each epoch record
  * @param[out]    stat        Counts of the conversion (NULL: none)
- * @return 0 on success, -1 on allocation failure.
+ * @return 0 on success, -1 on allocation failure, -2 when fpout reports a
+ *         write error (the caller still checks the final fclose / fflush).
  */
 int has_conv_bnc(FILE* fpin, FILE* fpout, gtime_t ts, gtime_t te, const char* mountpoint, has_bnc_stat_t* stat);
 

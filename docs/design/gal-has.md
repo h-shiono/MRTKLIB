@@ -417,8 +417,17 @@ next to the `ssr[]` updates and changes none of them.
 Each completed message is written once: the collector restarts on the next
 page of a completed message, so the same message is usually decoded several
 times (G5P3162a_15m: 874 decodes, 109 messages). A repeat is the same
-reference time and the same CRC-24Q of the recovered message. Messages are
-written in decode order; on has-v2 no block goes back in time.
+reference time and the same CRC-24Q of the recovered message. One repeat is
+written: a clock-only message decoded before the orbit block of its IOD set
+has its clocks left out (no IODref), and a repeat decoded after that orbit
+block writes the CLOCK blocks of the message again, with the IODref, unless a
+CLOCK block of a later epoch has been written since (the later clock
+supersedes it; the clocks stay counted as left out). Messages are written in
+decode order. `nback` counts the blocks written with an epoch before the
+previous block of the same text type (a full-set and a subset clock are both
+CLOCK); on has-v2 no block goes back in time and no clock lacks an IODref.
+`mrtk dump --has-bnc` exits with an error when the output stream reports a
+write error or the final close fails.
 
 Choices, provisional until they are checked against HAS-UA and its test
 data (the HAS-UA code is not available to the project yet):

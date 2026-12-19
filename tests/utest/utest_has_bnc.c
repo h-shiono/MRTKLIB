@@ -233,6 +233,54 @@ static void make_orb8(bits_t* b) {
     orbit(b, 10, 703, 1, 1, 1);
 }
 
+/* orbit only, mask 3, a given TOH and IOD set */
+static void make_orb(bits_t* b, int toh, int iodset) {
+    put_header(b, toh, 0x10, 3, iodset);
+    put(b, 4, 10);
+    orbit(b, 8, 50, 1, 1, 1);
+    orbit(b, 8, 80, 1, 1, 1);
+    orbit(b, 10, 710, 1, 1, 1);
+    orbit(b, 10, 711, 1, 1, 1);
+}
+
+/* clock subset only, mask 3: G03 and E01 */
+static void make_sub(bits_t* b, int toh, int iodset) {
+    put_header(b, toh, 0x04, 3, iodset);
+    put(b, 4, 3); /* VI */
+    put(b, 4, 2); /* Nsys */
+    put(b, 4, 0); /* GPS */
+    put(b, 2, 0);
+    put(b, 2, 2); /* G03 */
+    put(b, 13, 5);
+    put(b, 4, 2); /* GAL */
+    put(b, 2, 0);
+    put(b, 2, 2); /* E01 */
+    put(b, 13, 6);
+}
+
+/* number of occurrences of a string */
+static int count_str(const char* text, const char* str) {
+    int n = 0;
+
+    for (; (text = strstr(text, str)); text++) {
+        n++;
+    }
+    return n;
+}
+
+/* convert pages fed to a temporary file; the text is returned in text */
+static void conv(FILE* fin, has_bnc_stat_t* stat, char* text, size_t size) {
+    FILE* fout = tmpfile();
+    size_t n;
+
+    rewind(fin);
+    has_conv_bnc(fin, fout, (gtime_t){0}, (gtime_t){0}, "HASIS", stat);
+    rewind(fout);
+    n = fread(text, 1, size - 1, fout);
+    text[n] = '\0';
+    fclose(fout);
+}
+
 /* message 3: clock full set of an IOD set not received */
 static void make_msg3(bits_t* b) {
     put_header(b, 30, 0x08, 3, 9);
@@ -547,6 +595,91 @@ int main(int argc, char** argv) {
         CHECK(stat.nmsg == 2 && stat.nout == 1 && stat.nblk == 1, "B: -ts drops the message before it");
         fclose(fin);
         fclose(fout);
+    }
+
+    /* ---- (B) a repeat decoded after the orbit of its IOD set ---- */
+    {
+        FILE* fin = tmpfile();
+        has_bnc_stat_t stat;
+        char text[8192];
+        bits_t clk, orb;
+
+        feed(NULL, fin, &m1, 3612);
+        make_clk(&clk, 30, 9);
+        feed(NULL, fin, &clk, 3632); /* IOD set 9 not received: no IODref */
+        make_orb(&orb, 25, 9);
+        feed(NULL, fin, &orb, 3634);
+        feed(NULL, fin, &clk, 3636); /* repeat: IODref from the orbit of set 9 */
+        feed(NULL, fin, &clk, 3638); /* repeat: written already */
+        conv(fin, &stat, text, sizeof(text));
+        CHECK(count_str(text, "> CLOCK 2024 02 04 01 00 30.0") == 1 && strstr(text, "G03          50 "),
+              "B: clock written once, from the repeat after the orbit");
+        CHECK(stat.nmsg == 5 && stat.ndup == 2 && stat.nout == 2 && stat.nblk == 6 && stat.nclkiod == 0 &&
+                  stat.nback == 0,
+              "B: clocks given an IODref by a repeat are not counted as left out");
+        fclose(fin);
+
+        fin = tmpfile();
+        feed(NULL, fin, &m1, 3612);
+        feed(NULL, fin, &clk, 3632);
+        feed(NULL, fin, &orb, 3634);
+        make_clk(&clk, 40, 9);
+        feed(NULL, fin, &clk, 3642); /* a later clock of the same set */
+        make_clk(&clk, 30, 9);
+        feed(NULL, fin, &clk, 3644); /* repeat after a later CLOCK epoch */
+        conv(fin, &stat, text, sizeof(text));
+        CHECK(!strstr(text, "> CLOCK 2024 02 04 01 00 30.0") && strstr(text, "> CLOCK 2024 02 04 01 00 40.0") &&
+                  stat.nclkiod == 3 && stat.nback == 0,
+              "B: no repeat behind a later CLOCK epoch");
+        fclose(fin);
+    }
+
+    /* ---- (B) epoch order of CLOCK blocks: full set and subset, written only ---- */
+    {
+        FILE* fin = tmpfile();
+        has_bnc_stat_t stat;
+        char text[8192];
+        bits_t clk, sub;
+
+        feed(NULL, fin, &m1, 3612);
+        make_clk(&clk, 20, 7);
+        feed(NULL, fin, &clk, 3622);
+        make_sub(&sub, 15, 7);
+        feed(NULL, fin, &sub, 3624); /* CLOCK at 15 after CLOCK at 20 */
+        conv(fin, &stat, text, sizeof(text));
+        CHECK(stat.nback == 1 && strstr(text, "> CLOCK 2024 02 04 01 00 15.0"),
+              "B: subset after a later full set counted");
+        fclose(fin);
+
+        fin = tmpfile();
+        feed(NULL, fin, &m1, 3612);
+        make_clk(&clk, 50, 9);
+        feed(NULL, fin, &clk, 3652); /* nothing written: no IODref */
+        make_clk(&clk, 40, 7);
+        feed(NULL, fin, &clk, 3654);
+        conv(fin, &stat, text, sizeof(text));
+        CHECK(stat.nback == 0 && stat.nclkiod == 3, "B: a block not written does not move the reference");
+        fclose(fin);
+    }
+
+    /* ---- (B) output error ---- */
+    {
+        const char* path = "utest_has_bnc_ro.tmp";
+        FILE *fin = tmpfile(), *fro = fopen(path, "w");
+
+        if (fro) {
+            fclose(fro);
+        }
+        feed(NULL, fin, &m1, 3612);
+        rewind(fin);
+        fro = fopen(path, "r"); /* a stream opened for reading: writes fail */
+        CHECK(fro && has_conv_bnc(fin, fro, (gtime_t){0}, (gtime_t){0}, "HASIS", NULL) == -2,
+              "B: a write error is returned");
+        if (fro) {
+            fclose(fro);
+        }
+        remove(path);
+        fclose(fin);
     }
 
     /* ---- (C) record against ssr_t; record of each message ---- */

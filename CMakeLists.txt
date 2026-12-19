@@ -4752,12 +4752,14 @@ set_tests_properties(has_convert PROPERTIES
 # 128 blocks (19 ORBIT + 19 CODE_BIAS from orbit messages, 90 CLOCK) with no
 # epoch going back and no clock left out; check_has_bnc.py checks the layout.
 # The counts are fixture constants like the record count of has_extract.
+# They require has_data as well: has_cleanup removes the .has file when the
+# last test of has_data has run.
 add_test(NAME utest_has_bnc_data
     COMMAND utest_has_bnc ${_HASDATA}/G5P3162a_15m.has
     WORKING_DIRECTORY ${_UTEST_DIR}
 )
 set_tests_properties(utest_has_bnc_data PROPERTIES
-    FIXTURES_REQUIRED has_inputs
+    FIXTURES_REQUIRED "has_data;has_inputs"
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -4770,9 +4772,21 @@ add_test(NAME has_bnc
         ${CMAKE_SOURCE_DIR}/scripts/tests/check_has_bnc.py
 )
 set_tests_properties(has_bnc PROPERTIES
-    FIXTURES_REQUIRED has_inputs
+    FIXTURES_REQUIRED "has_data;has_inputs"
     TIMEOUT           60
     LABELS            "regression;has"
+)
+# A write error (here: stdout closed) is an error with a nonzero exit status.
+add_test(NAME has_bnc_write_error
+    COMMAND bash -c "\"$0\" dump --has-bnc \"$1\" 2>&1 >&-; s=$?; echo status=$s"
+        $<TARGET_FILE:mrtk>
+        ${_HASDATA}/G5P3162a_15m.has
+)
+set_tests_properties(has_bnc_write_error PROPERTIES
+    FIXTURES_REQUIRED       "has_data;has_inputs"
+    PASS_REGULAR_EXPRESSION "Output write error: stdout.*status=255"
+    TIMEOUT                 60
+    LABELS                  "regression;has"
 )
 
 # ── post: Galileo HAS float PPP ───────────────────────────────────────────────

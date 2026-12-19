@@ -198,12 +198,17 @@ static int dump_has_bnc(const char* infile, const char* outfile, gtime_t ts, gti
         return -1;
     }
     ret = has_conv_bnc(fp_in, fp_out, ts, te, mountpoint, &stat);
-    if (fp_out != stdout) {
-        fclose(fp_out);
+    /* a full disk shows up in the stream error or only at the final flush */
+    if ((fp_out != stdout ? fclose(fp_out) : fflush(stdout)) != 0 && ret == 0) {
+        ret = -2;
     }
     fclose(fp_in);
-    if (ret < 0) {
+    if (ret == -1) {
         fprintf(stderr, "Memory allocation error.\n");
+        return -1;
+    }
+    if (ret < 0) {
+        fprintf(stderr, "Output write error: %s\n", outfile ? outfile : "stdout");
         return -1;
     }
     fprintf(stderr,
