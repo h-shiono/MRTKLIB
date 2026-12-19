@@ -123,7 +123,11 @@ previously received mask with the same Mask ID (keep a cache of up to 32
 masks keyed by Mask ID; in practice the current + previous suffice but the
 cache is cheap). The same applies to IOD Set ID for orbit-less messages
 (§7.6: corrections link to Reference IODs of a prior orbit block with the
-same Mask ID + IOD Set ID pair).
+same Mask ID + IOD Set ID pair). A cached mask is used for 30 minutes after
+the message that last carried it: a pair has no more than one definition
+within any 30-minute window, after which a Mask ID or IOD Set ID may roll
+over (§7.6.1), so an older mask may have been redefined by a message that was
+not received (#805).
 
 **Orbit block**: VI(4); per masked satellite (all GNSS, mask order):
 IODref(10 for GAL, 8 for GPS) | DR(13, 0.0025 m) | DIT(12, 0.0080 m) |
@@ -160,7 +164,11 @@ d̃t = dt + δC/c (Eq. 23). Therefore:
 - `deph[0] = −DR`, `deph[1] = −DIT`, `deph[2] = −DCT` (**negated**), `ddeph = 0`.
 - `dclk[0] = +DCC × DCM_multiplier`, `dclk[1] = dclk[2] = 0`, `hrclk = 0`.
 - `iode = IODref` (IODnav for GAL, IODE for GPS).
-- `iod[0..5] = IOD Set ID` (satpos_ssr requires iod[0]==iod[1]).
+- `iod[0]` (orbit) and `iod[1]` (clock) `= Mask ID × 32 + IOD Set ID`
+  (satpos_ssr requires iod[0]==iod[1]; `iod[2..5]` stay 0). Messages
+  relate only when both IDs coincide (§7.6.1); the broadcast restarts the IOD
+  Set ID at 0 under each new Mask ID, so the IOD Set ID alone would relate a
+  late clock of the previous mask to the new orbit (#805).
 - `t0[0..5] = t_MT1` of the providing message; `udi[*] = 0` (HAS reference time
   is t_MT1 directly; no RTCM-style udi/2 shift).
 - `cbias[code−1] = +CB` [m], `vcbias=1`. HAS code biases are **added** to the
@@ -395,13 +403,16 @@ raw ICD values of each mask slot, the validity interval (VI) index of each
 block, and the IODref of each slot, from the orbit block or, for a clock-only
 message, from the IOD-set cache. The IOD-set cache is used only when it was
 read with a mask of the same satellite list (`has_mask_t.crc`): a Mask ID
-reused for another list would map the slots to other satellites. The check is on the list only: after a HAS "do not use" flush, a new mask
-with the same list uses the IOD sets received before the flush. The cache is
-also used only within 30 minutes of the orbit block that defined the pair:
-the ICD allows one definition of a Mask ID and IOD Set ID pair within any
-30-minute window ([1] 7.6.1), so after that the pair may have been redefined
-by an orbit message that was not received. `has->msg` is
-filled next to the `ssr[]` updates and changes none of them.
+reused for another list would map the slots to other satellites. The check
+is on the list only: after a HAS "do not use" flush, a new mask with the same
+list uses the IOD sets received before the flush. The cache is also used only
+within 30 minutes of the orbit block that defined the pair: the ICD allows one
+definition of a Mask ID and IOD Set ID pair within any 30-minute window ([1]
+7.6.1), so after that the pair may have been redefined by an orbit message
+that was not received. A message without a mask 30 minutes or more after the
+mask is dropped by the decoder before it is recorded (#805), so this check
+matters when the mask is re-sent without the orbit block. `has->msg` is filled
+next to the `ssr[]` updates and changes none of them.
 
 Each completed message is written once: the collector restarts on the next
 page of a completed message, so the same message is usually decoded several

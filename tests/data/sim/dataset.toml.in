@@ -1,0 +1,25 @@
+# Test configuration of mrtk sim. CMake writes one copy per test dataset into
+# the build directory and sets the values between at-signs (CMakeLists.txt).
+spec = "sim-input-v0"
+seed = 1
+
+[period]
+start = "@SIM_START@"
+end = "@SIM_END@"
+interval_s = 1.0
+
+[observables]
+systems = ["GPS"]
+signals = ["L1C", "L2W"]
+elevation_mask_deg = 10.0
+
+[stations]
+file = "@SIM_STATIONS@"
+
+[orbit_clock]
+@SIM_ORBIT_CLOCK@
+
+@SIM_COMPONENTS@
+[output]
+dir = "out"
+@SIM_OUTPUT@

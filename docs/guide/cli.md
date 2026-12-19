@@ -419,6 +419,45 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 
 ---
 
+### mrtk sim
+
+Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.2, and the command is built in stages: it does not implement all of them yet.
+
+```bash
+mrtk sim [options] <sim.toml>
+```
+
+| Option | Description |
+|--------|-------------|
+| `--stations <a>[,<b>...]` | Generate only these stations |
+| `--span <start> <end>` | Generate only the epochs with `start <= epoch < end` (GPST, `YYYY-MM-DDThh:mm:ss[.sss]`, inside the period) |
+| `--output <dir>` | Write to this directory instead of `output.dir` (relative to the working directory) |
+| `--overwrite` | Replace the dataset in the output directory: remove the files that its `manifest.json` lists, then write |
+| `-h`, `--help` | Show help |
+
+Everything else is in the configuration file. Relative paths in it are resolved from the directory of the file. A key that the specification does not define is an error, not a warning, so that a typo never changes a dataset silently; a value that the specification defines and this version does not implement is an error as well.
+
+What this version does:
+
+- GPS, signals `L1C` and `L2W`, code and carrier phase.
+- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself).
+- Builtin models of the receiver clock, of the satellite and receiver code and phase biases and of the noise, each switched on by its table in `[components]`, and an integer ambiguity per arc. The other components (ionosphere, troposphere, multipath, slips, outages) and every `external` source must be absent or `none`.
+- Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `arcs.csv` and `slips.csv` (header only), and `manifest.json`. The manifest is written first with `"status": "incomplete"` and replaced with `"status": "complete"` when every file is written: a directory whose manifest is not complete is the rest of a run that stopped, and is not to be used. The complete manifest holds the SHA-256 of every input and output file, and a hash of the configuration that does not depend on where the files lie.
+
+A dataset is a function of its configuration: the header date is the start of the period and not the time of the run, and every random value depends on the seed and on the station, satellite, signal, arc and epoch it belongs to. Two runs of one configuration write the same bytes on the same host.
+
+```bash
+mrtk sim network/sim.toml                                   # writes network/<output.dir>
+mrtk sim network/sim.toml --stations ST01,ST02 --output part1
+mrtk sim network/sim.toml --span 2026-01-15T00:00:00 2026-01-15T00:05:00 --output part2
+```
+
+A part generated with `--stations` or `--span` holds the observation records and the table rows that a run of the whole configuration holds for it, with its own manifest; an arc keeps its number, its integer and its bounds. The output directory must be empty or absent, so the parts of one configuration go to different directories, and one run at a time writes to a directory. `--overwrite` removes the files that the manifest of the directory lists and no other, and refuses a directory that is not empty and has no manifest. It also replaces what a run that stopped left, since the incomplete manifest lists the files of that run.
+
+With every component off, positioning such a file with a configuration that models nothing but the range and the satellite clock (single point positioning, `ionosphere = "dual-freq"`, `troposphere = "off"`, no antenna file, `satellite_ephemeris = "precise"` for `final-product` and `"brdc"` for `none`) returns the station coordinates to about 1 mm, the rounding of the observation file. The receiver clock does not change that: the epoch of an observation is the receiver clock reading, as in a real receiver.
+
+---
+
 ## Global Options
 
 | Option | Description |
@@ -427,7 +466,7 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 | `--version`, `-v` | Show version |
 
 > Inside a subcommand, the help-flag policy is per-subcommand. `-h` is the
-> help flag in eight of the ten subcommands; the exceptions are
+> help flag in nine of the eleven subcommands; the exceptions are
 > [`mrtk post`](#mrtk-post) (where `-h` means fix-and-hold AR) and
 > [`mrtk convert`](#mrtk-convert) (where `-h` is the HNAV output file).
 > In those two subcommands, use `--help` (or `-?` in `mrtk post`).

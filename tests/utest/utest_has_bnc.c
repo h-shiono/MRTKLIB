@@ -18,10 +18,12 @@
  * (B) A repeated message is written once. A clock-only message of an IOD set
  *     not received, or of an IOD set read with another mask, has no IODref and
  *     is left out. The IOD-set cache gives an IODref only within 30 minutes of
- *     the orbit block that defined the pair (HAS SIS ICD 7.6.1): the same pair
- *     an hour later without its orbit message has none; 1799 s keeps it,
- *     1800 s does not. A clock of an older IOD set after the orbit of a newer
- *     one keeps the IODref of its own set (ICD 7.6).
+ *     the orbit block that defined the pair (HAS SIS ICD 7.6.1): with the mask
+ *     re-sent, 1799 s keeps it and 1800 s does not. Without the mask the
+ *     decoder drops the message itself (#805): the same pair an hour later
+ *     without its mask + orbit message writes no CLOCK. A clock of an older IOD
+ *     set after the orbit of a newer one keeps the IODref of its own set
+ *     (ICD 7.6).
  *
  * (C) has_t.msg matches the ssr_t entries the decoder wrote for the message.
  *
@@ -199,6 +201,19 @@ static void make_msg2(bits_t* b) {
 /* clock full set of mask 3 at a given TOH and IOD set (as message 2) */
 static void make_clk(bits_t* b, int toh, int iodset) {
     put_header(b, toh, 0x08, 3, iodset);
+    put(b, 4, 3);
+    put(b, 2, 1);
+    put(b, 2, 0);
+    put(b, 13, 10);
+    put(b, 13, -4096);
+    put(b, 13, 1);
+    put(b, 13, -1);
+}
+
+/* mask + clock full set of mask 3 (the mask re-sent without an orbit block) */
+static void make_mask_clk(bits_t* b, int toh, int iodset) {
+    put_header(b, toh, 0x28, 3, iodset);
+    put_mask1(b);
     put(b, 4, 3);
     put(b, 2, 1);
     put(b, 2, 0);
@@ -464,7 +479,8 @@ int main(int argc, char** argv) {
         fclose(fout);
     }
 
-    /* ---- (B) the same pair an hour later, its orbit message not received ---- */
+    /* ---- (B) the same pair an hour later, its mask + orbit message not received:
+     * the decoder drops the clock message (mask older than 30 minutes, #805) ---- */
     {
         FILE *fin = tmpfile(), *fout = tmpfile();
         has_bnc_stat_t stat;
@@ -480,9 +496,9 @@ int main(int argc, char** argv) {
         rewind(fout);
         n = fread(text, 1, sizeof(text) - 1, fout);
         text[n] = '\0';
-        CHECK(stat.nmsg == 4 && stat.ndup == 0 && stat.nout == 3 && stat.nblk == 9 && stat.nclkiod == 3 &&
+        CHECK(stat.nmsg == 3 && stat.ndup == 0 && stat.nout == 3 && stat.nblk == 9 && stat.nclkiod == 0 &&
                   stat.nclknu == 2,
-              "B: clock an hour after its orbit block left out");
+              "B: clock an hour after its mask + orbit message left out");
         CHECK(!strstr(text, "> CLOCK 2024 02 04 02 00 20.0") && strstr(text, "> CLOCK 2024 02 04 03 00 20.0"),
               "B: clock after the orbit block of the same hour written");
         fclose(fin);
@@ -494,12 +510,19 @@ int main(int argc, char** argv) {
         has_t* has = has_new();
         bits_t clk, orb8;
 
-        feed(has, NULL, &m1, 3612); /* orbit block of (3, 7) at 01:00:10 */
-        make_clk(&clk, 1809, 7);
+        feed(has, NULL, &m1, 3612);   /* orbit block of (3, 7) at 01:00:10 */
+        make_mask_clk(&clk, 1809, 7); /* the mask re-sent, the orbit not */
         CHECK(feed(has, NULL, &clk, 5411) == 10 && has->msg.sat[0].iodref == 45, "B: 1799 s after the orbit: IODref");
-        make_clk(&clk, 1810, 7);
+        make_mask_clk(&clk, 1810, 7);
         CHECK(feed(has, NULL, &clk, 5412) == 10 && has->msg.sat[0].iodref == -1, "B: 1800 s after the orbit: none");
         CHECK(cross_check(has) == 0, "B: ssr_t unaffected by the window");
+        has_free(has);
+
+        /* without the mask the decoder itself drops the message (#805) */
+        has = has_new();
+        feed(has, NULL, &m1, 3612);
+        make_clk(&clk, 1810, 7);
+        CHECK(feed(has, NULL, &clk, 5412) == -1 && !has->msg.valid, "B: 1800 s after the mask: message dropped");
         has_free(has);
 
         has = has_new();
