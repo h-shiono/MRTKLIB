@@ -5,16 +5,10 @@ on:
   # integration branches alone, so a PR branch is not built twice per commit.
   push:
     branches: [main, develop]
+  # No path filter here: a workflow that a filter skips never reports, and
+  # `build-and-test` below has to report on every pull request to be usable
+  # as a required check. The `changes` job does the filtering instead.
   pull_request:
-    # Documentation-only changes build and test nothing. Not on format.yaml:
-    # `format` is the required check, and a skipped workflow never reports.
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'mkdocs.yml'
-      - '.claude/**'
-      - 'LICENSE'
-      - 'CITATION.cff'
   workflow_dispatch:
 
 # A new push to a PR cancels its older run. Every other run has a group of its
@@ -26,8 +20,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Documentation-only pull requests build and test nothing. `code` is false
+  # when every changed file is documentation or Claude Code configuration, and
+  # true in every other case: a push, a manual run, a file list that could not
+  # be read.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+    - name: Look at the changed files
+      id: filter
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT: ${{ github.event_name }}
+        FILES_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+      run: |
+        code=true
+        if [ "$EVENT" = pull_request ]; then
+          if files=$(gh api --paginate "$FILES_URL" --jq '.[].filename') && [ -n "$files" ]; then
+            code=false
+            while IFS= read -r f; do
+              case "$f" in
+                docs/*|*.md|mkdocs.yml|.claude/*|LICENSE|CITATION.cff) ;;
+                *) code=true; echo "builds and tests because of: $f"; break ;;
+              esac
+            done <<< "$files"
+          else
+            echo "::warning::could not list the changed files; building and testing"
+          fi
+        fi
+        echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   build:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
 
     steps:
     - uses: actions/checkout@v4
@@ -160,3 +190,33 @@ jobs:
         name: test-results
         path: build/out_*.pos
         retention-days: 7
+
+  # The one job to require in the branch ruleset. It runs whatever happened
+  # before it, and passes when the build and the tests passed, or when the
+  # change is documentation only and both were skipped. `if: always()` is what
+  # makes it safe to require: without it a failed build would skip this job,
+  # and GitHub counts a skipped required job as passed.
+  build-and-test:
+    runs-on: ubuntu-latest
+    needs: [changes, build, test-regression]
+    if: always()
+    steps:
+    - name: Check the results
+      env:
+        CHANGES: ${{ needs.changes.result }}
+        CODE: ${{ needs.changes.outputs.code }}
+        BUILD: ${{ needs.build.result }}
+        TEST: ${{ needs.test-regression.result }}
+      run: |
+        echo "changes=$CHANGES code=$CODE build=$BUILD test-regression=$TEST"
+        if [ "$CHANGES" != success ]; then
+          echo "::error::the changes job did not succeed"; exit 1
+        fi
+        if [ "$CODE" = false ]; then
+          want=skipped
+        else
+          want=success
+        fi
+        if [ "$BUILD" != "$want" ] || [ "$TEST" != "$want" ]; then
+          echo "::error::build and test-regression must both be '$want'"; exit 1
+        fi
