@@ -72,6 +72,22 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_DISABLE_FIND_PACKAGE_LAPACK": "ON"
       }
+    },
+    {
+      "name": "library",
+      "displayName": "Library package",
+      "description": "The static library, its headers and the CMake package for find_package(mrtklib), installed by `cmake --install build-library` to build-library/install; internal matrix operations, no application, tests or documentation (#808)",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-library",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build-library/install",
+        "MRTK_BUILD_APPS": "OFF",
+        "MRTK_BUILD_TESTS": "OFF",
+        "MRTK_BUILD_DOCS": "OFF",
+        "MRTK_BUILD_UTILS": "OFF",
+        "MRTK_INSTALL": "ON",
+        "MRTK_USE_LAPACK": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -98,6 +114,10 @@
     {
       "name": "wasm",
       "configurePreset": "wasm"
+    },
+    {
+      "name": "library",
+      "configurePreset": "library"
     }
   ]
 }
