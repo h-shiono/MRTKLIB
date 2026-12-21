@@ -77,7 +77,7 @@ A project then finds it by its prefix (`-DCMAKE_PREFIX_PATH=<prefix>`) or by its
 cmake_minimum_required(VERSION 3.15)
 project(example_app LANGUAGES CXX)
 
-find_package(mrtklib 0.7.21 EXACT CONFIG REQUIRED)
+find_package(mrtklib CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_compile_features(app PRIVATE cxx_std_17)
@@ -86,7 +86,7 @@ target_link_libraries(app PRIVATE mrtklib::mrtklib)
 
 `mrtklib::mrtklib` carries the same include directory, compile definitions and libraries as with `add_subdirectory`; the package finds zlib and the threads library itself (`find_dependency`). It also sets `mrtklib_MATRIX_BACKEND` (`internal` or `lapack`), `mrtklib_LAPACK_PROVIDER` (`Accelerate`, `OpenBLAS` or `LAPACK+BLAS`), `mrtklib_DETERMINISTIC_BLAS` and `mrtklib_LAPACK_LIBRARIES`, so that a project can see what it links.
 
-The version file accepts the installed version only (major, minor and patch; `0.7` does not match `0.7.21`). That is the version in `CMakeLists.txt` of the sources the package was built from, which a build of the development branch shares with the last release (`include/mrtklib/mrtk_version.h` of the installed tree shows it). A request without a version accepts any, which is not recommended: see [Struct layout and versions](#struct-layout-and-versions).
+Without a version, `find_package` accepts the package it finds. To make sure it is the one the project was written for, ask for that version with `EXACT`, `find_package(mrtklib X.Y.Z EXACT CONFIG REQUIRED)`, where `X.Y.Z` is the version of the package you installed: the version file accepts that version only (major, minor and patch; `0.7` does not match `0.7.21`). The version is the one in `CMakeLists.txt` of the sources the package was built from, which a build of the development branch shares with the last release; `include/mrtklib/mrtk_version.h` of the installed tree shows it. A matching version does not make the struct layouts match: see [Struct layout and versions](#struct-layout-and-versions).
 
 The install has two components. `cmake --install <build>` installs both; `--component` selects one:
 
