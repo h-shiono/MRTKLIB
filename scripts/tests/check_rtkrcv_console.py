@@ -270,12 +270,14 @@ def exclusion(binary, directory):
     directory.mkdir()
     fifo = directory / "input.fifo"
     os.mkfifo(fifo)
+    start_command_ran = directory / "start-command-ran"
     config = """\
 inpstr1-type = file
 inpstr1-path = input.fifo
 inpstr1-format = ubx
 pos1-posmode = single
 misc-svrcycle = 20
+misc-startcmd = touch start-command-ran
 """
 
     def check_running(cycle, mode):
@@ -286,13 +288,18 @@ misc-svrcycle = 20
 
     def held_start(command, reply):
         # Opening the FIFO for reading blocks inside rtksvrstart() until a writer opens it.
+        # A restart is also busy while it stops the old run. The start command runs after
+        # that, so only a busy reply that follows it belongs to the stream open.
+        start_command_ran.unlink(missing_ok=True)
         first.send(command)
+        wait_for(start_command_ran.exists, "start command did not run")
         wait_for(lambda: other.run("status") == BUSY, "start did not reach the stream open")
         check_displays(other, False)
         check_claimed(other, "starting")
+        # Close the writer only after the reply. On macOS a close that coincides with the
+        # reader's first read can lose the end of file, and the read then never returns.
         with fifo.open("wb"):
-            pass
-        assert reply in first.until(PROMPT)
+            assert reply in first.until(PROMPT)
         check_displays(other, True)
 
     with server(binary, directory, config) as (process, first, other):
