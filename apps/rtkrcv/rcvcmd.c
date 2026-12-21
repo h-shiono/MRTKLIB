@@ -711,6 +711,9 @@ static void readant(rcvcmd_t* cmd, const rcvcmd_io_t* io, prcopt_t* opt, nav_t* 
     trace(NULL, 3, "readant:\n");
 
     opt->pcvr[0] = opt->pcvr[1] = pcv0;
+    /* Set before the early return: without a receiver antenna file the satellite
+     * antenna file is not read either, and rtkpos() then reports the satellites. */
+    nav->satant = *settings->filopt.satantp != '\0';
     if (!*settings->filopt.rcvantp) {
         return;
     }
