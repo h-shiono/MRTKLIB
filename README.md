@@ -141,7 +141,7 @@ cmake --build build -j
 
 The unified `mrtk` binary will be located in the `build/` directory.
 
-To use MRTKLIB as a static library in another CMake project (`add_subdirectory` or `FetchContent`, target `mrtklib::mrtklib`), see [Using MRTKLIB as a Library](docs/guide/library.md).
+To use MRTKLIB as a static library in another CMake project (`add_subdirectory`, `FetchContent`, or an installed package with `find_package(mrtklib)` from `cmake --preset library`; target `mrtklib::mrtklib`), see [Using MRTKLIB as a Library](docs/guide/library.md).
 
 ### Running Applications
 Configuration files (TOML) are stored in the `conf/` directory. The repository includes a one-hour CLAS sample (2019-08-27, a station in Japan), which the commands below use:

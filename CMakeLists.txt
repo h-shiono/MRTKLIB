@@ -199,10 +199,10 @@ add_library(mrtklib STATIC
 add_library(mrtklib::mrtklib ALIAS mrtklib)
 add_dependencies(mrtklib mrtk_git_version_gen)
 set_source_files_properties(${MRTK_GIT_VERSION_C} PROPERTIES GENERATED TRUE)
+# The installed include directory comes from install(TARGETS ... INCLUDES).
 target_include_directories(mrtklib PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
-    $<INSTALL_INTERFACE:include>)
+    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
@@ -274,6 +274,12 @@ endif()
 # operations and skips this block whole: no BLAS/LAPACK search, no BLA_*
 # variable set, and nothing taken from a LAPACK the enclosing project found.
 # The backend is fixed when the library is built.
+set(MRTK_PACKAGE_BACKEND internal)
+set(MRTK_PACKAGE_LAPACK_ITEMS "")
+set(MRTK_PACKAGE_LAPACK_PROVIDER "")
+set(MRTK_PACKAGE_LAPACK_UNSUPPORTED "")
+set(MRTK_LAPACK_LINK_LIBRARIES "")
+set(MRTK_LAPACK_LINK_OPTIONS "")
 if(MRTK_USE_LAPACK)
     # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
@@ -304,19 +310,51 @@ if(MRTK_USE_LAPACK)
 
     find_package(LAPACK)
     if(LAPACK_FOUND)
+        include(${PROJECT_SOURCE_DIR}/cmake/mrtklibBlas.cmake)
+        include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
+        # Linked through a target of MRTKLIB's own rather than LAPACK::LAPACK,
+        # which FindLAPACK defines only from CMake 3.18. The installed package
+        # refers to this name and finds the libraries again where it is used
+        # (mrtklibBlas.cmake), instead of carrying the paths of this machine.
+        # Same link items, in the same order, as LAPACK::LAPACK, with the BLAS
+        # of this search in place of BLAS::BLAS (mrtk_lapack_link_items); a
+        # LAPACK::LAPACK of the enclosing project is not used. The checks
+        # below and the package look at these lists only.
+        mrtk_lapack_link_items(MRTK_LAPACK_LINK_LIBRARIES MRTK_LAPACK_LINK_OPTIONS)
+        foreach(_mrtk_lib IN LISTS MRTK_LAPACK_LINK_LIBRARIES)
+            _mrtklib_blas_ilp64_name(_mrtk_ilp64 "${_mrtk_lib}")
+            if(_mrtk_ilp64)
+                message(FATAL_ERROR
+                    "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface), but "
+                    "${_mrtk_ilp64} is named as an ILP64 build (#108). Point "
+                    "CMAKE_PREFIX_PATH or LAPACK_LIBRARIES at an LP64 build, or "
+                    "configure with -DMRTK_USE_LAPACK=OFF.")
+            endif()
+        endforeach()
+        add_library(mrtklib::lapack INTERFACE IMPORTED)
+        set_target_properties(mrtklib::lapack PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${MRTK_LAPACK_LINK_LIBRARIES}")
+        if(MRTK_LAPACK_LINK_OPTIONS)
+            set_target_properties(mrtklib::lapack PROPERTIES
+                INTERFACE_LINK_OPTIONS "${MRTK_LAPACK_LINK_OPTIONS}")
+        endif()
         target_compile_definitions(mrtklib PRIVATE LAPACK)
-        target_link_libraries(mrtklib PRIVATE LAPACK::LAPACK)
+        target_link_libraries(mrtklib PRIVATE mrtklib::lapack)
+        set(MRTK_PACKAGE_BACKEND lapack)
+        mrtk_lapack_package_items(MRTK_PACKAGE_LAPACK_ITEMS MRTK_PACKAGE_LAPACK_PROVIDER
+            MRTK_PACKAGE_LAPACK_UNSUPPORTED
+            ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
         if(MRTK_DETERMINISTIC_BLAS)
             # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
             # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
             # mrtk_mat.c references openblas_set_num_threads(), which would then
             # fail at link time with a confusing error. Verify the resolved
             # libraries actually are OpenBLAS before enabling the pin.
-            string(TOLOWER "${LAPACK_LIBRARIES}" _mrtk_lapack_lower)
+            string(TOLOWER "${MRTK_LAPACK_LINK_LIBRARIES}" _mrtk_lapack_lower)
             if(NOT _mrtk_lapack_lower MATCHES "openblas")
                 message(FATAL_ERROR
                     "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
-                    "LAPACK is: ${LAPACK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
+                    "LAPACK is: ${MRTK_LAPACK_LINK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
                     "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
                     "OpenBLAS install.")
             endif()
@@ -441,9 +479,134 @@ endforeach()
 unset(_mrtk_warn_targets)
 
 # ── Install ───────────────────────────────────────────────────────────────────
-# cmake --install build  →  copies binaries to bin/ (matches make install)
-if(MRTK_INSTALL AND MRTK_BUILD_APPS)
-    install(TARGETS mrtk RUNTIME DESTINATION bin)
+# Two components (docs/guide/library.md):
+#   Runtime      the mrtk application, to bin/ (cmake --install build, as before)
+#   Development  the static library, the public headers and the CMake package
+#                read by find_package(mrtklib CONFIG)
+# The Development files never go into the MRTKLIB source tree: headers there
+# would be found before the ones the build generates. The default preset
+# installs to the source tree, so it installs the application only; the
+# library preset installs the library to build-library/install. The prefix is
+# checked here and again by cmake --install, where --prefix and DESTDIR can
+# change it.
+if(MRTK_INSTALL)
+    include(GNUInstallDirs)
+    include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
+    set(_mrtk_cmakedir ${CMAKE_INSTALL_LIBDIR}/cmake/mrtklib)
+    set(_mrtk_dev_dirs ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib ${CMAKE_INSTALL_LIBDIR} ${_mrtk_cmakedir})
+    set(_mrtk_no_package "")
+    set(_mrtk_no_package_level STATUS)
+    if(EMSCRIPTEN)
+        set(_mrtk_no_package "it is not generated for WebAssembly")
+    else()
+        mrtk_install_refused(_mrtk_refused "${CMAKE_INSTALL_PREFIX}" "" "${PROJECT_SOURCE_DIR}"
+            "${PROJECT_BINARY_DIR}" ${_mrtk_dev_dirs})
+        if(_mrtk_refused)
+            string(CONCAT _mrtk_no_package
+                "CMAKE_INSTALL_PREFIX (${CMAKE_INSTALL_PREFIX}) puts it into the MRTKLIB "
+                "source tree (${_mrtk_refused}). The library preset installs it to "
+                "build-library/install, and any prefix outside the source tree will do.")
+        elseif(MRTK_PACKAGE_LAPACK_UNSUPPORTED)
+            string(CONCAT _mrtk_no_package
+                "the package supports the internal matrix operations, Apple Accelerate, "
+                "a shared OpenBLAS and the shared LAPACK and BLAS of a Linux "
+                "distribution, and this build links ${MRTK_PACKAGE_LAPACK_UNSUPPORTED}. "
+                "Configure with -DMRTK_USE_LAPACK=OFF, or with a supported "
+                "BLAS/LAPACK, to install the library.")
+            set(_mrtk_no_package_level WARNING)
+        endif()
+    endif()
+    if(NOT _mrtk_no_package AND MRTK_PACKAGE_BACKEND STREQUAL "lapack")
+        # The package is generated only for a library whose BLAS/LAPACK passes
+        # the LP64 test, the one mrtklibConfig.cmake runs where it is used. A
+        # library found to be ILP64 would fail in MRTKLIB itself (#108); one
+        # that could not be tested only gets no package.
+        set(_mrtk_openblas FALSE)
+        if(MRTK_PACKAGE_LAPACK_PROVIDER STREQUAL "OpenBLAS")
+            set(_mrtk_openblas TRUE)
+        endif()
+        # The link items of mrtklib::lapack: shared libraries only (a static
+        # one gets no package), where a repeated entry adds nothing.
+        set(_mrtk_blas_link ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
+        list(REMOVE_DUPLICATES _mrtk_blas_link)
+        _mrtklib_blas_check(_mrtk_blas_error _mrtk_blas_ilp64 "${_mrtk_blas_link}" ${_mrtk_openblas})
+        if(_mrtk_blas_ilp64)
+            message(FATAL_ERROR "MRTKLIB: ${_mrtk_blas_error}\n"
+                "Point CMAKE_PREFIX_PATH or LAPACK_LIBRARIES at an LP64 build, or "
+                "configure with -DMRTK_USE_LAPACK=OFF.")
+        elseif(_mrtk_blas_error)
+            string(CONCAT _mrtk_no_package
+                "its BLAS/LAPACK could not be checked for the LP64 interface: "
+                "${_mrtk_blas_error}")
+            set(_mrtk_no_package_level WARNING)
+        endif()
+    endif()
+
+    # First of the rules of the Development component: refuse a prefix in
+    # the source tree before anything is written.
+    if(NOT _mrtk_no_package)
+        set(_mrtk_check "include(\"${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake\")\n")
+        string(APPEND _mrtk_check "mrtk_install_check(\"\${CMAKE_INSTALL_PREFIX}\" \"\$ENV{DESTDIR}\"")
+        foreach(_mrtk_arg "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}" ${_mrtk_dev_dirs})
+            string(APPEND _mrtk_check " \"${_mrtk_arg}\"")
+        endforeach()
+        string(APPEND _mrtk_check ")")
+        install(CODE "${_mrtk_check}" COMPONENT Development)
+    endif()
+
+    if(MRTK_BUILD_APPS)
+        install(TARGETS mrtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
+    endif()
+
+    if(_mrtk_no_package)
+        message(${_mrtk_no_package_level} "MRTKLIB library package not installed: ${_mrtk_no_package}")
+        # The reason as a quoted argument of the install script.
+        set(_mrtk_text "${_mrtk_no_package}")
+        string(REPLACE "\\" "\\\\" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "\"" "\\\"" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "$" "\\$" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "\n" "\\n" _mrtk_text "${_mrtk_text}")
+        install(CODE "message(${_mrtk_no_package_level} \"MRTKLIB library package not installed: ${_mrtk_text}\")"
+            COMPONENT Development)
+    else()
+        include(CMakePackageConfigHelpers)
+        install(TARGETS mrtklib EXPORT mrtklibTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+        # The public headers (not the .h.in templates) and the two generated
+        # ones. include/rtklib.h, the wrapper for builds inside this tree,
+        # stays here: it would clash with RTKLIB's own rtklib.h.
+        install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/mrtklib/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib COMPONENT Development
+            FILES_MATCHING PATTERN "*.h")
+        install(FILES
+            ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_version.h
+            ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_build_config.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib COMPONENT Development)
+        install(EXPORT mrtklibTargets NAMESPACE mrtklib::
+            DESTINATION ${_mrtk_cmakedir} COMPONENT Development)
+        # Read by mrtklibConfig.cmake.in.
+        if(MRTK_DETERMINISTIC_BLAS)
+            set(MRTK_PACKAGE_DETERMINISTIC ON)
+        else()
+            set(MRTK_PACKAGE_DETERMINISTIC OFF)
+        endif()
+        configure_package_config_file(
+            ${PROJECT_SOURCE_DIR}/cmake/mrtklibConfig.cmake.in
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfig.cmake
+            INSTALL_DESTINATION ${_mrtk_cmakedir})
+        # v0.x: the public structs change between versions, so a program is
+        # built against the version it asks for and no other (ExactVersion:
+        # major.minor.patch).
+        write_basic_package_version_file(
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfigVersion.cmake
+            COMPATIBILITY ExactVersion)
+        install(FILES
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfig.cmake
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfigVersion.cmake
+            ${PROJECT_SOURCE_DIR}/cmake/mrtklibBlas.cmake
+            DESTINATION ${_mrtk_cmakedir} COMPONENT Development)
+    endif()
 endif()
 
 # ── Utility tools (optional) ─────────────────────────────────────────────────

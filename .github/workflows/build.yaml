@@ -62,6 +62,41 @@ jobs:
         name: binaries
         path: build/mrtk
 
+  # The installed library package with the shared LAPACK and BLAS of the
+  # distribution (#808): MRTKLIB built against them, installed, moved, and
+  # found by C++17 programs that link the libraries found again by name and
+  # run the matrix operations. The regression tests stay on the internal LU
+  # solver (test-regression); only the consumer tests run here.
+  test-consumer-lapack:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential liblapack-dev libblas-dev
+
+    # Generic: the reference liblapack and libblas of the packages above, not
+    # whatever other BLAS the runner image may carry.
+    - name: Configure
+      run: |
+        set -o pipefail
+        cmake --preset default -DBLA_VENDOR=Generic 2>&1 | tee configure.log
+
+    # The external backend, not a fallback to the internal LU solver: without
+    # it the external package tests are not even registered.
+    - name: Check the matrix backend
+      run: |
+        grep -E 'Matrix backend: LAPACK/BLAS \(.*liblapack\.so.*libblas\.so' configure.log
+
+    - name: Build
+      run: cmake --build build --target consumer_abi_probe -j4
+
+    - name: Consumer tests
+      run: |
+        ctest --test-dir build -L consumer --output-on-failure -j4 --no-tests=error
+        ctest --test-dir build -N -R '^consumer_package_lapack_install$' | grep -q 'Total Tests: 1'
+
   test-regression:
     runs-on: ubuntu-latest
     needs: build
