@@ -1316,6 +1316,14 @@ target_link_libraries(utest_rcvevent PRIVATE mrtklib)
 add_test(NAME utest_rcvevent COMMAND utest_rcvevent)
 set_tests_properties(utest_rcvevent PROPERTIES LABELS "utest")
 
+# Virtual console output: a line longer than the buffer of vt_printf() is cut (#793).
+add_executable(utest_vt ${_UTEST_DIR}/utest_vt.c apps/rtkrcv/vt.c)
+target_compile_options(utest_vt PRIVATE -std=c11)
+target_include_directories(utest_vt PRIVATE apps/rtkrcv)
+target_link_libraries(utest_vt PRIVATE mrtklib)
+add_test(NAME utest_vt COMMAND utest_vt)
+set_tests_properties(utest_vt PROPERTIES LABELS "utest" TIMEOUT 30)
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)

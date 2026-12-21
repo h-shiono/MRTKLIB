@@ -1436,7 +1436,7 @@ static int cmd_exec(const char* command, vt_t* vt) {
         if (!fgets(buff, sizeof(buff), fp)) {
             break;
         }
-        vt_printf(vt, buff);
+        vt_puts(vt, buff);
     }
     if ((ret = pclose(fp))) {
         vt_printf(vt, "command exec error (%d)\n", ret);

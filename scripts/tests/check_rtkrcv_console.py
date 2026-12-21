@@ -159,6 +159,18 @@ def shutdown_during_confirmation(binary, directory):
         assert output.read_bytes() == b"keep\n"
 
 
+def shell_escape(binary, directory):
+    """The output of a !command is shown as it is, also where it looks like a printf format."""
+    directory.mkdir()
+    lines = "100% %s%s%s\n%5000d %n\n" + "x%d" * 1000 + "\n"
+    (directory / "lines.txt").write_text(lines)
+    with server(binary, directory, NO_INPUT) as (process, first, other):
+        assert first.run("!cat lines.txt") == lines.rstrip("\n")
+        assert "rtk server state" in other.run("status")
+        process.send_signal(signal.SIGUSR2)
+        assert process.wait(timeout=TIMEOUT) == 0
+
+
 def lifecycle(binary, directory):
     directory.mkdir()
     config = (
@@ -365,6 +377,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rtkrcv-console-") as tmp:
         root = Path(tmp)
         shutdown_during_confirmation(args.binary.resolve(), root / "confirmation")
+        shell_escape(args.binary.resolve(), root / "shell")
         lifecycle(args.binary.resolve(), root / "lifecycle")
         exclusion(args.binary.resolve(), root / "exclusion")
         solutions(args.binary.resolve(), root / "solutions", args.rover.resolve())
