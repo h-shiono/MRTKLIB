@@ -1,11 +1,12 @@
 # package_rules.cmake — the rules of the library package, one case each
 # (cmake -DMRTKLIB=<source tree> -DWORK=<scratch dir> -P package_rules.cmake).
 #
-# What the package records for the link items FindLAPACK gives, which names
-# are known ILP64 builds, and which install destinations are refused. The
-# consumer_package_* tests run the same rules end to end; these cases cover
-# the backends this machine does not have (Linux LAPACK + BLAS, static
-# OpenBLAS, MKL, ILP64 builds).
+# The link items of mrtklib::lapack for what FindLAPACK found, what the
+# package records for them, which names are known ILP64 builds, and which
+# install destinations are refused. The consumer_package_* tests run the same
+# rules end to end; these cases cover the backends this machine does not have
+# (Linux LAPACK + BLAS, static OpenBLAS, MKL, ILP64 builds, a LAPACK the
+# compiler links, pkg-config).
 
 cmake_minimum_required(VERSION 3.15)
 include(${MRTKLIB}/cmake/MrtkPackage.cmake)
@@ -57,6 +58,65 @@ foreach(_case IN LISTS _cases)
     expect("provider of ${_first}" "${_provider}" "${_want_provider}")
     expect("unsupported in ${_first}" "${_reason}" "${_want_reason}")
 endforeach()
+
+# ── find_package(LAPACK) result → link items of mrtklib::lapack ─────────────
+# What FindLAPACK 3.18+ links through LAPACK::LAPACK, with BLAS::BLAS spelled
+# out: the BLAS items leave the LAPACK lists and come last whenever BLAS was
+# found. The first five are the presets' cases (Linux, Accelerate,
+# deterministic OpenBLAS, static OpenBLAS forced through LAPACK_LIBRARIES
+# with and without a BLAS found beside it); then a compiler that links LAPACK
+# by itself (empty LAPACK_LIBRARIES), the pkg-config search (no
+# LAPACK_LINKER_FLAGS), flags on both sides, a BLAS the compiler links, and
+# no BLAS (FindBLAS then sets BLAS_LIBRARIES to FALSE).
+# <LAPACK_LIBRARIES> | <LAPACK_LINKER_FLAGS> | <BLAS_FOUND> | <BLAS_LIBRARIES>
+#   | <BLAS_LINKER_FLAGS> | <libraries> | <link options>
+set(_acc ${_sdk}/Accelerate.framework)
+set(_lp /usr/lib/x86_64-linux-gnu/liblapack.so)
+set(_bl /usr/lib/x86_64-linux-gnu/libblas.so)
+set(_ob /opt/homebrew/opt/openblas/lib/libopenblas.dylib)
+set(_st /opt/openblas/lib/libopenblas.a)
+set(_cases
+    "${_lp},${_bl}||TRUE|${_bl}||${_lp},${_bl}|"
+    "${_acc},-lm,-ldl||TRUE|${_acc}||-lm,-ldl,${_acc}|"
+    "${_ob},${_ob}||TRUE|${_ob}||${_ob}|"
+    "${_st},m,Threads::Threads||FALSE|FALSE||${_st},m,Threads::Threads|"
+    "${_st},m,Threads::Threads||TRUE|${_acc}||${_st},m,Threads::Threads,${_acc}|"
+    "||TRUE|${_bl}||${_bl}|"
+    "${_lp},${_bl}||TRUE|${_bl}|-fopenmp|${_lp},${_bl}|-fopenmp"
+    "${_lp},${_bl}|-pthread,-fopenmp|TRUE|${_bl}|-fopenmp|${_lp},${_bl}|-pthread,-fopenmp"
+    "${_lp}||TRUE|||${_lp}|"
+    "${_lp}|-pthread|FALSE|FALSE||${_lp}|-pthread")
+set(_n 0)
+foreach(_case IN LISTS _cases)
+    math(EXPR _n "${_n} + 1")
+    string(REPLACE "|" ";" _case "${_case}")
+    foreach(_i RANGE 0 6)
+        list(GET _case ${_i} _f)
+        string(REPLACE "," ";" _f${_i} "${_f}")
+    endforeach()
+    set(LAPACK_LIBRARIES "${_f0}")
+    set(LAPACK_LINKER_FLAGS "${_f1}")
+    set(BLAS_FOUND ${_f2})
+    set(BLAS_LIBRARIES "${_f3}")
+    set(BLAS_LINKER_FLAGS "${_f4}")
+    mrtk_lapack_link_items(_libs _flags)
+    expect("link libraries, case ${_n}" "${_libs}" "${_f5}")
+    expect("link options, case ${_n}" "${_flags}" "${_f6}")
+endforeach()
+# What the package records is what is linked, in the same order.
+set(LAPACK_LIBRARIES ${_acc} -lm -ldl)
+set(LAPACK_LINKER_FLAGS "")
+set(BLAS_FOUND TRUE)
+set(BLAS_LIBRARIES ${_acc})
+set(BLAS_LINKER_FLAGS "")
+mrtk_lapack_link_items(_libs _flags)
+mrtk_lapack_package_items(_items _provider _reason ${_libs} ${_flags})
+expect("Accelerate as linked, recorded" "${_items}" "flag=-lm;flag=-ldl;framework=Accelerate")
+unset(LAPACK_LIBRARIES)
+unset(LAPACK_LINKER_FLAGS)
+unset(BLAS_FOUND)
+unset(BLAS_LIBRARIES)
+unset(BLAS_LINKER_FLAGS)
 
 # ── Known ILP64 names ───────────────────────────────────────────────────────
 foreach(_name libopenblas64.so libopenblas64_.so.0 libopenblas_64.dylib libopenblasp64.so

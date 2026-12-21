@@ -121,8 +121,35 @@ function(mrtk_install_check prefix destdir source binary)
     endif()
 endfunction()
 
+# The link items of mrtklib::lapack, from the result of find_package(LAPACK):
+# what FindLAPACK (3.18 and later) puts into LAPACK::LAPACK, with the BLAS it
+# found itself in place of BLAS::BLAS. When BLAS was found, the BLAS libraries
+# and linker flags are taken out of the LAPACK ones and added last, also when
+# there are no LAPACK ones: a compiler that links LAPACK by itself leaves
+# LAPACK_LIBRARIES empty, and the pkg-config search sets no
+# LAPACK_LINKER_FLAGS. Everything else that looks at the external BLAS/LAPACK
+# (the ILP64 name check, the OpenBLAS check of MRTK_DETERMINISTIC_BLAS, the
+# package and its LP64 check) takes these lists, so that it sees what is
+# linked.
+function(mrtk_lapack_link_items out_libs out_flags)
+    set(_libs ${LAPACK_LIBRARIES})
+    set(_flags ${LAPACK_LINKER_FLAGS})
+    if(BLAS_FOUND)
+        if(_libs AND BLAS_LIBRARIES)
+            list(REMOVE_ITEM _libs ${BLAS_LIBRARIES})
+        endif()
+        if(_flags AND BLAS_LINKER_FLAGS)
+            list(REMOVE_ITEM _flags ${BLAS_LINKER_FLAGS})
+        endif()
+        list(APPEND _libs ${BLAS_LIBRARIES})
+        list(APPEND _flags ${BLAS_LINKER_FLAGS})
+    endif()
+    set(${out_libs} "${_libs}" PARENT_SCOPE)
+    set(${out_flags} "${_flags}" PARENT_SCOPE)
+endfunction()
+
 # The external BLAS/LAPACK as the package records it (mrtklibBlas.cmake), from
-# the link items FindLAPACK gave (LAPACK_LIBRARIES, LAPACK_LINKER_FLAGS).
+# the link items of mrtklib::lapack (mrtk_lapack_link_items).
 # Supported: Apple Accelerate, a shared OpenBLAS, the shared LAPACK and BLAS
 # of a Linux distribution, plus -lm, -ldl, -lpthread, -lrt, -pthread and
 # Threads::Threads. For anything else <out_reason> says what is not

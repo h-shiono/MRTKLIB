@@ -278,6 +278,8 @@ set(MRTK_PACKAGE_BACKEND internal)
 set(MRTK_PACKAGE_LAPACK_ITEMS "")
 set(MRTK_PACKAGE_LAPACK_PROVIDER "")
 set(MRTK_PACKAGE_LAPACK_UNSUPPORTED "")
+set(MRTK_LAPACK_LINK_LIBRARIES "")
+set(MRTK_LAPACK_LINK_OPTIONS "")
 if(MRTK_USE_LAPACK)
     # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
@@ -309,7 +311,17 @@ if(MRTK_USE_LAPACK)
     find_package(LAPACK)
     if(LAPACK_FOUND)
         include(${PROJECT_SOURCE_DIR}/cmake/mrtklibBlas.cmake)
-        foreach(_mrtk_lib IN LISTS LAPACK_LIBRARIES)
+        include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
+        # Linked through a target of MRTKLIB's own rather than LAPACK::LAPACK,
+        # which FindLAPACK defines only from CMake 3.18. The installed package
+        # refers to this name and finds the libraries again where it is used
+        # (mrtklibBlas.cmake), instead of carrying the paths of this machine.
+        # Same link items, in the same order, as LAPACK::LAPACK, with the BLAS
+        # of this search in place of BLAS::BLAS (mrtk_lapack_link_items); a
+        # LAPACK::LAPACK of the enclosing project is not used. The checks
+        # below and the package look at these lists only.
+        mrtk_lapack_link_items(MRTK_LAPACK_LINK_LIBRARIES MRTK_LAPACK_LINK_OPTIONS)
+        foreach(_mrtk_lib IN LISTS MRTK_LAPACK_LINK_LIBRARIES)
             _mrtklib_blas_ilp64_name(_mrtk_ilp64 "${_mrtk_lib}")
             if(_mrtk_ilp64)
                 message(FATAL_ERROR
@@ -319,46 +331,30 @@ if(MRTK_USE_LAPACK)
                     "configure with -DMRTK_USE_LAPACK=OFF.")
             endif()
         endforeach()
-        # Linked through a target of MRTKLIB's own rather than LAPACK::LAPACK,
-        # which FindLAPACK defines only from CMake 3.18. The installed package
-        # refers to this name and finds the libraries again where it is used
-        # (mrtklibBlas.cmake), instead of carrying the paths of this machine.
-        # Same link items, in the same order, as LAPACK::LAPACK: the LAPACK
-        # part first, then the BLAS libraries (its BLAS::BLAS).
-        set(_mrtk_lapack_libs ${LAPACK_LIBRARIES})
-        set(_mrtk_lapack_flags ${LAPACK_LINKER_FLAGS})
-        if(_mrtk_lapack_libs AND BLAS_LIBRARIES)
-            list(REMOVE_ITEM _mrtk_lapack_libs ${BLAS_LIBRARIES})
-            list(APPEND _mrtk_lapack_libs ${BLAS_LIBRARIES})
-        endif()
-        if(_mrtk_lapack_flags AND BLAS_LINKER_FLAGS)
-            list(REMOVE_ITEM _mrtk_lapack_flags ${BLAS_LINKER_FLAGS})
-            list(APPEND _mrtk_lapack_flags ${BLAS_LINKER_FLAGS})
-        endif()
         add_library(mrtklib::lapack INTERFACE IMPORTED)
         set_target_properties(mrtklib::lapack PROPERTIES
-            INTERFACE_LINK_LIBRARIES "${_mrtk_lapack_libs}")
-        if(_mrtk_lapack_flags)
+            INTERFACE_LINK_LIBRARIES "${MRTK_LAPACK_LINK_LIBRARIES}")
+        if(MRTK_LAPACK_LINK_OPTIONS)
             set_target_properties(mrtklib::lapack PROPERTIES
-                INTERFACE_LINK_OPTIONS "${_mrtk_lapack_flags}")
+                INTERFACE_LINK_OPTIONS "${MRTK_LAPACK_LINK_OPTIONS}")
         endif()
         target_compile_definitions(mrtklib PRIVATE LAPACK)
         target_link_libraries(mrtklib PRIVATE mrtklib::lapack)
         set(MRTK_PACKAGE_BACKEND lapack)
-        include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
         mrtk_lapack_package_items(MRTK_PACKAGE_LAPACK_ITEMS MRTK_PACKAGE_LAPACK_PROVIDER
-            MRTK_PACKAGE_LAPACK_UNSUPPORTED ${LAPACK_LIBRARIES} ${LAPACK_LINKER_FLAGS})
+            MRTK_PACKAGE_LAPACK_UNSUPPORTED
+            ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
         if(MRTK_DETERMINISTIC_BLAS)
             # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
             # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
             # mrtk_mat.c references openblas_set_num_threads(), which would then
             # fail at link time with a confusing error. Verify the resolved
             # libraries actually are OpenBLAS before enabling the pin.
-            string(TOLOWER "${LAPACK_LIBRARIES}" _mrtk_lapack_lower)
+            string(TOLOWER "${MRTK_LAPACK_LINK_LIBRARIES}" _mrtk_lapack_lower)
             if(NOT _mrtk_lapack_lower MATCHES "openblas")
                 message(FATAL_ERROR
                     "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
-                    "LAPACK is: ${LAPACK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
+                    "LAPACK is: ${MRTK_LAPACK_LINK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
                     "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
                     "OpenBLAS install.")
             endif()
@@ -529,9 +525,9 @@ if(MRTK_INSTALL)
         if(MRTK_PACKAGE_LAPACK_PROVIDER STREQUAL "OpenBLAS")
             set(_mrtk_openblas TRUE)
         endif()
-        # Shared libraries only (a static one gets no package), where an entry
-        # FindLAPACK lists twice, as LAPACK and as BLAS, adds nothing.
-        set(_mrtk_blas_link ${LAPACK_LIBRARIES} ${LAPACK_LINKER_FLAGS})
+        # The link items of mrtklib::lapack: shared libraries only (a static
+        # one gets no package), where a repeated entry adds nothing.
+        set(_mrtk_blas_link ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
         list(REMOVE_DUPLICATES _mrtk_blas_link)
         _mrtklib_blas_check(_mrtk_blas_error _mrtk_blas_ilp64 "${_mrtk_blas_link}" ${_mrtk_openblas})
         if(_mrtk_blas_ilp64)
