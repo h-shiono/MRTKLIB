@@ -27,6 +27,7 @@ from exiting. Required each time: the stop command of the server ran, exit statu
   buffers of the terminal or connection the test does not read
 - display: a repeating display that fills them in the same way
 - command: a ``!command`` that sleeps without output
+- background: the prompt, after a ``!command`` whose shell ended and left a process
 - stubborn: a ``!command`` that ignores SIGTERM; it is killed after a grace time
 
 No process of a ``!command`` may be left after the exit.
@@ -70,6 +71,13 @@ CASES = [  # name, options file, command, output that shows the state, wait befo
     ("output", STOP_CONFIG, b"!echo pid=$$; yes\r", rb"pid=(\d+)\s", FILL),
     ("display", STOP_CONFIG, b"status 0.001\r", rb"rtk server state", FILL),
     ("command", STOP_CONFIG, b"!echo pid=$$; sleep 60\r", rb"pid=(\d+)\s", 0.0),
+    (
+        "background",
+        STOP_CONFIG,
+        b"!echo pid=$$; sleep 60 > /dev/null 2>&1 &\r",
+        rb"pid=(\d+)\s(?s:.)*rtkrcv> ",
+        0.3,  # mrtk run looks every 0.1 s whether the group ended
+    ),
     (
         "stubborn",
         STOP_CONFIG,
@@ -167,6 +175,8 @@ def run_case(mrtk, console, config, command, pattern, wait):
                     return f"no {pattern!r} after {command!r}"
                 pid = int(match[1]) if match.groups() else None
             time.sleep(wait)
+            if pid and not signal_command(pid, 0):
+                return "the !command ended before SIGTERM"
             proc.send_signal(signal.SIGTERM)
             try:
                 rc = proc.wait(EXIT_WAIT)

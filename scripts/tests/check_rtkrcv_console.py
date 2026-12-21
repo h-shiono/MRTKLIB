@@ -177,11 +177,19 @@ def shell_escape(binary, directory):
         )
         first.interrupt()
         assert not command_exists(pid)
-        # A client that disconnects does not end it.
+        # A client that disconnects does not end it: its next output is dropped, later output
+        # fails, so that an endless command ends.
         with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
-            Console(sock).send("!echo > entered; sleep 1; touch finished")
+            Console(sock).send("!echo > entered; sleep 1; echo end && touch finished")
             wait_for((directory / "entered").exists, "command did not start")
         wait_for((directory / "finished").exists, "command ended with its client")
+        with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
+            console = Console(sock)
+            console.send("!echo pid=$$; while echo tick; do sleep 0.1; done")
+            pid = int(
+                re.search(r"pid=(\d+)", console.read(lambda text: re.search(r"pid=\d+\n", text)))[1]
+            )
+        wait_for(lambda: not command_exists(pid), "endless command outlived its client")
         assert "rtk server state" in other.run("status")
         process.send_signal(signal.SIGUSR2)
         assert process.wait(timeout=TIMEOUT) == 0

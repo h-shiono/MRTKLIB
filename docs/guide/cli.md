@@ -137,7 +137,7 @@ mrtk run -s --config conf/malib/rtkrcv.toml --port 2105
 - `load` and `set` on non-`console-*` options take effect at the next `start` or `restart` and are refused during a transition; `set console-*`, `option`, and `save` are always available.
 - `solution` and `error` read per-console cursors independently (including during transitions); `solution` skips non-finite values and keeps the run's geoid after `stop`.
 - `shutdown` and termination signals (`SIGINT`, `SIGTERM`, `SIGUSR2`) wait for an active transition to finish, then stop the server and exit. A console that is busy does not delay the exit: output its terminal or client does not read is dropped, and a repeating display ends.
-- `!command` runs in the shell with an empty standard input. Break (ctrl-C) ends it, and so does the exit of `mrtk run`: the command and the processes it started get `SIGTERM`, and `SIGKILL` if they are still running after 2 s. A command that must outlive the console has to leave its process group (e.g. `setsid`).
+- `!command` runs in the shell with an empty standard input. Break (ctrl-C) ends it, and so does the exit of `mrtk run`: the command and the processes it started get `SIGTERM`, and `SIGKILL` if they are still running after 2 s. The exit also ends what a finished `!command` left in the background (`!command &`). A command that must outlive `mrtk run` has to leave its process group (e.g. `setsid`). When a remote client disconnects, its command runs on: its next output is dropped, and output after that fails.
 
 ---
 

@@ -121,6 +121,10 @@ extern char** environ;
 /* global variables ----------------------------------------------------------*/
 static rcvcmd_t* cmd; /* command layer instance */
 static atomic_int cancel_confirmation;
+/* process groups of !commands whose shell ended before the processes it started */
+static pthread_mutex_t group_lock = PTHREAD_MUTEX_INITIALIZER;
+static pid_t* groups;
+static int ngroup;
 static volatile sig_atomic_t intflg = 0;
 static volatile sig_atomic_t shut_signal = 0;
 
@@ -1425,7 +1429,7 @@ static void cmd_help(char** args, int narg, vt_t* vt) {
     }
 }
 /* start shell command ---------------------------------------------------------
- * The command gets its own process group, so that end_command() reaches the
+ * The command gets its own process group, so that end_groups() reaches the
  * processes the shell starts. As a background group it would be stopped when it
  * reads the terminal, so its standard input is empty.
  * return : process id (-1:error), out: read end of the command's output
@@ -1478,29 +1482,79 @@ static int command_ended(pid_t pid, int* stat) {
     }
     return ret == pid;
 }
-/* end shell command -----------------------------------------------------------
- * SIGTERM to the process group, SIGKILL to what is left of it after EXEC_GRACE.
- * Returns when the group is empty, at the latest after 2 * EXEC_GRACE.
+/* end process groups ----------------------------------------------------------
+ * SIGTERM to the process groups, SIGKILL to what is left of them after
+ * EXEC_GRACE. Returns when all are empty, at the latest after 2 * EXEC_GRACE.
+ * The groups that ended are set to 0.
  *-----------------------------------------------------------------------------*/
-static void end_command(pid_t pid) {
+static void end_groups(pid_t* pgid, int n) {
     static const int sigs[] = {SIGTERM, SIGKILL};
-    int i, t, stat, ended = 0;
+    int i, j, t, left = n;
 
-    for (i = 0; i < 2; i++) {
-        kill(-pid, sigs[i]);
-        kill(-pid, SIGCONT); /* a stopped process takes SIGTERM when it continues */
+    for (i = 0; i < 2 && left > 0; i++) {
+        for (j = 0; j < n; j++) {
+            if (pgid[j]) {
+                kill(-pgid[j], sigs[i]);
+                kill(-pgid[j], SIGCONT); /* a stopped process takes SIGTERM when it continues */
+            }
+        }
         for (t = 0; t < EXEC_GRACE; t += 10) {
-            ended = ended || command_ended(pid, &stat);
-            if (ended && kill(-pid, 0)) {
-                return;
+            for (j = left = 0; j < n; j++) {
+                if (!pgid[j]) {
+                    continue;
+                }
+                /* the shell, and as process 1 of a container also what it started */
+                while (waitpid(-pgid[j], NULL, WNOHANG) > 0) {
+                }
+                if (kill(-pgid[j], 0) && errno == ESRCH) {
+                    pgid[j] = 0;
+                } else {
+                    left++;
+                }
+            }
+            if (!left) {
+                break;
             }
             sleepms(10);
         }
     }
-    trace(NULL, 2, "end_command: process group %d still running\n", (int)pid);
+    if (left > 0) {
+        trace(NULL, 2, "end_groups: %d process groups still running\n", left);
+    }
 }
-/* relay available output of shell command (0:end of output or closed console) */
-static int relay_output(int fd, vt_t* vt) {
+/* keep the group of an ended shell while processes of it run (cmd &) --------*/
+static void keep_group(pid_t pgid) {
+    pid_t* p;
+
+    if (kill(-pgid, 0) && errno == ESRCH) {
+        return;
+    }
+    pthread_mutex_lock(&group_lock);
+    if ((p = (pid_t*)realloc(groups, sizeof(pid_t) * (ngroup + 1)))) {
+        groups = p;
+        groups[ngroup++] = pgid;
+    }
+    pthread_mutex_unlock(&group_lock);
+}
+/* forget the kept groups that ended --------------------------------------------
+ * To be called often: the system may give the id of an ended group to another.
+ *-----------------------------------------------------------------------------*/
+static void prune_groups(void) {
+    int i, n = 0;
+
+    pthread_mutex_lock(&group_lock);
+    for (i = 0; i < ngroup; i++) {
+        if (!kill(-groups[i], 0) || errno != ESRCH) {
+            groups[n++] = groups[i];
+        }
+    }
+    ngroup = n;
+    pthread_mutex_unlock(&group_lock);
+}
+/* relay available output of shell command ----------------------------------------
+ * return : status (1:ok,0:end of output or closed console)
+ *-----------------------------------------------------------------------------*/
+static int relay_output(int fd, vt_t* vt, int gone) {
     struct timeval tv = {0, 100000};
     char buff[MAXSTR];
     fd_set rs;
@@ -1514,21 +1568,22 @@ static int relay_output(int fd, vt_t* vt) {
     if ((n = read(fd, buff, sizeof(buff))) <= 0) {
         return n < 0 && errno == EINTR;
     }
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n && !gone; i++) {
         if (!vt_putc(vt, buff[i])) {
             return 0;
         }
     }
-    return 1;
+    return !gone;
 }
 /* exec command ----------------------------------------------------------------
  * Run a shell command and show its output until it ends. A break (ctrl-C) or a
- * stop request ends the command. A client that disconnects does not: the
- * command loses its output and runs on.
+ * stop request ends the command. A client that disconnects does not: the next
+ * output is dropped, so that a long command can report its end, and output after
+ * that fails, so that an endless one (ping) does not stay.
  *-----------------------------------------------------------------------------*/
 static void cmd_exec(const char* command, vt_t* vt) {
     pid_t pid;
-    int out, stat = 0;
+    int out, stat = 0, gone = 0;
 
     if ((pid = start_command(command, &out)) < 0) {
         vt_printf(vt, "command exec error\n");
@@ -1537,7 +1592,7 @@ static void cmd_exec(const char* command, vt_t* vt) {
     while (out >= 0 || !command_ended(pid, &stat)) {
         if (out < 0) {
             sleepms(10);
-        } else if (!relay_output(out, vt)) {
+        } else if (!relay_output(out, vt, gone)) {
             close(out);
             out = -1;
         }
@@ -1546,15 +1601,13 @@ static void cmd_exec(const char* command, vt_t* vt) {
                 if (out >= 0) {
                     close(out);
                 }
-                end_command(pid);
+                end_groups(&pid, 1);
                 return;
             }
-            if (out >= 0) { /* disconnected */
-                close(out);
-                out = -1;
-            }
+            gone = 1; /* disconnected */
         }
     }
+    keep_group(pid);
     if (stat) {
         vt_printf(vt, "command exec error (%d)\n", stat);
     }
@@ -1910,7 +1963,8 @@ static void accept_sock(int ssock, con_t** con) {
  *     !command [arg...]
  *       Execute command by the operating system shell. Do not use the
  *       interactive command: its standard input is empty. To end the command,
- *       send break (ctrl-C). A command still running at shutdown is ended.
+ *       send break (ctrl-C). What still runs at shutdown is ended, also in the
+ *       background (command &).
  *
  * Notes
  *     start/stop/restart report busy while a lifecycle transition is in progress.
@@ -2032,6 +2086,7 @@ int mrtk_run(int argc, char** argv) {
     while (!intflg && !rcvcmd_shutdown_requested(cmd)) {
         /* accept remote console connection */
         accept_sock(sock, con);
+        prune_groups();
         sleepms(100);
     }
     if (intflg) {
@@ -2051,6 +2106,11 @@ int mrtk_run(int argc, char** argv) {
     for (i = 0; i < MAXCON; i++) {
         con_close(con[i]);
     }
+    prune_groups();
+    end_groups(groups, ngroup);
+    free(groups);
+    groups = NULL;
+    ngroup = 0;
     rcvcmd_close(cmd);
     rcvcmd_save_navigation(cmd);
     stat = 0;
