@@ -457,12 +457,13 @@ extern int vt_puts(vt_t* vt, const char* buff) {
  *          char   *format   I   format (same as sfprintf)
  *          ...              I   variable arguments
  * return : status (1:ok,0:error)
+ * notes  : output longer than MAXBUFF characters is cut
  *-----------------------------------------------------------------------------*/
 extern int vt_printf(vt_t* vt, const char* format, ...) {
     va_list ap;
     char buff[MAXBUFF + 1];
     va_start(ap, format);
-    vsprintf(buff, format, ap);
+    vsnprintf(buff, sizeof(buff), format, ap);
     va_end(ap);
     return vt_puts(vt, buff);
 }

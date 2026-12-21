@@ -51,6 +51,9 @@ extern int vt_getc(vt_t* vt, char* c);
 extern int vt_gets(vt_t* vt, char* buff, int n);
 extern int vt_putc(vt_t* vt, char c);
 extern int vt_puts(vt_t* vt, const char* buff);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
 extern int vt_printf(vt_t* vt, const char* format, ...);
 extern int vt_chkbrk(vt_t* vt);
 extern int vt_openlog(vt_t* vt, const char* file);
