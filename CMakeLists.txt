@@ -1322,7 +1322,9 @@ target_compile_options(utest_vt PRIVATE -std=c11)
 target_include_directories(utest_vt PRIVATE apps/rtkrcv)
 target_link_libraries(utest_vt PRIVATE mrtklib)
 add_test(NAME utest_vt COMMAND utest_vt)
-set_tests_properties(utest_vt PROPERTIES LABELS "utest" TIMEOUT 30)
+# A client that does not read: the console waits, a stop request ends the wait (#792).
+add_test(NAME utest_vt_stop COMMAND utest_vt stop)
+set_tests_properties(utest_vt utest_vt_stop PROPERTIES LABELS "utest" TIMEOUT 30)
 
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
@@ -1414,11 +1416,12 @@ add_test(NAME rtkrcv_console_reset
         $<TARGET_FILE:mrtk>)
 set_tests_properties(rtkrcv_console_reset PROPERTIES TIMEOUT 60 LABELS "utest")
 
-# mrtk run exits on SIGTERM while its local console waits for input.
+# mrtk run exits on SIGTERM whatever its local or remote console does: input,
+# a repeating display, output nobody reads, a !command (#792).
 add_test(NAME rtkrcv_console_stop
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_stop.py
         $<TARGET_FILE:mrtk>)
-set_tests_properties(rtkrcv_console_stop PROPERTIES TIMEOUT 60 LABELS "utest")
+set_tests_properties(rtkrcv_console_stop PROPERTIES TIMEOUT 120 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
