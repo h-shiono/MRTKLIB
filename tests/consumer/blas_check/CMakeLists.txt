@@ -3,15 +3,15 @@
 # succeeds when every case gives the expected result.
 #
 #   SHIM_DIR  the directory of the built stand-in libraries
-#   PKG_MISSING, PKG_WIDE, PKG_GOOD
+#   PKG_MISSING, PKG_WIDE, PKG_LAPWIDE, PKG_GOOD
 #             the CMake directories (mrtklib_DIR) of copies of the installed
 #             internal package, patched by the test driver to name as their
-#             BLAS: no such library, an ILP64 library under a neutral name,
-#             an LP64 library
+#             BLAS/LAPACK: no such library, an ILP64 library under a neutral
+#             name, an ILP64 LAPACK beside an LP64 BLAS, an LP64 library
 cmake_minimum_required(VERSION 3.15)
 project(blas_check LANGUAGES C)
 
-foreach(_v SHIM_DIR PKG_MISSING PKG_WIDE PKG_GOOD)
+foreach(_v SHIM_DIR PKG_MISSING PKG_WIDE PKG_LAPWIDE PKG_GOOD)
     if(NOT ${_v})
         message(FATAL_ERROR "blas_check: ${_v} is not set")
     endif()
@@ -53,6 +53,9 @@ shim(_none mrtkshimnone)
 shim(_obgood mrtkshimobgood)
 shim(_obwide mrtkshimobwide)
 shim(_obnothreads mrtkshimobnothreads)
+shim(_blas mrtkshimblas)
+shim(_lapgood mrtkshimlapackgood)
+shim(_lapwide mrtkshimlapackwide)
 
 _mrtklib_blas_check(_error _ilp64 "${_good}" FALSE)
 expect("LP64 library" ERROR "" ILP64 FALSE)
@@ -60,6 +63,12 @@ _mrtklib_blas_check(_error _ilp64 "${_wide}" FALSE)
 expect("ILP64 library" ERROR "does not have the LP64" ILP64 TRUE)
 _mrtklib_blas_check(_error _ilp64 "${_none}" FALSE)
 expect("library without idamax_" ERROR "did not build" ILP64 FALSE)
+_mrtklib_blas_check(_error _ilp64 "${_blas}" FALSE)
+expect("BLAS without LAPACK" ERROR "did not build" ILP64 FALSE)
+_mrtklib_blas_check(_error _ilp64 "${_lapgood};${_blas}" FALSE)
+expect("LP64 LAPACK and LP64 BLAS as two libraries" ERROR "" ILP64 FALSE)
+_mrtklib_blas_check(_error _ilp64 "${_lapwide};${_blas}" FALSE)
+expect("ILP64 LAPACK beside an LP64 BLAS" ERROR "dgetrf_ \\(LAPACK\\) read the integer" ILP64 TRUE)
 _mrtklib_blas_check(_error _ilp64 "${_obgood}" TRUE)
 expect("LP64 OpenBLAS" ERROR "" ILP64 FALSE)
 _mrtklib_blas_check(_error _ilp64 "${_obwide}" TRUE)
@@ -84,8 +93,8 @@ foreach(_c IN LISTS _cache)
     endif()
 endforeach()
 list(LENGTH _checked _n)
-if(NOT _n EQUAL 2)
-    set(_errors "${_errors}\n${_n} passed checks in the cache (${_checked}), expected 2")
+if(NOT _n EQUAL 3)
+    set(_errors "${_errors}\n${_n} passed checks in the cache (${_checked}), expected 3")
 endif()
 
 # Through find_package: the package's own diagnostics. QUIET, and the
@@ -109,6 +118,12 @@ if(_found OR NOT _message MATCHES "does not have the LP64")
     set(_errors "${_errors}\npkg-wide: found '${_found}', message '${_message}'")
 else()
     message(STATUS "blas_check: package with an ILP64 library: as expected")
+endif()
+find_patched(_found _message ${PKG_LAPWIDE})
+if(_found OR NOT _message MATCHES "dgetrf_ \\(LAPACK\\) read the integer")
+    set(_errors "${_errors}\npkg-lapwide: found '${_found}', message '${_message}'")
+else()
+    message(STATUS "blas_check: package with an ILP64 LAPACK beside an LP64 BLAS: as expected")
 endif()
 if(TARGET mrtklib::lapack OR TARGET mrtklib::mrtklib)
     set(_errors "${_errors}\na package that was not found defined targets")

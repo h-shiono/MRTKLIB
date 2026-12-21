@@ -1,4 +1,4 @@
-# Stand-in BLAS libraries for the consumer_package_blas_check test.
+# Stand-in BLAS/LAPACK libraries for the consumer_package_blas_check test.
 cmake_minimum_required(VERSION 3.15)
 project(blas_shims LANGUAGES C)
 
@@ -21,3 +21,8 @@ shim(mrtkshimnone SHIM_NO_IDAMAX)
 shim(mrtkshimobgood "SHIM_OPENBLAS=\"OpenBLAS 0.3 NO_AFFINITY shim MAX_THREADS=4\"")
 shim(mrtkshimobwide "SHIM_OPENBLAS=\"OpenBLAS 0.3 USE64BITINT NO_AFFINITY shim MAX_THREADS=4\"")
 shim(mrtkshimobnothreads "SHIM_OPENBLAS=\"OpenBLAS 0.3 NO_AFFINITY shim MAX_THREADS=4\"" SHIM_NO_THREADS)
+# A LAPACK and a BLAS as separate libraries, as a Linux distribution ships
+# them: the BLAS alone (no dgetrf_), and a LAPACK alone, LP64 or ILP64.
+shim(mrtkshimblas SHIM_NO_DGETRF)
+shim(mrtkshimlapackgood SHIM_NO_IDAMAX)
+shim(mrtkshimlapackwide SHIM_NO_IDAMAX SHIM_LAPACK_ILP64)

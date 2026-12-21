@@ -84,7 +84,8 @@ function(_mrtklib_blas_resolve out_link out_error)
 endfunction()
 
 # Builds and runs a program against <link> that tells LP64 from ILP64 by
-# calling idamax_. With <openblas> true it also links openblas_get_config and
+# calling idamax_ (BLAS) and dgetrf_ (LAPACK): a LAPACK and a BLAS found as
+# two libraries are checked one by one. With <openblas> true it also links openblas_get_config and
 # openblas_set_num_threads (the deterministic build calls the latter) and
 # rejects a configuration string with USE64BITINT. <out_error> is empty when
 # the check passed or could not run (cross-compiling, big-endian target, no
@@ -117,7 +118,9 @@ function(_mrtklib_blas_check out_error out_ilp64 link openblas)
     endif()
     # A passed check is remembered for these libraries, in the cache of the
     # project that runs it.
-    string(MD5 _key "${link}|${openblas}")
+    # The version of the test program is part of the key: a check passed by
+    # an earlier program does not count for this one.
+    string(MD5 _key "2|${link}|${openblas}")
     if(MRTKLIB_BLAS_CHECKED_${_key})
         return()
     endif()
@@ -130,6 +133,16 @@ function(_mrtklib_blas_check out_error out_ilp64 link openblas)
 extern "C" {
 #endif
 int idamax_(const int* n, const double* x, const int* incx);
+void dgetrf_(const int* m, const int* n, double* a, const int* lda, int* ipiv, int* info);
+/* An ILP64 LAPACK reports the negative row count it reads through xerbla_,
+ * whose reference version prints and stops the program. Where the program's
+ * own definition takes its place (ELF), dgetrf_ returns instead. */
+void xerbla_(const char* name, const int* info, int len) {
+    (void)name;
+    (void)info;
+    (void)len;
+    printf("xerbla\n");
+}
 #ifdef MRTKLIB_CHECK_OPENBLAS
 char* openblas_get_config(void);
 void openblas_set_num_threads(int num_threads);
@@ -143,8 +156,10 @@ int main(void) {
     /* An LP64 library reads n = 2 and returns 2, the index of 5.0. An ILP64
      * one reads both ints of n as one 64-bit integer, which is negative,
      * and returns 0 without reading x. */
-    union mrtklib_check_pair n, incx;
+    union mrtklib_check_pair n, incx, m, n2, lda, info;
+    union { double align; int v[4]; } ipiv;
     double x[2] = {1.0, 5.0};
+    double a[4] = {4.0, 1.0, 1.0, 3.0};
     int i;
     n.v[0] = 2;
     n.v[1] = -1;
@@ -152,11 +167,24 @@ int main(void) {
     incx.v[1] = 0;
     i = idamax_(n.v, x, incx.v);
     printf("idamax=%d\n", i);
+    /* The same for LAPACK: an LP64 dgetrf_ reads m = 2 and factors the 2x2
+     * matrix (info 0); an ILP64 one reads a negative m and returns info -1,
+     * of which the low int is read here. */
+    m.v[0] = 2;
+    m.v[1] = -1;
+    n2.v[0] = 2;
+    n2.v[1] = 0;
+    lda.v[0] = 2;
+    lda.v[1] = 0;
+    info.v[0] = 99;
+    info.v[1] = 0;
+    dgetrf_(m.v, n2.v, a, lda.v, ipiv.v, info.v);
+    printf("dgetrf=%d\n", info.v[0]);
 #ifdef MRTKLIB_CHECK_OPENBLAS
     openblas_set_num_threads(1);
     printf("openblas_get_config=%s\n", openblas_get_config());
 #endif
-    return i == 2 ? 0 : 1;
+    return i == 2 && info.v[0] == 0 ? 0 : 1;
 }
 ]=])
     set(_defs "")
@@ -183,9 +211,9 @@ int main(void) {
             math(EXPR _from "${_len} - 2000")
             string(SUBSTRING "${_compile_out}" ${_from} -1 _compile_out)
         endif()
-        set(_what "idamax_")
+        set(_what "idamax_ and dgetrf_")
         if(openblas)
-            set(_what "idamax_, openblas_get_config and openblas_set_num_threads")
+            set(_what "idamax_, dgetrf_, openblas_get_config and openblas_set_num_threads")
         endif()
         string(CONCAT _msg "a test program calling ${_what} did not build with "
             "${_link_text}:\n${_compile_out}")
@@ -201,8 +229,17 @@ int main(void) {
     if(_run_out MATCHES "idamax=0")
         string(CONCAT _msg
             "${_link_text} does not have the LP64 (32-bit integer) interface MRTKLIB "
-            "was built for: idamax_ read the integer arguments as 64-bit (ILP64). "
+            "was built for: idamax_ (BLAS) read the integer arguments as 64-bit (ILP64). "
             "Output: ${_run_out}")
+        set(${out_error} "${_msg}" PARENT_SCOPE)
+        set(${out_ilp64} TRUE PARENT_SCOPE)
+        return()
+    endif()
+    if(_run_out MATCHES "dgetrf=-1")
+        string(CONCAT _msg
+            "${_link_text} does not have the LP64 (32-bit integer) interface MRTKLIB "
+            "was built for: dgetrf_ (LAPACK) read the integer arguments as 64-bit "
+            "(ILP64). Output: ${_run_out}")
         set(${out_error} "${_msg}" PARENT_SCOPE)
         set(${out_ilp64} TRUE PARENT_SCOPE)
         return()
@@ -215,7 +252,7 @@ int main(void) {
         set(${out_ilp64} TRUE PARENT_SCOPE)
         return()
     endif()
-    if(NOT _run EQUAL 0 OR NOT _run_out MATCHES "idamax=2")
+    if(NOT _run EQUAL 0 OR NOT _run_out MATCHES "idamax=2" OR NOT _run_out MATCHES "dgetrf=0")
         string(CONCAT _msg "a test program built with ${_link_text} gave an unexpected "
             "result (exit ${_run}): ${_run_out}")
         set(${out_error} "${_msg}" PARENT_SCOPE)
