@@ -60,6 +60,47 @@
 #define C_DONT (char)254  /* telnet option negotiation */
 #define C_IAC (char)255   /* telnet interpret as command */
 
+#define WAIT_SLICE 100 /* longest wait between checks of the stop request (ms) */
+
+/* stop request of console ---------------------------------------------------*/
+static int stop_level(const vt_t* vt) { return vt->stop ? atomic_load(vt->stop) : VT_RUN; }
+
+/* write to console ------------------------------------------------------------
+ * The descriptor does not block (vt_open()), so a terminal or client that does
+ * not read is waited for here, where a stop request ends the wait. select()
+ * and not poll(): on macOS poll() returns POLLNVAL for /dev/tty.
+ *-----------------------------------------------------------------------------*/
+static int write_out(vt_t* vt, const char* buff, int n) {
+    struct timeval tv;
+    fd_set ws;
+    ssize_t nw;
+
+    while (n > 0) {
+        if (stop_level(vt) >= VT_STOP) {
+            return 0;
+        }
+        if ((nw = write(vt->out, buff, n)) > 0) {
+            buff += nw;
+            n -= (int)nw;
+            continue;
+        }
+        if (nw < 0 && errno == EINTR) {
+            continue;
+        }
+        if (nw == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) || stop_level(vt) >= VT_NOWAIT) {
+            return 0;
+        }
+        FD_ZERO(&ws);
+        FD_SET(vt->out, &ws);
+        tv.tv_sec = 0;
+        tv.tv_usec = WAIT_SLICE * 1000;
+        if (select(vt->out + 1, NULL, &ws, NULL, &tv) < 0 && errno != EINTR) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* open virtual console --------------------------------------------------------
  * open virtual console
  * args   : vt_t   *vt       I   virtual console
@@ -71,7 +112,7 @@ extern vt_t* vt_open(int sock, const char* dev) {
     const char mode[] = {C_IAC, C_WILL, C_SUPPGA, C_IAC, C_WILL, C_ECHO};
     struct termios tio = {0};
     vt_t* vt;
-    int i;
+    int i, flags;
 
     trace(NULL, 3, "vt_open: sock=%d dev=%s\n", sock, dev);
 
@@ -102,6 +143,10 @@ extern vt_t* vt_open(int sock, const char* dev) {
             return NULL;
         }
     }
+    /* see write_out(); the flag stays with this open of the device */
+    if ((flags = fcntl(vt->out, F_GETFL)) >= 0) {
+        fcntl(vt->out, F_SETFL, flags | O_NONBLOCK);
+    }
     vt->state = 1;
     return vt;
 }
@@ -115,6 +160,11 @@ extern void vt_close(vt_t* vt) {
 
     trace(NULL, 3, "vt_close:\n");
 
+    /* Drop what the terminal has not read. The exit of a session leader would
+     * wait for it (macOS), after everything here has ended. */
+    if (!vt->type && vt_stopped(vt)) {
+        tcflush(vt->out, TCOFLUSH);
+    }
     /* restore terminal mode */
     if (!vt->type) {
         tcsetattr(vt->in, TCSANOW, &vt->tio);
@@ -142,7 +192,7 @@ static int clear_buff(vt_t* vt) {
         *p++ = '\b';
     }
     vt->n = vt->nesc = vt->cur = 0;
-    return write(vt->out, buff, p - buff) == p - buff;
+    return write_out(vt, buff, (int)(p - buff));
 }
 /* refresh line buffer -------------------------------------------------------*/
 static int ref_buff(vt_t* vt) {
@@ -155,14 +205,14 @@ static int ref_buff(vt_t* vt) {
     for (; i >= vt->cur; i--) {
         *p++ = '\b';
     }
-    return write(vt->out, buff, p - buff) == p - buff;
+    return write_out(vt, buff, (int)(p - buff));
 }
 /* move cursor right ---------------------------------------------------------*/
 static int right_cur(vt_t* vt) {
     if (vt->cur >= vt->n) {
         return 1;
     }
-    if (write(vt->out, vt->buff + vt->cur, 1) < 1) {
+    if (!write_out(vt, vt->buff + vt->cur, 1)) {
         return 0;
     }
     vt->cur++;
@@ -174,7 +224,7 @@ static int left_cur(vt_t* vt) {
         return 1;
     }
     vt->cur--;
-    return write(vt->out, "\b", 1) == 1;
+    return write_out(vt, "\b", 1);
 }
 /* delete character before cursor --------------------------------------------*/
 static int del_cur(vt_t* vt) {
@@ -198,7 +248,7 @@ static int ins_cur(vt_t* vt, char c) {
         vt->buff[i] = vt->buff[i - 1];
     }
     vt->buff[vt->cur++] = c;
-    if (write(vt->out, vt->blind ? "*" : &c, 1) < 1) {
+    if (!write_out(vt, vt->blind ? "*" : &c, 1)) {
         return 0;
     }
     return ref_buff(vt);
@@ -261,7 +311,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[2] == C_ECHO || vt->esc[2] == C_SUPPGA ? C_DO : C_DONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (!write_out(vt, msg, 3)) {
             return 0;
         }
     } else if (vt->esc[1] == C_DO) { /* option negotiation */
@@ -270,7 +320,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[2] == C_ECHO || vt->esc[2] == C_SUPPGA ? C_WILL : C_WONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (!write_out(vt, msg, 3)) {
             return 0;
         }
     } else if (vt->esc[1] == C_WONT || vt->esc[1] == C_DONT) { /* option negotiation */
@@ -279,7 +329,7 @@ static int seq_telnet(vt_t* vt) {
         }
         msg[1] = vt->esc[1] == C_WONT ? C_DONT : C_WONT;
         msg[2] = vt->esc[2];
-        if (write(vt->out, msg, 3) < 3) {
+        if (!write_out(vt, msg, 3)) {
             return 0;
         }
     } else if (vt->esc[1] == C_BRK || vt->esc[1] == C_IP) { /* break or interrupt */
@@ -324,12 +374,13 @@ static int seq_esc(vt_t* vt) {
 extern int vt_getc(vt_t* vt, char* c) {
     struct timeval tv = {0, 1000}; /* timeout (us) */
     fd_set rs;
+    ssize_t n;
     int stat;
 
     *c = '\0';
 
     /* a stop leaves vt->state to the console thread: confwrite() takes 0 as consent to overwrite */
-    if (!vt || !vt->state || (vt->stop && atomic_load(vt->stop))) {
+    if (!vt || !vt->state || vt_stopped(vt)) {
         return 0;
     }
 
@@ -339,8 +390,11 @@ extern int vt_getc(vt_t* vt, char* c) {
     if (!(stat = select(vt->in + 1, &rs, NULL, NULL, &tv))) {
         return 1; /* no data */
     }
-    if (stat < 0 || read(vt->in, c, 1) != 1) {
+    if (stat < 0) {
         return 0; /* error */
+    }
+    if ((n = read(vt->in, c, 1)) != 1) {
+        return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK); /* no data or error */
     }
 
     if ((vt->type && *c == C_IAC) || *c == C_ESC) { /* escape or telnet */
@@ -422,7 +476,7 @@ static int vt_putchar(vt_t* vt, char c) {
     if (vt->logfp) {
         fwrite(&c, 1, 1, vt->logfp);
     }
-    return write(vt->out, &c, 1) == 1;
+    return write_out(vt, &c, 1);
 }
 /* put character to console ----------------------------------------------------
  * put a character to virtual console
@@ -456,7 +510,7 @@ extern int vt_puts(vt_t* vt, const char* buff) {
  * args   : vt_t   *vt       I   virtual console
  *          char   *format   I   format (same as sfprintf)
  *          ...              I   variable arguments
- * return : status (1:ok,0:error)
+ * return : status (1:ok,0:error or stop requested)
  * notes  : output longer than MAXBUFF characters is cut
  *-----------------------------------------------------------------------------*/
 extern int vt_printf(vt_t* vt, const char* format, ...) {
@@ -466,6 +520,24 @@ extern int vt_printf(vt_t* vt, const char* format, ...) {
     vsnprintf(buff, sizeof(buff), format, ap);
     va_end(ap);
     return vt_puts(vt, buff);
+}
+/* check stop request of console -----------------------------------------------
+ * check whether another thread requested the console to stop
+ * args   : vt_t   *vt       I   virtual console
+ * return : status (1:stop requested,0:not requested)
+ *-----------------------------------------------------------------------------*/
+extern int vt_stopped(const vt_t* vt) { return stop_level(vt) >= VT_STOP; }
+
+/* wait on console -------------------------------------------------------------
+ * wait for a time, or until the console is requested to stop
+ * args   : vt_t   *vt       I   virtual console
+ *          int    ms        I   time to wait (ms)
+ * return : none
+ *-----------------------------------------------------------------------------*/
+extern void vt_sleep(const vt_t* vt, int ms) {
+    for (; ms > 0 && !vt_stopped(vt); ms -= WAIT_SLICE) {
+        sleepms(ms < WAIT_SLICE ? ms : WAIT_SLICE);
+    }
 }
 /* check break on console ------------------------------------------------------
  * check break on virtual console

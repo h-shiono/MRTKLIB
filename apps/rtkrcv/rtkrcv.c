@@ -67,6 +67,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/select.h>
@@ -74,6 +75,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "mrtklib/mrtk_cli.h"
@@ -96,6 +98,8 @@
 #define OPTSFILE "rtkrcv.conf"              /* default config file */
 #define TRACEFILE "rtkrcv_%Y%m%d%h%M.trace" /* debug trace file */
 
+#define EXEC_GRACE 2000 /* time for a !command to end after SIGTERM (ms) */
+
 #define ESC_CLEAR "\033[H\033[2J" /* ansi/vt100 escape: erase screen */
 #define ESC_RESET "\033[0m"       /* ansi/vt100: reset attribute */
 #define ESC_BOLD "\033[1m"        /* ansi/vt100: bold */
@@ -106,19 +110,21 @@
 
 typedef struct {              /* console type */
     atomic_int state;         /* state (0:stop,1:run); read by main to reclaim the slot */
-    atomic_int stop;          /* stop request from main; also ends input waits in vt */
+    atomic_int stop;          /* stop request from main (VT_???), also ends the waits in vt */
     vt_t* vt;                 /* virtual terminal */
     pthread_t thread;         /* console thread */
     uint64_t solution_cursor; /* last solution read boundary */
 } con_t;
 
-/* function prototypes -------------------------------------------------------*/
-extern FILE* popen(const char*, const char*);
-extern int pclose(FILE*);
+extern char** environ;
 
 /* global variables ----------------------------------------------------------*/
 static rcvcmd_t* cmd; /* command layer instance */
 static atomic_int cancel_confirmation;
+/* process groups of !commands whose shell ended before the processes it started */
+static pthread_mutex_t group_lock = PTHREAD_MUTEX_INITIALIZER;
+static pid_t* groups;
+static int ngroup;
 static volatile sig_atomic_t intflg = 0;
 static volatile sig_atomic_t shut_signal = 0;
 
@@ -213,7 +219,7 @@ static void printver(void) {
 /* Record the request before releasing a start waiting for console input. */
 static void request_shutdown(void) {
     rcvcmd_request_shutdown(cmd);
-    atomic_store(&cancel_confirmation, 1);
+    atomic_store(&cancel_confirmation, VT_STOP);
 }
 /* external stop signal ------------------------------------------------------*/
 static void sigshut(int sig) {
@@ -1074,7 +1080,7 @@ static void cmd_solution(char** args, int narg, con_t* con) {
             prsolution(vt, solution);
         }
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             break;
         }
@@ -1097,7 +1103,7 @@ static void cmd_status(char** args, int narg, vt_t* vt) {
         }
         prstatus(vt);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1125,7 +1131,7 @@ static void cmd_satellite(char** args, int narg, vt_t* vt) {
         }
         prsatellite(vt, sys, nf);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1153,7 +1159,7 @@ static void cmd_observ(char** args, int narg, vt_t* vt) {
         }
         probserv(vt, sys, nf);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1179,7 +1185,7 @@ static void cmd_navidata(char** args, int narg, vt_t* vt) {
         }
         prnavidata(vt, sys);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1213,7 +1219,7 @@ static void cmd_stream(char** args, int narg, vt_t* vt) {
         }
         prstream(vt);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1236,7 +1242,7 @@ static void cmd_ssr(char** args, int narg, vt_t* vt) {
         }
         prssr(vt);
         if (cycle > 0) {
-            sleepms(cycle);
+            vt_sleep(vt, cycle);
         } else {
             return;
         }
@@ -1422,26 +1428,189 @@ static void cmd_help(char** args, int narg, vt_t* vt) {
         vt_printf(vt, "unknown help: %s\n", args[1]);
     }
 }
-/* exec command --------------------------------------------------------------*/
-static int cmd_exec(const char* command, vt_t* vt) {
-    FILE* fp;
-    int ret;
-    char buff[MAXSTR];
+/* start shell command ---------------------------------------------------------
+ * The command gets its own process group, so that end_groups() reaches the
+ * processes the shell starts. As a background group it would be stopped when it
+ * reads the terminal, so its standard input is empty.
+ * return : process id (-1:error), out: read end of the command's output
+ *-----------------------------------------------------------------------------*/
+static pid_t start_command(const char* command, int* out) {
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    char* argv[] = {"sh", "-c", (char*)command, NULL};
+    pid_t pid = -1;
+    int fd[2], i, err;
 
-    if (!(fp = popen(command, "r"))) {
-        vt_printf(vt, "command exec error\n");
+    if (pipe(fd)) {
         return -1;
     }
-    while (!vt_chkbrk(vt)) {
-        if (!fgets(buff, sizeof(buff), fp)) {
-            break;
+    for (i = 0; i < 2; i++) {
+        fcntl(fd[i], F_SETFD, FD_CLOEXEC);
+    }
+    if (posix_spawn_file_actions_init(&actions)) {
+        close(fd[0]);
+        close(fd[1]);
+        return -1;
+    }
+    if (posix_spawnattr_init(&attr)) {
+        posix_spawn_file_actions_destroy(&actions);
+        close(fd[0]);
+        close(fd[1]);
+        return -1;
+    }
+    err = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) ||
+          posix_spawn_file_actions_adddup2(&actions, fd[1], STDOUT_FILENO) || posix_spawnattr_setpgroup(&attr, 0) ||
+          posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) ||
+          posix_spawn(&pid, "/bin/sh", &actions, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fd[1]);
+    if (err) {
+        close(fd[0]);
+        return -1;
+    }
+    *out = fd[0];
+    return pid;
+}
+/* check end of shell command (1:ended, its status in stat; 0:running) --------*/
+static int command_ended(pid_t pid, int* stat) {
+    pid_t ret = waitpid(pid, stat, WNOHANG);
+
+    if (ret < 0 && errno != EINTR) {
+        *stat = -1;
+        return 1;
+    }
+    return ret == pid;
+}
+/* end process groups ----------------------------------------------------------
+ * SIGTERM to the process groups, SIGKILL to what is left of them after
+ * EXEC_GRACE. Returns when all are empty, at the latest after 2 * EXEC_GRACE.
+ * The groups that ended are set to 0.
+ *-----------------------------------------------------------------------------*/
+static void end_groups(pid_t* pgid, int n) {
+    static const int sigs[] = {SIGTERM, SIGKILL};
+    int i, j, t, left = n;
+
+    for (i = 0; i < 2 && left > 0; i++) {
+        for (j = 0; j < n; j++) {
+            if (pgid[j]) {
+                kill(-pgid[j], sigs[i]);
+                kill(-pgid[j], SIGCONT); /* a stopped process takes SIGTERM when it continues */
+            }
         }
-        vt_puts(vt, buff);
+        for (t = 0; t < EXEC_GRACE; t += 10) {
+            for (j = left = 0; j < n; j++) {
+                if (!pgid[j]) {
+                    continue;
+                }
+                /* the shell, and as process 1 of a container also what it started */
+                while (waitpid(-pgid[j], NULL, WNOHANG) > 0) {
+                }
+                if (kill(-pgid[j], 0) && errno == ESRCH) {
+                    pgid[j] = 0;
+                } else {
+                    left++;
+                }
+            }
+            if (!left) {
+                break;
+            }
+            sleepms(10);
+        }
     }
-    if ((ret = pclose(fp))) {
-        vt_printf(vt, "command exec error (%d)\n", ret);
+    if (left > 0) {
+        trace(NULL, 2, "end_groups: %d process groups still running\n", left);
     }
-    return ret;
+}
+/* keep the group of an ended shell while processes of it run (cmd &) --------*/
+static void keep_group(pid_t pgid) {
+    pid_t* p;
+
+    if (kill(-pgid, 0) && errno == ESRCH) {
+        return;
+    }
+    pthread_mutex_lock(&group_lock);
+    if ((p = (pid_t*)realloc(groups, sizeof(pid_t) * (ngroup + 1)))) {
+        groups = p;
+        groups[ngroup++] = pgid;
+    }
+    pthread_mutex_unlock(&group_lock);
+}
+/* forget the kept groups that ended --------------------------------------------
+ * To be called often: the system may give the id of an ended group to another.
+ *-----------------------------------------------------------------------------*/
+static void prune_groups(void) {
+    int i, n = 0;
+
+    pthread_mutex_lock(&group_lock);
+    for (i = 0; i < ngroup; i++) {
+        if (!kill(-groups[i], 0) || errno != ESRCH) {
+            groups[n++] = groups[i];
+        }
+    }
+    ngroup = n;
+    pthread_mutex_unlock(&group_lock);
+}
+/* relay available output of shell command ----------------------------------------
+ * return : status (1:ok,0:end of output or closed console)
+ *-----------------------------------------------------------------------------*/
+static int relay_output(int fd, vt_t* vt, int gone) {
+    struct timeval tv = {0, 100000};
+    char buff[MAXSTR];
+    fd_set rs;
+    ssize_t i, n;
+
+    FD_ZERO(&rs);
+    FD_SET(fd, &rs);
+    if (select(fd + 1, &rs, NULL, NULL, &tv) <= 0) {
+        return 1;
+    }
+    if ((n = read(fd, buff, sizeof(buff))) <= 0) {
+        return n < 0 && errno == EINTR;
+    }
+    for (i = 0; i < n && !gone; i++) {
+        if (!vt_putc(vt, buff[i])) {
+            return 0;
+        }
+    }
+    return !gone;
+}
+/* exec command ----------------------------------------------------------------
+ * Run a shell command and show its output until it ends. A break (ctrl-C) or a
+ * stop request ends the command. A client that disconnects does not: the next
+ * output is dropped, so that a long command can report its end, and output after
+ * that fails, so that an endless one (ping) does not stay.
+ *-----------------------------------------------------------------------------*/
+static void cmd_exec(const char* command, vt_t* vt) {
+    pid_t pid;
+    int out, stat = 0, gone = 0;
+
+    if ((pid = start_command(command, &out)) < 0) {
+        vt_printf(vt, "command exec error\n");
+        return;
+    }
+    while (out >= 0 || !command_ended(pid, &stat)) {
+        if (out < 0) {
+            sleepms(10);
+        } else if (!relay_output(out, vt, gone)) {
+            close(out);
+            out = -1;
+        }
+        if (vt_chkbrk(vt)) {
+            if (vt->brk || vt_stopped(vt)) {
+                if (out >= 0) {
+                    close(out);
+                }
+                end_groups(&pid, 1);
+                return;
+            }
+            gone = 1; /* disconnected */
+        }
+    }
+    keep_group(pid);
+    if (stat) {
+        vt_printf(vt, "command exec error (%d)\n", stat);
+    }
 }
 /* console thread ------------------------------------------------------------*/
 static void* con_thread(void* arg) {
@@ -1462,7 +1631,7 @@ static void* con_thread(void* arg) {
         atomic_store(&con->state, 0);
         return 0;
     }
-    while (atomic_load(&con->state) && !atomic_load(&con->stop)) {
+    while (atomic_load(&con->state) && !vt_stopped(con->vt)) {
         /* output prompt */
         if (!vt_puts(con->vt, CMDPROMPT)) {
             break;
@@ -1554,8 +1723,7 @@ static void* con_thread(void* arg) {
             case 19: /* shutdown */
                 if (!strcmp(args[0], "shutdown")) {
                     /* Record after the reply has had time to reach the client:
-                     * main does not wait for console threads once it sees the
-                     * request (same order as the former intflg). */
+                     * main stops the consoles once it sees the request. */
                     vt_printf(con->vt, "rtk server shutdown ...\n");
                     sleepms(1000);
                     atomic_store(&con->state, 0);
@@ -1586,7 +1754,7 @@ static con_t* con_open(vt_t* vt) {
     /* start console thread */
     con->solution_cursor = rcvcmd_last_seq(cmd);
     atomic_init(&con->state, 1);
-    atomic_init(&con->stop, 0);
+    atomic_init(&con->stop, VT_RUN);
     con->vt->stop = &con->stop; /* con outlives the vt: con_close() joins before free */
     if (pthread_create(&con->thread, NULL, con_thread, con)) {
         vt->stop = NULL; /* the caller closes the vt */
@@ -1595,6 +1763,15 @@ static con_t* con_open(vt_t* vt) {
     }
     return con;
 }
+/* request all consoles to stop (VT_NOWAIT or VT_STOP) -----------------------*/
+static void stop_consoles(con_t** con, int level) {
+    int i;
+    for (i = 0; i < MAXCON; i++) {
+        if (con[i]) {
+            atomic_store(&con[i]->stop, level);
+        }
+    }
+}
 /* close console -------------------------------------------------------------*/
 static void con_close(con_t* con) {
     trace(NULL, 3, "con_close:\n");
@@ -1602,7 +1779,7 @@ static void con_close(con_t* con) {
     if (!con) {
         return;
     }
-    atomic_store(&con->stop, 1);
+    atomic_store(&con->stop, VT_STOP);
     pthread_join(con->thread, NULL);
     free(con);
 }
@@ -1785,7 +1962,9 @@ static void accept_sock(int ssock, con_t** con) {
  *
  *     !command [arg...]
  *       Execute command by the operating system shell. Do not use the
- *       interactive command.
+ *       interactive command: its standard input is empty. To end the command,
+ *       send break (ctrl-C). What still runs at shutdown is ended, also in the
+ *       background (command &).
  *
  * Notes
  *     start/stop/restart report busy while a lifecycle transition is in progress.
@@ -1799,7 +1978,7 @@ static void accept_sock(int ssock, con_t** con) {
 int mrtk_run(int argc, char** argv) {
     con_t* con[MAXCON] = {0};
     vt_t* vt;
-    int i, start = 0, port = 0, outstat = 0, trace_level = 0, sock = 0, moniport = 0;
+    int i, stat = -1, start = 0, port = 0, outstat = 0, trace_level = 0, sock = 0, moniport = 0;
     char *dev = "", file[MAXSTR] = "";
     double ee[] = {2000, 12, 31, 23, 59, 59};
     char staname[32] = "", password[MAXSTR] = "admin";
@@ -1807,7 +1986,7 @@ int mrtk_run(int argc, char** argv) {
 
     mrtk_ctx_t* ctx;
 
-    atomic_store(&cancel_confirmation, 0);
+    atomic_store(&cancel_confirmation, VT_RUN);
 
     /* translate --long flags to their -short aliases before parsing */
     mrtk_normalize_args(argc, argv, opt_aliases);
@@ -1907,6 +2086,7 @@ int mrtk_run(int argc, char** argv) {
     while (!intflg && !rcvcmd_shutdown_requested(cmd)) {
         /* accept remote console connection */
         accept_sock(sock, con);
+        prune_groups();
         sleepms(100);
     }
     if (intflg) {
@@ -1914,34 +2094,37 @@ int mrtk_run(int argc, char** argv) {
     }
     request_shutdown();
     if (port) {
-        /* Remote sessions stay open until process exit. */
         close(sock);
-    } else {
-        atomic_store(&con[0]->stop, 1);
     }
-    /* Stop the server before joining the local console, which may be blocked
-     * writing to its terminal or running a !command. */
+    /* The server stops before the console threads are joined. A transition in
+     * progress finishes first, and a remote console is still answered until
+     * then, but the console that runs it must not wait for a client that does
+     * not read. */
+    stop_consoles(con, port ? VT_NOWAIT : VT_STOP);
     rcvcmd_shutdown(cmd, &process_io);
-    if (!port) {
-        con_close(con[0]);
+    stop_consoles(con, VT_STOP);
+    for (i = 0; i < MAXCON; i++) {
+        con_close(con[i]);
     }
+    prune_groups();
+    end_groups(groups, ngroup);
+    free(groups);
+    groups = NULL;
+    ngroup = 0;
     rcvcmd_close(cmd);
     rcvcmd_save_navigation(cmd);
-    /* No further accept loop will join the console that issued shutdown. */
-    if (port) {
-        reap_consoles(con);
-    }
-    traceclose(ctx);
-    /* Remote consoles and stream workers may still use the server or trace.
-     * Keep their state and both contexts alive until process exit. */
-    return 0;
+    stat = 0;
 
 fail:
+    /* No console, server, collector or monitor thread is left. The download
+     * thread of an FTP/HTTP stream may be: closeftp() does not wait for it. It
+     * uses none of the server, but it writes to the trace. */
     rcvcmd_destroy(cmd);
+    cmd = NULL;
     traceclose(ctx);
     mrtk_context_free(g_mrtk_legacy_ctx);
     g_mrtk_legacy_ctx = NULL;
     g_mrtk_ctx = NULL;
     mrtk_ctx_destroy(ctx);
-    return -1;
+    return stat;
 }

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from check_rtkrcv_console_slots import CONFIG as NO_INPUT
 from check_rtkrcv_console_slots import free_port
+from check_rtkrcv_console_stop import command_exists
 
 PROMPT = "rtkrcv> "
 TIMEOUT = 10
@@ -160,12 +161,35 @@ def shutdown_during_confirmation(binary, directory):
 
 
 def shell_escape(binary, directory):
-    """The output of a !command is shown as it is, also where it looks like a printf format."""
+    """The output of a !command is shown as it is, also where it looks like a printf format.
+    A break ends the command, a disconnect does not."""
     directory.mkdir()
     lines = "100% %s%s%s\n%5000d %n\n" + "x%d" * 1000 + "\n"
     (directory / "lines.txt").write_text(lines)
     with server(binary, directory, NO_INPUT) as (process, first, other):
         assert first.run("!cat lines.txt") == lines.rstrip("\n")
+        assert first.run("!cat; echo end") == "end"  # the standard input is empty
+        assert first.run("!exit 3").startswith("command exec error (")
+        # A break ends a command that prints nothing, with the processes it started.
+        first.send("!echo pid=$$; sleep 60; echo not reached")
+        pid = int(
+            re.search(r"pid=(\d+)", first.read(lambda text: re.search(r"pid=\d+\n", text)))[1]
+        )
+        first.interrupt()
+        assert not command_exists(pid)
+        # A client that disconnects does not end it: its next output is dropped, later output
+        # fails, so that an endless command ends.
+        with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
+            Console(sock).send("!echo > entered; sleep 1; echo end && touch finished")
+            wait_for((directory / "entered").exists, "command did not start")
+        wait_for((directory / "finished").exists, "command ended with its client")
+        with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
+            console = Console(sock)
+            console.send("!echo pid=$$; while echo tick; do sleep 0.1; done")
+            pid = int(
+                re.search(r"pid=(\d+)", console.read(lambda text: re.search(r"pid=\d+\n", text)))[1]
+            )
+        wait_for(lambda: not command_exists(pid), "endless command outlived its client")
         assert "rtk server state" in other.run("status")
         process.send_signal(signal.SIGUSR2)
         assert process.wait(timeout=TIMEOUT) == 0
