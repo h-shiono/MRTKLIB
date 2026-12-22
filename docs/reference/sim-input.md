@@ -1,6 +1,6 @@
-# Simulation Input Specification (`mrtk sim`) — v0.2
+# Simulation Input Specification (`mrtk sim`) — v0.3
 
-Status: v0.2, fixed as [sim-truth.md §6](sim-truth.md#6-versioning) says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does; it refuses a configuration that asks for more.
+Status: v0.3, fixed as [sim-truth.md §6](sim-truth.md#6-versioning) says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does; it refuses a configuration that asks for more.
 
 Defines how `mrtk sim`, the network-scale observation simulator, is configured and how external inputs (fields, time series, schedules) are passed to it. The simulator injects whatever it is given; how realistic inputs are produced is outside this specification. Conventions and outputs: [Simulation Truth Specification](sim-truth.md).
 
@@ -114,7 +114,9 @@ The modes are defined in [sim-truth.md §4](sim-truth.md#4-orbit-and-clock-modes
 
 `nav`, `sp3` and `clk` are lists: the files of a key are read together, so that a period can cross a day boundary. The SP3 files name the same coordinate system in their headers; that name is the `frame` of the truth. Every file of `sp3` and of `clk` holds at least one record. Two files may hold the same epochs, as products do that overlap at a day boundary: for a satellite and an epoch that both hold, the file later in the list is used.
 
-In `final-product` mode the period lies inside the time span of the SP3 files and inside that of the clock files: no observation epoch is earlier than the first record or later than the last one. Outside that span the product would be extrapolated, and such a period is an error. The satellite quantities of an observation belong to its transmit time, a light time before the epoch: when the period starts at the first record of the clock files, the clock of the first epoch is the value of that record, held, as MRTKLIB evaluates a product just before its first record. The orbit interpolation takes 11 records, five on each side of an epoch where the product has them. Within five records of the first or the last one the records lie on one side, which is still the truth of the dataset and a poorer orbit: the simulator warns, and the files of the day before and the day after avoid it. A product with fewer than 11 orbit records is an error.
+In `final-product` mode the period lies inside the time span of the SP3 files and inside that of the clock files: no observation epoch is earlier than the first record or later than the last one. Outside that span the product would be extrapolated, and such a period is an error. The satellite quantities of an observation belong to its transmit time, a light time before the epoch, and before the first record of a product there is no truth ([sim-truth.md §4](sim-truth.md#4-orbit-and-clock-modes)): when the period starts at that record, the first epoch has no observation, and the simulator warns. The files of the day before avoid it. The orbit interpolation takes 11 records, five on each side of an epoch where the product has them. Within five records of the first or the last one the records lie on one side, which is still the truth of the dataset and a poorer orbit: the simulator warns, and the files of the day before and the day after avoid it. A product with fewer than 11 orbit records is an error.
+
+**Missing epochs.** Between two records that follow each other in the orbit or in the clock product, epochs are missing when the interval is longer than 1.5 times the shortest interval among the 11 records around (the ones that the orbit interpolation takes, and as many of the clock product). The products do not say their interval, and files of different intervals can be read together: near a change of the interval the longer one can therefore count as a gap, and a product that is regularly thinner over a long time does not. At the times between such two records no satellite has a truth ([sim-truth.md §4](sim-truth.md#4-orbit-and-clock-modes)); at the two records themselves it has one. Within five records of a gap in the orbit product (up to ten near its first and last record, where the records lie on one side) the interpolation reaches over the gap. This is still the truth of the dataset, and a slightly poorer orbit. The simulator warns of both, and generates the dataset.
 
 ### 1.5 Components and builtin models
 
@@ -228,6 +230,9 @@ Same rules as [sim-truth.md §6](sim-truth.md#6-versioning).
 
 ### Changes
 
+- v0.3 (2026-12-23). The `spec` identifier stays `sim-input-v0`.
+    - Defined: missing epochs of a product, and that no satellite has a truth between the records on the two sides of them (§1.4).
+    - Changed: an observation whose transmit time is before the first record of a product is not generated; v0.2 held the clock of that record (§1.4).
 - v0.2 (2026-12-17). The `spec` identifier stays `sim-input-v0`.
     - An omitted component table means `source = "none"` (§1.5).
     - Builtin models and the parameter keys each one accepts are defined for `rcv_clock`, the code and phase biases and `noise`; every other key stays an error (§1.5).

@@ -18,7 +18,9 @@ Checks
             JSON text
   tables    rows are sorted; a table with a rate has the rows from the last
             grid epoch before the first observation epoch to the first one at
-            or after the last; the satellite code biases satisfy the clock
+            or after the last, except that the satellite tables have none
+            between the two times of a --no-truth; the satellite code biases
+            satisfy the clock
             datum; d_clk_m and d_radial, d_along, d_cross are truth minus
             broadcast as defined, computed from the other columns
   arcs      the epochs with an observation in each RINEX file are the arcs of
@@ -74,7 +76,7 @@ DEFAULTS = {
 # (docs/reference/sim-input.md section 1.6)
 FILE_KEYS = ("stations.file", "orbit_clock.nav", "orbit_clock.sp3", "orbit_clock.clk")
 INTEGER_KEYS = ("seed",)
-SPEC_VERSION = "0.2"
+SPEC_VERSION = "0.3"
 
 # Elevations within this of the mask are not judged (rad). The simulator takes
 # the line of sight of geodist(), to the satellite position without the Earth
@@ -440,6 +442,14 @@ def main():
     ap.add_argument(
         "--unobserved", action="append", default=[], help="satellite without any observation"
     )
+    ap.add_argument(
+        "--no-truth",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("FROM", "TO"),
+        help="no satellite has a truth, and so no row, between these two times",
+    )
     args = ap.parse_args()
 
     with open(os.path.join(args.dataset, "manifest.json"), encoding="utf-8") as fp:
@@ -489,11 +499,12 @@ def main():
         first = -(-k0 * interval // rate) * rate - rate
         last = -(-(k1 - 1) * interval // rate) * rate
         got = sorted({epochs.ms(r["epoch"]) for r in tab[name]})
-        if got != list(range(first, last + 1, rate)):
+        gaps = [] if name == "rcv_bias" else [[epochs.ms(t) for t in gap] for gap in args.no_truth]
+        want = [t for t in range(first, last + 1, rate) if not any(t1 < t < t2 for t1, t2 in gaps)]
+        if got != want:
             fail(
-                "{}.csv: rows from {} to {} ms of the period, expected {} to {} every {} ms".format(
-                    name, got[0], got[-1], first, last, rate
-                )
+                "{}.csv: {} epochs from {} to {} ms of the period, expected {} from {} to {} every "
+                "{} ms".format(name, len(got), got[0], got[-1], len(want), want[0], want[-1], rate)
             )
 
     # --- satellite tables

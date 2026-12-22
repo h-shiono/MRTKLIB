@@ -25,7 +25,7 @@
 
 #define SIM_SPEC_INPUT "sim-input-v0" /* identifier of the input specification */
 #define SIM_SPEC_TRUTH "sim-truth-v0" /* identifier of the truth specification */
-#define SIM_SPEC_VERSION "0.2"        /* version of the specifications that this program follows */
+#define SIM_SPEC_VERSION "0.3"        /* version of the specifications that this program follows */
 
 #define SIM_MAXPATH 1024                   /* max length of a file path, terminator included */
 #define SIM_MAXFILE 16                     /* max number of files of one orbit/clock key */
@@ -473,6 +473,10 @@ const eph_t* sim_current_brdc(const nav_t* nav, gtime_t teph, int sat);
 
 /**
  * @brief True satellite position, velocity and clock at a GPST time.
+ *
+ * In mode `final-product` there is no truth outside the records of the products
+ * nor between two of them with missing epochs between them.
+ *
  * @param[in]  cfg   configuration (orbit and clock mode)
  * @param[in]  nav   navigation data
  * @param[in]  time  time (GPST)

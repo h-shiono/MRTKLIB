@@ -422,7 +422,7 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 
 ### mrtk sim
 
-Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.2, and the command is built in stages: it does not implement all of them yet.
+Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.3, and the command is built in stages: it does not implement all of them yet.
 
 ```bash
 mrtk sim [options] <sim.toml>
@@ -441,7 +441,7 @@ Everything else is in the configuration file. Relative paths in it are resolved 
 What this version does:
 
 - GPS, signals `L1C` and `L2W`, code and carrier phase.
-- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself).
+- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself). Where a product misses epochs, no satellite is observed between the records on the two sides of the gap, nor before the first record of a product, and the command warns.
 - Builtin models of the receiver clock, of the satellite and receiver code and phase biases and of the noise, each switched on by its table in `[components]`, and an integer ambiguity per arc. The other components (ionosphere, troposphere, multipath, slips, outages) and every `external` source must be absent or `none`.
 - Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `arcs.csv` and `slips.csv` (header only), and `manifest.json`. The manifest is written first with `"status": "incomplete"` and replaced with `"status": "complete"` when every file is written: a directory whose manifest is not complete is the rest of a run that stopped, and is not to be used. The complete manifest holds the SHA-256 of every input and output file, and a hash of the configuration that does not depend on where the files lie.
 

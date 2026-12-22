@@ -9,6 +9,10 @@ it at test time, so that no edited product is stored:
                  the health of --unhealthy set to 63
   clk_gap.clk    the clock file without the records of --clk-gap SAT START END
                  (inclusive, hh:mm:ss)
+  clk_epochs.clk the clock file without the epochs of --clk-epochs START END
+                 (inclusive): the records of all satellites and stations
+  sp3_epochs.sp3 the orbit file without the epochs of --sp3-epochs START END
+                 (inclusive)
   sp3_a.sp3, sp3_b.sp3, clk_a.clk, clk_b.clk
                  the orbit and the clock file cut in two at --split hh:mm:ss:
                  the epochs before it and the epochs from it on
@@ -158,6 +162,12 @@ def main():
         "--clk-gap", nargs=3, metavar=("SAT", "START", "END"), help="clock records to remove"
     )
     ap.add_argument(
+        "--clk-epochs", nargs=2, metavar=("START", "END"), help="clock epochs to remove"
+    )
+    ap.add_argument(
+        "--sp3-epochs", nargs=2, metavar=("START", "END"), help="orbit epochs to remove"
+    )
+    ap.add_argument(
         "--split", required=True, help="time of day that cuts the SP3 and clock files in two"
     )
     args = ap.parse_args()
@@ -183,6 +193,22 @@ def main():
     cut = seconds(args.split)
     parts = ([x for x in data if clk_seconds(x) < cut], [x for x in data if clk_seconds(x) >= cut])
     sp3_header, blocks = read_sp3(args.sp3)
+    if args.clk_epochs:
+        t1, t2 = map(seconds, args.clk_epochs)
+        kept = [x for x in data if not t1 <= clk_seconds(x) <= t2]
+        if len(kept) == len(data):
+            print("no clock epoch to remove in " + args.clk)
+            return 1
+        with open(os.path.join(args.out, "clk_epochs.clk"), "w") as fp:
+            fp.writelines(header + kept)
+    if args.sp3_epochs:
+        t1, t2 = map(seconds, args.sp3_epochs)
+        kept = [b for b in blocks if not t1 <= b[0] <= t2]
+        if len(kept) == len(blocks):
+            print("no orbit epoch to remove in " + args.sp3)
+            return 1
+        with open(os.path.join(args.out, "sp3_epochs.sp3"), "w") as fp:
+            fp.writelines(sp3_header + [line for b in kept for line in b[1]] + ["EOF\n"])
     sp3_parts = ([b for b in blocks if b[0] < cut], [b for b in blocks if b[0] >= cut])
     if not all(parts) or not all(sp3_parts):
         print("the split leaves a file without records")
