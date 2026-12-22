@@ -18,6 +18,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2718,9 +2719,10 @@ static void drop_unseeded_single(rtk_t* rtk, int sppok) {
  * to the centre of mass. The check needs the solution of the epoch: the loaders
  * and satantoff() also see satellites that no solution uses, and a trimmed
  * antenna file lacks many of those. noted[] lives for the whole process, as in
- * osb_note_fallback() of the PPP engine. */
+ * osb_note_fallback() of the PPP engine; it is atomic because a program may run
+ * several solvers in their own threads. */
 static void note_missing_satant(const rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
-    static uint8_t noted[MAXSAT];
+    static atomic_uchar noted[MAXSAT];
     const ssat_t* ssat;
     char satid[8];
     int i, j, sat, used;
@@ -2731,7 +2733,8 @@ static void note_missing_satant(const rtk_t* rtk, const obsd_t* obs, int n, cons
     }
     for (i = 0; i < n; i++) {
         sat = obs[i].sat;
-        if (sat <= 0 || sat > MAXSAT || nav->pcvs[sat - 1].sat == sat || noted[sat - 1]) {
+        if (sat <= 0 || sat > MAXSAT || nav->pcvs[sat - 1].sat == sat ||
+            atomic_load_explicit(&noted[sat - 1], memory_order_relaxed)) {
             continue;
         }
         ssat = rtk->ssat + sat - 1;
@@ -2742,10 +2745,9 @@ static void note_missing_satant(const rtk_t* rtk, const obsd_t* obs, int n, cons
                 used = ssat->vsat[j];
             }
         }
-        if (!used) {
+        if (!used || atomic_exchange_explicit(&noted[sat - 1], 1, memory_order_relaxed)) {
             continue;
         }
-        noted[sat - 1] = 1;
         satno2id(sat, satid);
         fprintf(stderr, "warning : no satellite antenna entry loaded for %s, used without its phase centre offset\n",
                 satid);
