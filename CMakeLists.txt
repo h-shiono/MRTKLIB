@@ -6217,7 +6217,8 @@ add_test(NAME sim_inputs_gen
     COMMAND ${Python3_EXECUTABLE} ${_SIM_PY}/craft_sim_inputs.py --nav ${_SIM_NAV} --sp3 ${_SIM_SP3}
         --clk ${_SIM_CLK} --out ${_SIM_EDIT} --drop-nav G02 --unhealthy G07
         --clk-gap G14 00:33:00 00:36:00 --split 00:35:00
-        --clk-epochs 00:33:30 00:37:30 --sp3-epochs 00:35:00 00:35:00)
+        --clk-epochs 00:33:30 00:37:30 --sp3-epochs 00:35:00 00:35:00
+        --far-gap 00:40:00 03:00:00 00:50:00)
 set_tests_properties(sim_inputs_gen PROPERTIES
     FIXTURES_REQUIRED igs_iflc_data FIXTURES_SETUP sim_inputs TIMEOUT 60 LABELS "regression;sim")
 
@@ -6264,6 +6265,15 @@ _sim_dataset(neargap START "2026-05-01T00:24:00" END "2026-05-01T00:25:00" FIXTU
     OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
     ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_epochs.sp3\"]\nclk = [\"${_SIM_CLK}\"]")
 _sim_truth(neargap)
+# fargap has a clock gap from 00:40:00 to 03:00:00 and an orbit product that ends
+# at 00:50:00: halfway in the gap no satellite has a value, and the command
+# warns of it all the same.
+_sim_dataset(fargap START "2026-05-01T00:39:00" END "2026-05-01T00:42:00" FIXTURES sim_inputs
+    OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_far.sp3\"]\nclk = [\"${_SIM_EDIT}/clk_far.clk\"]")
+_sim_truth(fargap --no-truth 2026-05-01T00:40:00.000 2026-05-01T03:00:00.000 --expect-reason no_orbit_clock)
+set_tests_properties(sim_fargap_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "clock product has no epoch between 2026/05/01 00:40:00 and 2026/05/01 03:00:00: [^\n]*\n[^\n]*3 stations, 180 epochs")
 set_tests_properties(sim_clkgap_gen PROPERTIES PASS_REGULAR_EXPRESSION
     "clock product has no epoch between 2026/05/01 00:33:00 and 2026/05/01 00:38:00: [^\n]*\n[^\n]*3 stations, 600 epochs")
 set_tests_properties(sim_sp3gap_gen PROPERTIES PASS_REGULAR_EXPRESSION

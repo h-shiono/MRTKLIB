@@ -162,12 +162,23 @@ static void check_window(const sim_cfg_t* cfg, const nav_t* nav) {
 }
 /* 1 = the product misses epochs between two times that follow each other in it ---
  * Asked of peph2pos_ex() halfway between them, for the first satellite that has
- * a value there: the warning and the truth then follow one rule.
+ * a value there: the warning and the truth then follow one rule. A clock gap can
+ * reach far beyond the orbit product, where no satellite has a value: only its
+ * part inside that product is asked for.
  *-----------------------------------------------------------------------------*/
 static int is_gap(const sim_cfg_t* cfg, const nav_t* nav, gtime_t t1, gtime_t t2, int flag) {
     double rs[6], dts[2];
     int i, status;
 
+    if (timediff(t1, nav->peph[0].time) < 0.0) {
+        t1 = nav->peph[0].time;
+    }
+    if (timediff(t2, nav->peph[nav->ne - 1].time) > 0.0) {
+        t2 = nav->peph[nav->ne - 1].time;
+    }
+    if (timediff(t2, t1) <= 0.0) {
+        return 0;
+    }
     for (i = 0; i < cfg->nsat; i++) {
         if (peph2pos_ex(timeadd(t1, timediff(t2, t1) / 2.0), cfg->sat[i], nav, 0, rs, dts, NULL, &status)) {
             return (status & flag) != 0;
