@@ -437,7 +437,8 @@ typedef struct nav_s {                /* navigation data type */
     double cbias[MAXSAT][3];          /* satellite DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     double rbias[MAXRCV][2][3];       /* receiver DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     double wlbias[MAXSAT];            /* wide-lane bias (cycle) */
-    pcv_t pcvs[MAXSAT];               /* satellite antenna pcv */
+    pcv_t pcvs[MAXSAT];               /* satellite antenna pcv (sat=0: no entry) */
+    int satant;                       /* satellite antenna file configured for pcvs[] (0:no,1:yes) */
     sbssat_t sbssat;                  /* SBAS satellite corrections */
     sbsion_t sbsion[MAXBAND + 1];     /* SBAS ionosphere corrections */
     dgps_t dgps[MAXSAT];              /* DGPS corrections */

@@ -4885,6 +4885,42 @@ set_tests_properties(igs_iflc_ppp_glo_clk_check PROPERTIES
     FIXTURES_REQUIRED igs_iflc_ppp_glo_out
     LABELS            "regression;igs;ppp;iflc"
 )
+
+# Satellites used without a satellite antenna entry are named on stderr, once
+# each (#797). The antenna file of the dataset holds every satellite in the
+# solution, so the three runs above must name none.
+set_tests_properties(igs_iflc_ppp igs_iflc_ppp_gal igs_iflc_ppp_glo PROPERTIES
+    FAIL_REGULAR_EXPRESSION "no satellite antenna entry")
+
+# With a trimmed copy the satellites named must be those $SAT reports as used.
+# no_glo: no GLONASS entry; no_sat: receiver antennas only; no_file: none
+# configured, no warning; rtk: relative mode (zero baseline) with the precise
+# ephemeris.
+set(_SATANT_POST -- $<TARGET_FILE:mrtk> post
+    -k ${_IFLC_CONF} -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_glonass.toml)
+set(_SATANT_SPAN -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00)
+function(_satant_test name case)
+    add_test(NAME igs_iflc_satant_${name}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_satant_warning.py
+            ${case} --atx ${_IFLCDATA}/igs20_iflc_trim.atx
+            --work ${CMAKE_BINARY_DIR}/igs_iflc/satant_${name}
+            ${_SATANT_POST} ${ARGN} ${_SATANT_SPAN} ${_IFLC_INPUTS}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(igs_iflc_satant_${name} PROPERTIES
+        FIXTURES_REQUIRED igs_iflc_data
+        TIMEOUT           60
+        LABELS            "regression;igs;ppp;iflc"
+    )
+endfunction()
+_satant_test(no_glo  --drop=R)
+_satant_test(no_sat  --drop=all)
+_satant_test(no_file --no-file)
+_satant_test(rtk     --drop=R
+    -k ${CMAKE_SOURCE_DIR}/tests/cmake/igs_iflc_zero_baseline.toml
+    -l 35.666334193 139.792201653 59.8539
+    ${_IFLCDATA}/ECJ02_26050100_01H.obs)
+
 add_test(NAME has296_ppp_clk_check
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
         ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat

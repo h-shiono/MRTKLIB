@@ -18,6 +18,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2711,6 +2712,48 @@ static void drop_unseeded_single(rtk_t* rtk, int sppok) {
         rtk->sol.stat = SOLQ_NONE;
     }
 }
+/* Tell once per satellite that the solution uses it with a zero antenna offset
+ * although a satellite antenna file is configured: the file has no entry for it,
+ * or was not loaded (#797).
+ * Only satantoff() applies the offset, for the two ephemeris options that refer
+ * to the centre of mass. The check needs the solution of the epoch: the loaders
+ * and satantoff() also see satellites that no solution uses, and a trimmed
+ * antenna file lacks many of those. noted[] lives for the whole process, as in
+ * osb_note_fallback() of the PPP engine; it is atomic because a program may run
+ * several solvers in their own threads. */
+static void note_missing_satant(const rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    static atomic_uchar noted[MAXSAT];
+    const ssat_t* ssat;
+    char satid[8];
+    int i, j, sat, used;
+
+    if (!nav->satant || (rtk->opt.sateph != EPHOPT_PREC && rtk->opt.sateph != EPHOPT_SSRCOM) ||
+        rtk->sol.stat == SOLQ_NONE) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        sat = obs[i].sat;
+        if (sat <= 0 || sat > MAXSAT || nav->pcvs[sat - 1].sat == sat ||
+            atomic_load_explicit(&noted[sat - 1], memory_order_relaxed)) {
+            continue;
+        }
+        ssat = rtk->ssat + sat - 1;
+        if (rtk->sol.stat == SOLQ_SINGLE) { /* the engines leave the SPP solution when they give none */
+            used = ssat->vs;
+        } else {
+            for (j = used = 0; j < NFREQ && !used; j++) {
+                used = ssat->vsat[j];
+            }
+        }
+        if (!used || atomic_exchange_explicit(&noted[sat - 1], 1, memory_order_relaxed)) {
+            continue;
+        }
+        satno2id(sat, satid);
+        fprintf(stderr, "warning : no satellite antenna entry loaded for %s, used without its phase centre offset\n",
+                satid);
+        trace(NULL, 2, "no satellite antenna entry: %s %s\n", time_str(obs[0].time, 0), satid);
+    }
+}
 /* precise positioning ---------------------------------------------------------
  * input observation data and navigation message, compute rover position by
  * precise positioning
@@ -2865,6 +2908,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     if (opt->mode == PMODE_SINGLE) {
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2926,6 +2970,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
         pppos(ctx, rtk, obs, nu, nav);
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2934,6 +2979,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     /* check number of data of base station and age of differential */
     if (nr[0] == 0) {
         errmsg(rtk, "no base station observation data for rtk\n");
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2963,12 +3009,14 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
 
         if (fabs(rtk->sol.age) > opt->maxtdiff) {
             errmsg(rtk, "age of differential error (age=%.1f)\n", rtk->sol.age);
+            note_missing_satant(rtk, obs, nu, nav);
             outsolstat(rtk);
             return 1;
         }
     }
     /* relative positioning */
     relpos(rtk, obs, nu, nr[0], nav);
+    note_missing_satant(rtk, obs, nu, nav);
     outsolstat(rtk);
 
     return 1;
