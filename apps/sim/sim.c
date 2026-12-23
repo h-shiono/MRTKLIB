@@ -10,11 +10,12 @@
  *               from. Configuration and inputs: docs/reference/sim-input.md.
  *               Conventions and outputs: docs/reference/sim-truth.md.
  *
- *               This version generates GPS L1C and L2W with the builtin
- *               receiver clock, code and phase biases, integer ambiguities and
- *               noise, and writes RINEX 3.05 with the truth tables and the
- *               manifest. Every other component of the specification is
- *               rejected until it is implemented.
+ *               This version generates GPS L1C and L2W with the receiver
+ *               clock, code and phase biases, ionosphere, troposphere,
+ *               multipath and noise, each from a builtin model or from an
+ *               external file, and integer ambiguities, and writes RINEX 3.05
+ *               with the truth tables and the manifest. Every other component
+ *               of the specification is rejected until it is implemented.
  *
  *-----------------------------------------------------------------------------*/
 #include "sim.h"
@@ -44,10 +45,12 @@ static const char* const usage[] = {
     "error.",
     "",
     "This version generates GPS L1C and L2W from a final orbit and clock",
-    "product or from the broadcast ephemeris, with the builtin models of the",
-    "receiver clock, the satellite and receiver code and phase biases and the",
-    "noise, and an integer ambiguity per arc. It writes RINEX 3.05, one file",
-    "per station (obs/<station>.rnx), the truth tables and manifest.json.",
+    "product or from the broadcast ephemeris, with the receiver clock, the",
+    "satellite and receiver code and phase biases, the ionosphere, the",
+    "troposphere, the multipath and the noise, each from a builtin model or",
+    "from an external file, and an integer ambiguity per arc. It writes RINEX",
+    "3.05, one file per station (obs/<station>.rnx), the truth tables and",
+    "manifest.json.",
     "",
     "Options:",
     "  --stations <a>[,<b>...]  Generate only these stations",
@@ -209,12 +212,18 @@ static int window_start(const nav_t* nav, gtime_t time) {
  * near them is a less accurate orbit.
  *-----------------------------------------------------------------------------*/
 static void check_gaps(const sim_cfg_t* cfg, const nav_t* nav) {
-    const int64_t *r = cfg->rate_ms, rate = r[SIM_RATE_SAT_ORBIT_CLOCK] > r[SIM_RATE_SAT_BIAS]
-                                                ? r[SIM_RATE_SAT_ORBIT_CLOCK]
-                                                : r[SIM_RATE_SAT_BIAS];
-    gtime_t start = timeadd(sim_epoch(cfg, 0), -(double)rate * 1E-3 - 0.1);
-    gtime_t end = timeadd(sim_epoch(cfg, cfg->nepoch - 1), (double)rate * 1E-3);
-    int i, n, first, last = window_start(nav, end) + 2 * SP3_HALF;
+    const int64_t* r = cfg->rate_ms;
+    int64_t rate =
+        r[SIM_RATE_SAT_ORBIT_CLOCK] > r[SIM_RATE_SAT_BIAS] ? r[SIM_RATE_SAT_ORBIT_CLOCK] : r[SIM_RATE_SAT_BIAS];
+    gtime_t start, end;
+    int i, n, first, last;
+
+    if (cfg->source[SIM_COMP_IONOSPHERE] == SIM_SRC_BUILTIN && rate < r[SIM_RATE_IONO]) {
+        rate = r[SIM_RATE_IONO];
+    }
+    start = timeadd(sim_epoch(cfg, 0), -(double)rate * 1E-3 - 0.1);
+    end = timeadd(sim_epoch(cfg, cfg->nepoch - 1), (double)rate * 1E-3);
+    last = window_start(nav, end) + 2 * SP3_HALF;
 
     for (i = window_start(nav, start), n = first = 0; i < last; i++) {
         if (is_gap(cfg, nav, nav->peph[i].time, nav->peph[i + 1].time, PEPH_ORB_GAP) && n++ == 0) {
@@ -390,7 +399,7 @@ int mrtk_sim(int argc, char** argv) {
        is written first, with the status incomplete and the files of the run,
        and again when they are all written: a run that stops leaves a directory
        that says so, which --overwrite can replace */
-    stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_products(cfg, nav) &&
+    stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_series(cfg) && sim_load_products(cfg, nav) &&
            sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
     if (stat) {
         sim_satbias_init(cfg, sb);

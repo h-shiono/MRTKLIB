@@ -63,6 +63,7 @@ typedef struct {
     int narc[SIM_MAXSIG];           /* arcs so far, per signal */
     int arc[SIM_MAXSIG];            /* index of the open arc, per signal */
     sim_stream_t noise[SIM_MAXSIG]; /* noise stream, per signal */
+    sim_mp_t mp[SIM_MAXSIG];        /* multipath, per signal */
 } track_t;
 
 /* arcs of one station */
@@ -166,16 +167,17 @@ int sim_sat_row(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, int sat, s
 /* true range and satellite clock of one link -----------------------------------
  * args   : gtime_t time     I   true receive time (GPST)
  *          gtime_t teph     I   observation epoch (selects the broadcast record)
+ *          double elmin     I   smallest elevation of an observation (rad)
  *          double *rho      O   geometric range with the Sagnac term (m)
  *          double *dts      O   satellite clock at the transmit time (s)
- *          double *el       O   elevation at the station (rad)
- * return : LINK_OBS (outputs set), LINK_BELOW the elevation mask, or
+ *          double *azel     O   azimuth and elevation at the station (rad)
+ * return : LINK_OBS (outputs set), LINK_BELOW that elevation, or
  *          LINK_NOTRUTH when the mode has no truth for the satellite at the
  *          transmit time
  *-----------------------------------------------------------------------------*/
 static int link_geometry(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t* sta, gtime_t time, gtime_t teph,
-                         int sat, double* rho, double* dts, double* el) {
-    double rs[6], clk[2], e[3], azel[2], tau = 0.075;
+                         int sat, double elmin, double* rho, double* dts, double* azel) {
+    double rs[6], clk[2], e[3], tau = 0.075;
     int i, truth = 0;
 
     for (i = 0; i < LIGHTTIME_ITER; i++) {
@@ -183,7 +185,7 @@ static int link_geometry(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t
             (*rho = geodist(rs, sta->rr, e)) <= 0.0) {
             return LINK_NOTRUTH;
         }
-        if (i == 0 && satazel(sta->pos, e, azel) < cfg->elmask - EL_MARGIN) {
+        if (i == 0 && satazel(sta->pos, e, azel) < elmin - EL_MARGIN) {
             return truth ? LINK_BELOW : LINK_NOTRUTH;
         }
         tau = *rho / CLIGHT;
@@ -192,9 +194,25 @@ static int link_geometry(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t
         return LINK_NOTRUTH;
     }
     *dts = clk[0];
-    *el = satazel(sta->pos, e, azel);
-    return *el < cfg->elmask ? LINK_BELOW : LINK_OBS;
+    return satazel(sta->pos, e, azel) < elmin ? LINK_BELOW : LINK_OBS;
 }
+int sim_sat_azel(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t* sta, gtime_t time, int sat, double* azel) {
+    double rho, dts;
+
+    return link_geometry(cfg, nav, sta, time, time, sat, 0.0, &rho, &dts, azel) == LINK_OBS && azel[1] > 0.0;
+}
+/* a value of a component at an epoch: of its external series, or a constant ------*/
+static int comp_value(const sim_cfg_t* cfg, int comp, const sim_sta_t* sta, int sat, int sig, int64_t ms,
+                      double constant, double* val) {
+    if (cfg->source[comp] == SIM_SRC_EXTERNAL) {
+        return sim_series_eval(cfg, comp, sta, sat, sig, ms, val);
+    }
+    *val = constant;
+    return 1;
+}
+/* ionospheric delay of a signal at the frequency of L1: 40.3E16 / f^2 per TECU --*/
+static double iono_delay(double stec, double freq) { return 40.3E16 * stec / freq / freq; }
+
 /* start the arcs of a satellite at epoch k ----------------------------------------*/
 static int open_arcs(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, track_t* trk, arcs_t* arcs, int64_t k) {
     sim_arc_t* arc;
@@ -287,6 +305,86 @@ static int write_header(FILE* fp, const sim_cfg_t* cfg, const rnxopt_t* opt, con
     }
     return 1;
 }
+/* atmosphere of a station at an epoch */
+typedef struct {
+    sim_gmf_t gmf;
+    sim_tropo_t tropo;
+    sim_zenith_t zen;
+} atmos_t;
+
+/* delays that the atmosphere and the multipath add to the observations of a link --
+ * args   : double *azel     I   azimuth and elevation (rad)
+ *          double *dcode    O   delay of the code per signal (m)
+ *          double *dphase   O   delay of the phase per signal (m)
+ * return : 0 = an external series has no value (reported)
+ *-----------------------------------------------------------------------------*/
+static int link_delay(const sim_cfg_t* cfg, const sim_sta_t* sta, const atmos_t* atm, const track_t* trk, int64_t k,
+                      int sat, const double* azel, double* dcode, double* dphase) {
+    gtime_t tag = sim_epoch(cfg, k);
+    double trop = 0.0, stec = 0.0, ion, mcode, mphase;
+    int j;
+
+    if (cfg->source[SIM_COMP_TROPOSPHERE] != SIM_SRC_NONE) {
+        trop = sim_slant(cfg, sta, &atm->gmf, tag, azel, &atm->zen);
+    }
+    if (cfg->source[SIM_COMP_IONOSPHERE] == SIM_SRC_BUILTIN) {
+        stec = sim_stec(cfg, sta->pos, tag, azel);
+    } else if (cfg->source[SIM_COMP_IONOSPHERE] == SIM_SRC_EXTERNAL &&
+               !sim_series_eval(cfg, SIM_COMP_IONOSPHERE, sta, sat, 0, k * cfg->interval_ms, &stec)) {
+        return 0;
+    }
+    for (j = 0; j < cfg->nsig; j++) {
+        mcode = mphase = 0.0;
+        if (cfg->source[SIM_COMP_MULTIPATH] != SIM_SRC_NONE) {
+            sim_mp_value(sta, &trk->mp[j], azel[1], &mcode, &mphase);
+        }
+        ion = iono_delay(stec, cfg->sig[j].freq);
+        dcode[j] = trop + ion + mcode;
+        dphase[j] = trop - ion + mphase;
+    }
+    return 1;
+}
+/* biases of a station at an epoch, per signal ------------------------------------*/
+static int station_bias(const sim_cfg_t* cfg, const sim_sta_t* sta, int64_t ms, const double (*builtin)[SIM_MAXSIG],
+                        double* code, double* phase) {
+    int j;
+
+    for (j = 0; j < cfg->nsig; j++) {
+        if (!comp_value(cfg, SIM_COMP_RCV_CODE_BIAS, sta, 0, j, ms, builtin[0][j], code + j) ||
+            !comp_value(cfg, SIM_COMP_RCV_PHASE_BIAS, sta, 0, j, ms, builtin[1][j], phase + j)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+/* smallest zenith wet delay of a station in the observations of a run */
+typedef struct {
+    double zwd;
+    int64_t ms;           /* its epoch, the first of equal ones */
+    int64_t nneg, nepoch; /* epochs with a negative one, and all */
+} wet_t;
+
+static void add_wet(wet_t* wet, double zwd, int64_t ms) {
+    if (!wet->nepoch || zwd < wet->zwd) {
+        wet->zwd = zwd;
+        wet->ms = ms;
+    }
+    wet->nneg += zwd < 0.0;
+    wet->nepoch++;
+}
+/* a negative wet delay is what the configuration asks for, so the dataset is
+   generated, but no real atmosphere has one -------------------------------------*/
+static void warn_wet(const sim_cfg_t* cfg, const sim_sta_t* sta, const wet_t* wet) {
+    char epoch[24];
+
+    if (wet->nneg <= 0) {
+        return;
+    }
+    sim_time_str(cfg, wet->ms, epoch);
+    sim_warning("station %s: the zenith wet delay is negative at %lld of %lld epochs, smallest value %.4f m at %s%s",
+                sta->name, (long long)wet->nneg, (long long)wet->nepoch, wet->zwd, epoch,
+                cfg->source[SIM_COMP_TROPOSPHERE] == SIM_SRC_BUILTIN ? " (a smaller sigma_m avoids it)" : "");
+}
 /* observations of one station ------------------------------------------------------
  * Walks the epochs of the whole period from its start, and writes the ones of
  * the run. It stops after the run once no arc of the run is open any more.
@@ -294,30 +392,45 @@ static int write_header(FILE* fp, const sim_cfg_t* cfg, const rnxopt_t* opt, con
 static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb, const sim_sta_t* sta, FILE* fp,
                         rnxopt_t* opt, obsd_t* data, track_t* trk, arcs_t* arcs, int64_t* nrec) {
     sim_clock_t clk;
+    atmos_t atm;
+    wet_t wet = {0};
     sim_arc_t* arc;
     obsd_t* obs;
     gtime_t tag;
-    double dtr, rho, dts, el, range, ecode, ephase, rcode[SIM_MAXSIG], rphase[SIM_MAXSIG];
-    int64_t k;
-    int i, j, n, sat, state, nopen, first = 1;
+    double dtr, rho, dts, azel[2], range, ecode, ephase, scode, sphase;
+    double rbias[2][SIM_MAXSIG], rcode[SIM_MAXSIG], rphase[SIM_MAXSIG], dcode[SIM_MAXSIG], dphase[SIM_MAXSIG];
+    int64_t k, ms;
+    int i, j, n, sat, state, nopen, first = 1, multipath = cfg->source[SIM_COMP_MULTIPATH] != SIM_SRC_NONE;
 
     sim_clock_init(cfg, sta, &clk);
-    sim_rcv_bias(cfg, sta, rcode, rphase);
+    sim_rcv_bias(cfg, sta, rbias[0], rbias[1]);
+    sim_gmf_init(sta->pos, &atm.gmf);
+    sim_tropo_init(cfg, sta, &atm.tropo);
     memset(trk, 0, sizeof(*trk) * (size_t)cfg->nsat);
     for (i = 0; i < cfg->nsat; i++) {
         for (j = 0; j < cfg->nsig; j++) {
             sim_noise_stream(cfg, sta, cfg->sat[i], j, &trk[i].noise[j]);
+            if (multipath) {
+                sim_mp_init(cfg, sta, cfg->sat[i], j, &trk[i].mp[j]);
+            }
         }
     }
     for (k = 0; k < cfg->nepoch; k++) {
         tag = sim_epoch(cfg, k);
-        dtr = sim_clock_step(&clk);
-
+        ms = k * cfg->interval_ms;
+        if (!comp_value(cfg, SIM_COMP_RCV_CLOCK, sta, 0, 0, ms, sim_clock_step(&clk), &dtr)) {
+            return 0;
+        }
         for (i = n = nopen = 0; i < cfg->nsat; i++) {
             sat = cfg->sat[i];
+            /* the multipath of every satellite runs through the period, in view
+               or not, so that it depends on nothing but the epoch */
+            for (j = 0; multipath && j < cfg->nsig; j++) {
+                sim_mp_step(k, &trk[i].mp[j]);
+            }
             /* the epoch tag is the receiver clock reading: the observation is
                taken at the true time tag - dtr (sim-truth.md section 2) */
-            state = link_geometry(cfg, nav, sta, timeadd(tag, -dtr), tag, sat, &rho, &dts, &el);
+            state = link_geometry(cfg, nav, sta, timeadd(tag, -dtr), tag, sat, cfg->elmask, &rho, &dts, azel);
 
             if (trk[i].open && state != LINK_OBS) {
                 close_arcs(cfg, trk + i, arcs, k - 1, state == LINK_NOTRUTH ? SIM_ARC_NO_ORBIT_CLOCK : SIM_ARC_SET);
@@ -334,17 +447,34 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
             }
             range = rho + CLIGHT * (dtr - dts);
 
+            /* what the station has at the epoch, for its first satellite */
+            if (n == 0) {
+                if (!station_bias(cfg, sta, ms, (const double (*)[SIM_MAXSIG])rbias, rcode, rphase) ||
+                    !sim_zenith(cfg, sta, ms, &atm.tropo, &atm.zen)) {
+                    return 0;
+                }
+                add_wet(&wet, atm.zen.zwd, ms);
+            }
+            if (!link_delay(cfg, sta, &atm, trk + i, k, sat, azel, dcode, dphase)) {
+                return 0;
+            }
             obs = data + n++;
             memset(obs, 0, sizeof(*obs));
             obs->time = tag;
             obs->sat = (uint8_t)sat;
             obs->rcv = 1;
             for (j = 0; j < cfg->nsig; j++) {
+                if (!comp_value(cfg, SIM_COMP_SAT_CODE_BIAS, NULL, sat, j, ms, sb->code[sat - 1][j], &scode) ||
+                    !comp_value(cfg, SIM_COMP_SAT_PHASE_BIAS, NULL, sat, j, ms, sb->phase[sat - 1][j], &sphase)) {
+                    return 0;
+                }
                 arc = arcs->arc + trk[i].arc[j];
-                sim_noise(cfg, &trk[i].noise[j], k, el, &ecode, &ephase);
+                sim_noise(cfg, sta, &trk[i].noise[j], k, azel[1], &ecode, &ephase);
+                ecode += dcode[j];
+                ephase += dphase[j];
                 obs->code[j] = cfg->sig[j].code;
-                obs->P[j] = range + rcode[j] - sb->code[sat - 1][j] + ecode;
-                obs->L[j] = (range + ephase) / cfg->sig[j].lambda + (double)arc->n + rphase[j] - sb->phase[sat - 1][j];
+                obs->P[j] = range + rcode[j] - scode + ecode;
+                obs->L[j] = (range + ephase) / cfg->sig[j].lambda + (double)arc->n + rphase[j] - sphase;
             }
         }
         if (n > 0) {
@@ -367,6 +497,7 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
             close_arcs(cfg, trk + i, arcs, cfg->nepoch - 1, SIM_ARC_END);
         }
     }
+    warn_wet(cfg, sta, &wet);
     return 1;
 }
 /* observation file and arcs of one station -----------------------------------------*/

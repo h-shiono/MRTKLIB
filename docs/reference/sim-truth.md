@@ -1,6 +1,6 @@
-# Simulation Truth Specification (`mrtk sim`) — v0.3
+# Simulation Truth Specification (`mrtk sim`) — v0.4
 
-Status: v0.3, fixed as §6 says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
+Status: v0.4, fixed as §6 says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
 
 Defines the truth output of `mrtk sim`, the network-scale observation simulator, and the conventions that both the simulator and an estimator validated against it must follow. Inputs to the simulator are specified in [Simulation Input Specification](sim-input.md).
 
@@ -23,7 +23,7 @@ L_r,j^s = rho + c (dt_r - dt^s) + T - mu_j I + lambda_j (N + b_r,j - b_j^s) + m_
 | `rho` | geometric range between the satellite reference point at transmit time and the station at receive time, in ECEF including the Earth-rotation (Sagnac) term. The simulator uses the first-order form of that term, `omega_e (x^s y_r - y^s x_r) / c` added to the distance between the two ECEF positions, as MRTKLIB's `geodist()` does; it is within about 0.1 mm of an exact rotation of the satellite position by the light time | m |
 | `dt_r` | receiver clock: receiver clock reading minus GPST | s |
 | `dt^s` | effective satellite clock = `clk_s + dt_rel`, where `clk_s` is the product clock (the value of the truth table, §5.2) and `dt_rel = -2 (r . v) / c^2` is the periodic relativistic term | s |
-| `T` | slant tropospheric delay | m |
+| `T` | slant tropospheric delay (below) | m |
 | `I` | slant ionospheric delay on the reference frequency L1 (1575.42 MHz) | m |
 | `mu_j` | `(f_L1 / f_j)^2` | - |
 | `d_r,j`, `d_j^s` | receiver / satellite code bias | m |
@@ -34,7 +34,21 @@ L_r,j^s = rho + c (dt_r - dt^s) + T - mu_j I + lambda_j (N + b_r,j - b_j^s) + m_
 
 `I` relates to STEC by `I = 40.3e16 * STEC / f_L1^2` with STEC in TECU.
 
-**Epoch tag.** As in a real receiver, the epoch written with an observation is the receiver clock reading `t_tag`, which lies on the nominal epoch grid. The observation is taken at the true receive time `t = t_tag - dt_r`: the geometry (`rho`, satellite clock, atmosphere) is evaluated for that `t`, and `c dt_r` enters the ranges as written above. Nothing is corrected for the receiver clock afterwards: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied.
+**Epoch tag.** As in a real receiver, the epoch written with an observation is the receiver clock reading `t_tag`, which lies on the nominal epoch grid. The observation is taken at the true receive time `t = t_tag - dt_r`: the geometry (`rho`, satellite clock, azimuth and elevation) is evaluated for that `t`, and `c dt_r` enters the ranges as written above. Nothing is corrected for the receiver clock afterwards: the RINEX header has no `RCV CLOCK OFFS APPL` record, which means that no offset is applied.
+
+What varies in time by itself is taken at `t_tag`: the zenith delays and gradients, the time of the mapping functions, the local time of the ionosphere, the biases, the multipath, the receiver clock, and every external series ([sim-input.md §2.1](sim-input.md#21-evaluation-of-a-time-series)). A value of a table or of an input file at the epoch of an observation is therefore the value in that observation.
+
+**Troposphere.** With the azimuth `a`, the elevation `e` and the hydrostatic and wet mapping functions `m_h`, `m_w` of the convention `tropo_mapping`:
+
+```
+T = m_h(e) ZHD + m_w(e) ZWD + m_w(e) cot(e) (G_N cos(a) + G_E sin(a))
+```
+
+`ZHD`, `ZWD`, `G_N` and `G_E` are in metres (`zhd_m`, `zwd_m`, `grad_n_m`, `grad_e_m`). The gradients are delays: an estimator whose gradients are factors of the zenith wet delay, like the PPP engine of MRTKLIB, multiplies its values by `ZWD` before the comparison.
+
+**Height.** The mapping functions and the hydrostatic delay take the **ellipsoidal height** of the station, not the height above mean sea level ([sim-input.md §1.5](sim-input.md#15-components-and-builtin-models)). An estimator must use the same definition, or its zenith hydrostatic delay differs from the truth by about 0.3 mm per metre of geoid height.
+
+**Azimuth and elevation.** Those of the straight line from the station at receive time to the satellite position at transmit time, both in ECEF, in the local frame of the ellipsoid. The rotation of the Earth during the light time is not applied to the direction, as in MRTKLIB's `geodist()` and `satazel()`; it would change the direction by at most 7 microradians, which is about 0.5 mm of tropospheric delay at an elevation of 10 degrees.
 
 ## 3. Conventions (must match between simulator and estimator)
 
@@ -52,7 +66,7 @@ Each convention is recorded in the manifest (`conventions` object). The estimato
 | `phase_windup` | `off` | |
 | `solid_tide`, `ocean_loading`, `pole_tide` | `off` | true station coordinates are static |
 | `clock_datum` | `IF(C1W,C2W)` | product clock is the clock of the ionosphere-free combination of these codes; simulated satellite code biases satisfy `IF(d_C1W^s, d_C2W^s) = 0` |
-| `tropo_mapping` | name of the mapping function (e.g. `GMF`) | |
+| `tropo_mapping` | `GMF` (default) or `NMF`, from the configuration | mapping functions of the troposphere: the Global Mapping Function (Boehm et al. 2006) or the Niell Mapping Function (Niell 1996), with the ellipsoidal height (§2). Written whether or not the troposphere is on. The GMF of `mrtk sim` is derived from software of the IERS Conventions Center, whose licence asks for an acknowledgement in published work ([licences](../index.md#license)) |
 
 Turning a `off` item `on` is a minor version change and both sides must support it.
 
@@ -88,7 +102,8 @@ A truth dataset is a directory:
   sat_bias.csv           (builtin sources only)
   rcv_clock.csv          (builtin sources only)
   rcv_bias.csv           (builtin sources only)
-  tropo.csv              (builtin sources only)
+  tropo.csv              (not when the troposphere component is none)
+  iono.csv               (builtin sources only)
   arcs.csv
   slips.csv
   outages.csv            (not when the outages component is none)
@@ -100,9 +115,9 @@ A truth dataset is a directory:
 
 1. **Observations and truth are different things.** Observations go to RINEX or RTCM3 (§5.3). Truth tables describe how each observation was composed; no observation format can carry them.
 2. **Do not write what can be derived.** Elevation/azimuth (from geometry), slant tropospheric delay (from zenith delays and the recorded mapping function) and `iono_m` (from STEC) are never written.
-3. **External inputs are their own truth.** For a component with `source = "external"`, the input file plus its declared interpolation method *is* the truth. The simulator does not write it back; the manifest records the input file name and SHA-256, and matching tools read the input file directly.
+3. **External inputs are their own truth.** For a component with `source = "external"`, the input file plus its declared interpolation method *is* the truth. The simulator does not write it back; the manifest records the input file name and SHA-256, and matching tools read the input file directly. One quantity is not in such a file: the zenith hydrostatic delay of an external troposphere, which is always that of the simulator. `tropo.csv` is therefore written for an external source as well, with `zhd_m` alone.
 4. **Builtin random components are regenerated, not stored.** Link-level multipath and noise are not quantities an estimator of network corrections estimates, and they are not used for matching. They are written only on request (`link.csv`, diagnostic) and can be regenerated deterministically at any rate from the manifest.
-5. Consequently the only link-level tables that are always written are `arcs.csv` and `slips.csv`, which are event records and stay small. `slips.csv` has only its header row when no slip was injected.
+5. Consequently the only link-level tables that are always written are `arcs.csv` and `slips.csv`, which are event records and stay small. `iono.csv` is the one link-level table with a rate: the ionosphere is a quantity that an estimator of network corrections estimates, and a builtin one is in no input file. `slips.csv` has only its header row when no slip was injected.
 6. **A part holds its own rows.** A run that generates a part of a dataset ([sim-input.md §5](sim-input.md#5-partial-generation)) writes a dataset directory of its own: a manifest, the observation files of its stations, and in each table the rows of its stations and its span and no other. A part can be read without the others: the rows of a table with a rate enclose the observations of the part (§5.2), so two parts that follow each other both hold the rows around the boundary, as they both hold an arc that the boundary cuts. The rows of the parts of a dataset, without duplicates, are the rows that one run of the whole configuration writes.
 
 Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compressed (`.csv.gz`). A field without a value is empty. Epoch column `epoch` is GPST as ISO 8601 with milliseconds, e.g. `2026-01-15T00:00:00.000`. Rows are sorted by `epoch`, then by the key columns in the order listed. A table without an `epoch` column is sorted by its key columns in the order listed (`arcs.csv`: `station, sat, signal, arc_id`).
@@ -112,7 +127,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 ```json
 {
   "spec": "sim-truth-v0",
-  "spec_version": "0.3",
+  "spec_version": "0.4",
   "status": "complete",
   "generator": {"name": "mrtk sim", "version": "", "git": ""},
   "scenario": "",
@@ -124,8 +139,8 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
   "signals": ["L1C", "L2W"],
   "conventions": {},
   "orbit_clock": {"mode": "final-product", "sp3_interp": "lagrange-10", "clk_interp": "linear", "clock_hf_noise": "off"},
-  "components": {"<component>": {"source": "builtin|external|none", "params": {}, "params_sha256": ""}},
-  "inputs": [{"role": "stations|nav|sp3|clk|external", "file": "", "path": "", "sha256": ""}],
+  "components": {"<component>": {"source": "builtin|external|none", "params": {}, "params_sha256": "", "interp": "hold|linear|cubic"}},
+  "inputs": [{"role": "stations|nav|sp3|clk|external", "file": "", "path": "", "sha256": "", "component": ""}],
   "table_rates_s": {"sat_orbit_clock": 30.0, "sat_bias": 30.0, "rcv_bias": 30.0, "tropo": 30.0, "iono": 30.0},
   "link_diagnostics": false,
   "tables": ["stations.csv", "sat_orbit_clock.csv"],
@@ -134,7 +149,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 }
 ```
 
-- `spec` names this specification and its major version. `spec_version` is the version of this page that the dataset follows (`0.3`): a reader checks `spec`, and learns from `spec_version` which additions of the minor versions (§6) the dataset has.
+- `spec` names this specification and its major version. `spec_version` is the version of this page that the dataset follows (`0.4`): a reader checks `spec`, and learns from `spec_version` which additions of the minor versions (§6) the dataset has.
 - `status` is `complete` when every file of the dataset is written, and `incomplete` before. The simulator writes the manifest first, with `incomplete` and the files the run is going to write, and replaces it at the end of the run; it also marks the manifest of a dataset `incomplete` before `--overwrite` removes a file of it. **A reader must not use a dataset whose `status` is not `complete`**: the run that wrote it stopped, and files that the manifest lists are missing or cut short. A manifest is replaced as a whole (written as `manifest.json.tmp` and renamed), so the directory never holds a part of one. `manifest.json.tmp` is a working name of the simulator: a file or a link of that name in the output directory is removed, of a link the link only, and does not make the directory count as not empty.
 - `generator` identifies the program: `version` is the MRTKLIB version and `git` is the description of the source it was built from, as `mrtk --version` prints it (`git describe --always --dirty --tags --match 'v*'`: the last version tag, the number of commits since, the abbreviated commit, and `-dirty` when the working tree had uncommitted changes). It is `unknown` for a build outside a git checkout. A dataset is determined by the configuration, its inputs, the seed and the generator; the bytes of the manifest therefore differ between two builds.
 - `components` lists every component of the input specification, each with the source actually used; a component omitted from the configuration appears with `"source": "none"`.
@@ -145,7 +160,8 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 - `subset` says which part of the dataset the directory holds: `stations` in the order of their names, and the span `start` <= epoch < `end`. `partial` is `true` when the run generated a part of the dataset (`--stations` or `--span` left out a station or an epoch), and `false` for a run of the whole configuration, in which the stations are all those of the station file and the span is the period. It says nothing about whether the run finished: that is `status`.
 - `tables` lists the truth tables of the directory, and `observation_outputs` the observation files by format, only the formats that were written. Together with the manifest they are the files of the dataset; `mrtk sim --overwrite` removes these and no other.
 - `outputs` lists every file of the dataset but the manifest, the tables in the order of `tables` and then the observation files in the order of `observation_outputs`, each with the SHA-256 of its content. The list is written when the status becomes `complete`; the manifest that a run writes first has an empty list. It says something only under the status `complete`: a manifest that `--overwrite` marked `incomplete` still holds the hashes of the files being removed.
-- `inputs` lists the station file and the orbit and clock files (roles `nav`, `sp3`, `clk`), in the order of the configuration, each with `file`, the name of the file without its directory, `path`, the path exactly as the configuration writes it, and the SHA-256 of its content. A relative path stays relative (to the directory of the configuration file, [sim-input.md §1](sim-input.md#1-configuration-file-simtoml)); nothing is made absolute.
+- `inputs` lists the station file, the orbit and clock files (roles `nav`, `sp3`, `clk`) in the order of the configuration, and the files of the components with an external source (role `external`) in the order of `components`, each with `file`, the name of the file without its directory, `path`, the path exactly as the configuration writes it, and the SHA-256 of its content. A relative path stays relative (to the directory of the configuration file, [sim-input.md §1](sim-input.md#1-configuration-file-simtoml)); nothing is made absolute. An input of the role `external` has the key `component` with the name of its component; the others do not have the key.
+- A component whose external source is a time series has the key `interp` with its interpolation method ([sim-input.md §2.1](sim-input.md#21-evaluation-of-a-time-series)); no other component has it.
 - `params_sha256` of a builtin component is the SHA-256 of the parameters of `params`, written as one `key=value` line per parameter, each ended by a line feed, sorted by key. A number is written as in `params` (`sigma_m=1.0`), a string without quotes. It is an empty string for the other sources and for a builtin model without parameters.
 - `scenario` is the string of the key `scenario` of the configuration, a label that the simulator copies and does not interpret; it is empty when the configuration has no such key.
 - `link_diagnostics` is a boolean, as in the configuration.
@@ -162,22 +178,25 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 | `rcv_clock.csv` | `epoch, station, clk_s` |
 | `rcv_bias.csv` | `epoch, station, signal, code_bias_m, phase_bias_cyc` |
 | `tropo.csv` | `epoch, station, zhd_m, zwd_m, grad_n_m, grad_e_m` |
-| `link.csv` (optional) | `epoch, station, sat, signal, stec_tecu, mp_code_m, mp_phase_m, noise_code_m, noise_phase_m` — only columns of builtin components; `stec_tecu` only when the ionosphere is builtin |
+| `iono.csv` | `epoch, station, sat, stec_tecu` |
+| `link.csv` (optional) | `epoch, station, sat, signal, mp_code_m, mp_phase_m, noise_code_m, noise_phase_m` — only columns of builtin components |
 | `arcs.csv` | `station, sat, signal, arc_id, start, end, n_cyc, start_reason, end_reason` |
 | `slips.csv` | `epoch, station, sat, signal, arc_from, arc_to, delta_n_cyc, lli_flagged` |
 | `outages.csv` | `station, start, end, kind` |
 
 Definitions:
 
-- A table with a rate (`sat_orbit_clock.csv`, `sat_bias.csv`, `rcv_bias.csv`) is written on its own grid, the epochs `period.start + m * rate` with `m` an integer, whatever the observation interval. A rate is a multiple of 0.001 s. The rows go from the last grid epoch before the first observation epoch to the first grid epoch at or after the last observation epoch, so that the truth of every observation lies between two rows. The first row is earlier than the first observation epoch, and therefore earlier than `period.start` (`m = -1`), because the satellite quantities of an observation belong to the transmit time, a light time (0.07 s to 0.09 s for GPS) and the receiver clock offset before the epoch tag; a rate shorter than that does not enclose the first observation. The other exception is a gap of the truth: a satellite has no row at a grid epoch at which it has no truth (§4), so its last observation before the gap or its first one after it can lie outside its rows. The last row is later than `period.end` when the period is not a multiple of the rate. In a part of a dataset the observation epochs are those of the part.
+- A table with a rate (`sat_orbit_clock.csv`, `sat_bias.csv`, `rcv_bias.csv`, `tropo.csv`, `iono.csv`) is written on its own grid, the epochs `period.start + m * rate` with `m` an integer, whatever the observation interval. A rate is a multiple of 0.001 s. The rows go from the last grid epoch before the first observation epoch to the first grid epoch at or after the last observation epoch, so that the truth of every observation lies between two rows. The first row is earlier than the first observation epoch, and therefore earlier than `period.start` (`m = -1`), because the satellite quantities of an observation belong to the transmit time, a light time (0.07 s to 0.09 s for GPS) and the receiver clock offset before the epoch tag; a rate shorter than that does not enclose the first observation. The other exception is a gap of the truth: a satellite has no row at a grid epoch at which it has no truth (§4), so its last observation before the gap or its first one after it can lie outside its rows. In `iono.csv` a satellite has no row while it is below the horizon either: with an elevation mask near 0, or with a rate that is long compared with the time from the horizon to the mask, the first and the last observations of a pass can lie outside its rows. The last row is later than `period.end` when the period is not a multiple of the rate. In a part of a dataset the observation epochs are those of the part.
 - `sat_orbit_clock.csv` has one row per epoch of its grid (`table_rates_s.sat_orbit_clock`, default 30 s) and per satellite of the selected systems that has a truth at that epoch (§4), whether or not a station observes the satellite. A row outside the period is written like any other; a satellite without a truth there has none, and before the first and after the last record of the orbit or of the clock product no satellite has one. Positions and clocks are those of the satellite at that GPST epoch (not at a transmit time), in ECEF at that epoch.
 - `x/y/z_m`, `clk_s`: truth (product, interpolated). `bx/by/bz_m`, `bclk_s`: computed from the broadcast record identified by `iode` (§4). `health` is the health word of that record (GPS: 0 is healthy). `iode`, `health` and the columns after them are empty when the navigation file has no record that is valid at the epoch.
 - `clk_s` and `bclk_s` do not contain the periodic relativistic term, like the clocks of a clock product and of an SSR correction. The effective satellite clock of the observation equations is `dt^s = clk_s + dt_rel` (§2).
 - `d_*`: truth minus broadcast. Position difference in the satellite radial / along-track / cross-track frame built from the broadcast position `r` and velocity `v`, both in ECEF: `v` is the velocity in the Earth-fixed frame (the time derivative of the ECEF position), not the inertial velocity. Along-track `v / |v|`, cross-track `r x v / |r x v|`, radial = along-track x cross-track. These are the axes with which MRTKLIB applies an SSR orbit correction (`satpos_ssr()`). `d_clk_m = c (clk_s - bclk_s)`. These are the true SSR orbit and clock corrections with respect to the given IODE (the sign of a correction message is applied by the encoder, not here).
 - `iode_changes.csv`: one row per change of the current broadcast record of a satellite, looked for at every epoch of the observation grid (`period.start + k * interval_s`) whatever the table rates, for every satellite of the selected systems. `epoch` is the first such epoch at which `iode_new` is current. The table covers the rows of `sat_orbit_clock.csv`: the epochs after its first row, to the first one at or after its last row, so that every change of `iode` between two of those rows has its time here, also one at `period.end`. `iode_old` or `iode_new` is empty when there is no record before or after the change.
-- Tables marked "builtin sources only" are written only when that component's source is `builtin`; for `external` sources the input file is the truth (principle 3).
-- `sat_bias.csv`: `role` is `obs` for a signal of `observables.signals` and `datum` for a signal that is written only because the clock datum names its code (`L1W` when the observed signals are L1C and L2W). A `datum` row has an empty `phase_bias_cyc`. With these rows the condition `IF(d_C1W, d_C2W) = 0` can be checked from the table alone. The table has the satellites of `sat_orbit_clock.csv` at each epoch of its grid. It is written when the code or the phase bias is builtin; the column of the one that is not is empty, and so are the `datum` rows when the code bias is not builtin. `rcv_bias.csv` follows the same rule for its two columns.
+- Tables marked "builtin sources only" are written only when that component's source is `builtin`; for `external` sources the input file is the truth (principle 3). `tropo.csv` is written for both.
+- `sat_bias.csv`: `role` is `obs` for a signal of `observables.signals` and `datum` for a signal that is written only because the clock datum names its code (`L1W` when the observed signals are L1C and L2W). A `datum` row has an empty `phase_bias_cyc`. With these rows the condition `IF(d_C1W, d_C2W) = 0` can be checked from the table alone. The table has the satellites of `sat_orbit_clock.csv` at each epoch of its grid. It is written when the code or the phase bias is builtin; the column of the one that is not is empty, and there are no `datum` rows when the code bias is not builtin. `rcv_bias.csv` follows the same rule for its two columns.
 - `rcv_clock.csv` has one row per station and observation epoch; `epoch` is the epoch tag and `clk_s` is `dt_r` of that observation (§2).
+- `tropo.csv` has one row per station and epoch of its grid (`table_rates_s.tropo`, default 30 s). The builtin zenith wet delay is linear between nodes every 30 s from the period start ([sim-input.md §1.5](sim-input.md#15-components-and-builtin-models)), so the rows of the default rate, interpolated linearly, give the value in every observation. The slant delay follows from the row, the geometry and the mapping functions (§2). When the source is external, `zwd_m`, `grad_n_m` and `grad_e_m` are empty and the input file has them (principle 3).
+- `iono.csv` has one row per station, satellite and epoch of its grid (`table_rates_s.iono`, default 30 s) for which the satellite has a truth (§4) and is above the horizon of the station, whatever the elevation mask. `stec_tecu` is the STEC of the link at that epoch, and `I = 40.3e16 * stec / f_L1^2` (§2). It varies with the geometry, so the values between the rows are an interpolation. At the default rate, linear interpolation reproduces the delay on L1 to 0.1 mm for 99 % of the links with the default parameters (measured over 22 hours and three stations). The exception is the kink of the builtin model at the local times 8 h and 20 h of the pierce point: there the error reaches 4.5 mm above an elevation of 10 degrees and 9 mm at the horizon, in the one interval that holds the kink. The errors grow with `vtec_amplitude_tecu` (29 mm and 58 mm at 95 TECU). A smaller rate reduces them. In `none` mode the satellite position jumps when the current broadcast record changes, and the STEC with it, so the interval that holds a row of `iode_changes.csv` has an error of its own: at most 0.9 mm in the same measurement, and more when the two records describe different orbits. Such an interval is better left out of a comparison.
 - `arcs.csv`: `arc_id` numbers the arcs of one station, satellite and signal from 1. `start_reason` / `end_reason` ∈ `start, rise, set, no_orbit_clock, slip, outage, receiver_reset, end`. `n_cyc` is the integer `N` of the arc. `start` and `end` are the first and last observation epochs of the arc (both inclusive). The epoch of a slip is the first epoch of the new arc.
 - An arc starts with `start` at the first epoch of the period, with `rise` when the satellite comes above the elevation mask, and with `no_orbit_clock` when the truth of the satellite returns, or begins after the start of the period (§4). It ends with `set`, with `no_orbit_clock` when the truth goes missing, and with `end` at the last epoch of the period. The elevation is that at the true receive time of the epoch (§2).
 - Arcs are a property of the whole period. A part of a dataset lists the arcs that have an epoch in its span, each with the `arc_id`, the `n_cyc`, the reasons and the `start` and `end` it has in the whole period, also when they lie outside the span. An arc that a boundary between two parts cuts is therefore the same row in both.
@@ -200,6 +219,15 @@ Definitions:
 
 ### Changes
 
+- v0.4 (2026-12-23). The `spec` identifier stays `sim-truth-v0`.
+    - The composition of the slant tropospheric delay with its gradients, the ellipsoidal height, and the azimuth and elevation are defined (§2).
+    - The atmosphere, the biases and the external series are taken at the epoch tag; v0.3 said that the atmosphere is evaluated at the true receive time (§2). No generator of v0.3 had an atmosphere.
+    - `tropo_mapping` is `GMF` or `NMF` (§3).
+    - New table `iono.csv` (§5, §5.2). `tropo.csv` is also written when the troposphere is external, with `zhd_m` alone (§5, §5.2).
+    - `link.csv`, which no generator has written yet, loses the column `stec_tecu`: `iono.csv` has the STEC (§5, §5.2).
+    - New manifest keys: `component` of an external input and `interp` of a component with an external time series (§5.1).
+    - Reworded: `sat_bias.csv` has no `datum` rows when the code bias is not builtin; v0.3 could be read as empty rows (§5.2).
+    - A dataset without a troposphere, an ionosphere, multipath and external sources is the same as in v0.3, except for the manifest.
 - v0.3 (2026-12-23). The `spec` identifier stays `sim-truth-v0`.
     - A satellite has no truth between two product records with missing epochs between them; v0.2 interpolated across the gap (§4).
     - A satellite has no truth outside the records of the products. An observation whose transmit time is there is not generated; v0.2 held the clock of the first record for it (§4). `sat_orbit_clock.csv` and `sat_bias.csv` have no row there; the generator of v0.2 wrote rows with held or extrapolated values up to 15 minutes outside (§5.2).

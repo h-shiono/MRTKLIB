@@ -38,6 +38,10 @@ Checks
             have its transmit time outside the rows of `sat_orbit_clock.csv`,
             unless --max-outside allows a share of them (next to a gap of the
             truth); those are left to the next check
+  atmosphere
+            tropo.csv and iono.csv are the builtin models of
+            docs/reference/sim-input.md section 1.5, computed in
+            sim_model.py, and iono.csv has the satellites above the horizon
   dd        double differences of the phase minus the modelled range are the
             double differences of `n_cyc`: integers that the biases and the
             clocks cancel out of, whatever the bias tables say
@@ -57,6 +61,7 @@ import tomllib
 from datetime import datetime
 
 import numpy as np
+import sim_model as model
 
 C_LIGHT = 299792458.0
 OMGE = 7.2921151467e-5
@@ -69,14 +74,39 @@ DEFAULTS = {
     "rcv_clock": {"sigma_s": 3.0e-8, "tau_s": 3600.0},
     "sat_code_bias": {"sigma_m": 1.0, "intra_freq_sigma_m": 0.3},
     "rcv_code_bias": {"sigma_m": 1.0},
+    "ionosphere": {"vtec_min_tecu": 5.0, "vtec_amplitude_tecu": 15.0},
+    "troposphere": {"sigma_m": 0.02, "tau_s": 21600.0, "grad_n_m": 0.0, "grad_e_m": 0.0},
+    "multipath": {
+        "code_sigma_m": 0.3,
+        "phase_sigma_m": 0.003,
+        "tau_s": 100.0,
+        "elevation_dependence": "none",
+    },
     "noise": {"code_sigma_m": 0.3, "phase_sigma_m": 0.003, "elevation_dependence": "cosecant"},
 }
+
+# components in the order of the manifest, and those whose external file holds
+# parameters per station and not a time series
+COMPONENTS = (
+    "sat_code_bias",
+    "sat_phase_bias",
+    "rcv_clock",
+    "rcv_code_bias",
+    "rcv_phase_bias",
+    "ionosphere",
+    "troposphere",
+    "multipath",
+    "noise",
+    "slips",
+    "outages",
+)
+PARAMETER_FILES = ("multipath", "noise")
 
 # the keys of the configuration that name input files, and the one integer
 # (docs/reference/sim-input.md section 1.6)
 FILE_KEYS = ("stations.file", "orbit_clock.nav", "orbit_clock.sp3", "orbit_clock.clk")
 INTEGER_KEYS = ("seed",)
-SPEC_VERSION = "0.3"
+SPEC_VERSION = "0.4"
 
 # Elevations within this of the mask are not judged (rad). The simulator takes
 # the line of sight of geodist(), to the satellite position without the Earth
@@ -119,7 +149,7 @@ def config_sha256(config, base):
                 walk(val, name + ".")
             elif name == "output.dir":
                 continue
-            elif name in FILE_KEYS:
+            elif name in FILE_KEYS or (name.startswith("components.") and key == "file"):
                 files = val if isinstance(val, list) else [val]
                 lines[name] = ",".join(sha256_file(os.path.join(base, f)) for f in files)
             elif isinstance(val, list):
@@ -263,7 +293,14 @@ class SatTable:
 
 
 def model_range(table, rr, t):
-    """Return (rho, dts, elevation, clock interpolated) for the receive times t (s)."""
+    """Return (rho, dts, elevation, clock interpolated, line of sight) for the receive times t (s).
+
+    The line of sight is the unit vector to the satellite position at the
+    transmit time, without the Earth rotation of the light time: the direction
+    whose azimuth and elevation the atmosphere is mapped with
+    (docs/reference/sim-truth.md section 2). `elevation` is that of the rotated
+    position.
+    """
     up = geodetic_up(rr)
     tau = np.full(len(t), 0.075)
     for _ in range(4):
@@ -285,7 +322,8 @@ def model_range(table, rr, t):
     vel = (table.eval(t - tau + half)[0] - table.eval(t - tau - half)[0]) / (2.0 * half)
     dts = clk - 2.0 * np.einsum("ij,ij->i", rs, vel) / C_LIGHT**2
     el = np.arcsin(np.einsum("ij,j->i", los, up) / rho)
-    return rho, dts, el, inside
+    los = rs - rr[None, :]
+    return rho, dts, el, inside, los / np.linalg.norm(los, axis=1)[:, None]
 
 
 def expected_params(config):
@@ -331,8 +369,15 @@ def check_manifest(man, config, config_path, dataset):
     want = [("stations", config["stations"]["file"])]
     for role in ("nav", "sp3", "clk"):
         want += [(role, f) for f in oc.get(role, [])]
-    got = [(i["role"], i["file"], i["path"], i["sha256"]) for i in man["inputs"]]
-    exp = [(r, os.path.basename(f), f, sha256_file(os.path.join(base, f))) for r, f in want]
+    want = [(r, f, None) for r, f in want]
+    comps = config.get("components", {})
+    for comp in COMPONENTS:
+        if comps.get(comp, {}).get("source") == "external":
+            want.append(("external", comps[comp]["file"], comp))
+    got = [
+        (i["role"], i["file"], i["path"], i["sha256"], i.get("component")) for i in man["inputs"]
+    ]
+    exp = [(r, os.path.basename(f), f, sha256_file(os.path.join(base, f)), c) for r, f, c in want]
     if got != exp:
         fail("manifest: inputs differ from the paths of the configuration and their SHA-256")
     files = man["tables"] + [f for o in man["observation_outputs"] for f in o["files"]]
@@ -342,6 +387,12 @@ def check_manifest(man, config, config_path, dataset):
         path = os.path.join(dataset, out["file"])
         if not os.path.isfile(path) or out["sha256"] != sha256_file(path):
             fail("manifest: the SHA-256 of {} is not that of the file".format(out["file"]))
+    if man["conventions"]["tropo_mapping"] != config.get("conventions", {}).get(
+        "tropo_mapping", "GMF"
+    ):
+        fail("manifest: tropo_mapping is not that of the configuration")
+    if list(man["components"]) != list(COMPONENTS):
+        fail("manifest: components are not those of the specification")
     params = expected_params(config)
     for comp, entry in man["components"].items():
         source = config.get("components", {}).get(comp, {}).get("source", "none")
@@ -351,6 +402,8 @@ def check_manifest(man, config, config_path, dataset):
                     comp, entry["source"], source
                 )
             )
+        if entry.get("interp") != comps.get(comp, {}).get("interp"):
+            fail("manifest: interp of {} is not that of the configuration".format(comp))
         par, digest = params.get(comp, ({}, ""))
         if any(type(v) is not type(par.get(k)) for k, v in entry["params"].items()):
             fail("manifest: a real parameter of {} is not written as a real number".format(comp))
@@ -443,6 +496,11 @@ def main():
         "--unobserved", action="append", default=[], help="satellite without any observation"
     )
     ap.add_argument(
+        "--gmf-source",
+        default=os.path.join(os.path.dirname(__file__), "../../apps/sim/sim_gmf.c"),
+        help="source file with the coefficients of the Global Mapping Function",
+    )
+    ap.add_argument(
         "--no-truth",
         action="append",
         nargs=2,
@@ -465,9 +523,23 @@ def main():
     k1 = -(-epochs.ms(man["subset"]["end"]) // interval)
     signals = man["signals"]
     final = man["orbit_clock"]["mode"] == "final-product"
-    noise_on = man["components"]["noise"]["source"] == "builtin"
-    noise = dict(DEFAULTS["noise"])
-    noise.update(config.get("components", {}).get("noise", {}))
+    comps = config.get("components", {})
+    source = {c: man["components"][c]["source"] for c in COMPONENTS}
+    noise_on = source["noise"] != "none"
+    base = os.path.dirname(os.path.abspath(args.config))
+    series = {
+        c: model.Series(os.path.join(base, comps[c]["file"]), comps[c]["interp"], epochs)
+        for c in COMPONENTS
+        if source[c] == "external" and c not in PARAMETER_FILES
+    }
+
+    def station_params(comp, sta):
+        """Return the parameters of the noise or of the multipath of a station."""
+        if source[comp] == "external":
+            with open(os.path.join(base, comps[comp]["file"]), "rb") as fp:
+                par = tomllib.load(fp)
+            return par.get("stations", {}).get(sta) or par["default"]
+        return {**DEFAULTS[comp], **comps.get(comp, {})}
 
     tab = {t[:-4]: read_csv(os.path.join(args.dataset, t)) for t in man["tables"]}
     for name in man["tables"]:
@@ -483,6 +555,17 @@ def main():
         check_sorted("rcv_clock.csv", tab["rcv_clock"], ["epoch", "station"])
     if tab.get("rcv_bias"):
         check_sorted("rcv_bias.csv", tab["rcv_bias"], ["epoch", "station", "signal"])
+    if tab.get("tropo"):
+        check_sorted("tropo.csv", tab["tropo"], ["epoch", "station"])
+    if tab.get("iono"):
+        check_sorted("iono.csv", tab["iono"], ["epoch", "station", "sat"])
+    for name, comp, written in (
+        ("rcv_clock", "rcv_clock", source["rcv_clock"] == "builtin"),
+        ("tropo", "troposphere", source["troposphere"] != "none"),
+        ("iono", "ionosphere", source["ionosphere"] == "builtin"),
+    ):
+        if bool(tab.get(name)) != written:
+            fail("{}.csv: written or not, against the source of {}".format(name, comp))
     if tab["slips"]:
         fail("slips.csv: rows in a dataset without slips")
 
@@ -492,6 +575,8 @@ def main():
         ("sat_orbit_clock", "sat_orbit_clock"),
         ("sat_bias", "sat_bias"),
         ("rcv_bias", "rcv_bias"),
+        ("tropo", "tropo"),
+        ("iono", "iono"),
     ):
         if not tab.get(name):
             continue
@@ -499,7 +584,11 @@ def main():
         first = -(-k0 * interval // rate) * rate - rate
         last = -(-(k1 - 1) * interval // rate) * rate
         got = sorted({epochs.ms(r["epoch"]) for r in tab[name]})
-        gaps = [] if name == "rcv_bias" else [[epochs.ms(t) for t in gap] for gap in args.no_truth]
+        gaps = (
+            []
+            if name in ("rcv_bias", "tropo")
+            else [[epochs.ms(t) for t in gap] for gap in args.no_truth]
+        )
         want = [t for t in range(first, last + 1, rate) if not any(t1 < t < t2 for t1, t2 in gaps)]
         if got != want:
             fail(
@@ -573,6 +662,17 @@ def main():
     rcv_clock = {
         (r["station"], epochs.ms(r["epoch"])): float(r["clk_s"]) for r in tab.get("rcv_clock") or []
     }
+    if "rcv_clock" in series:
+        for sta in man["subset"]["stations"]:
+            for k in range(k0, k1):
+                val = series["rcv_clock"].eval((sta,), k * interval)[0]
+                rcv_clock[(sta, k * interval)] = val
+
+    def bias(comp, table, name, sig, ms):
+        """Bias of a satellite or a station at the epochs ms: of a table, or of a series."""
+        if comp in series:
+            return np.array([series[comp].eval((name, sig), int(m))[0] for m in ms])
+        return table.get((name, sig), 0.0)
 
     # --- arcs
     arcs = {}
@@ -613,6 +713,84 @@ def main():
     if files != ["obs/{}.rnx".format(s) for s in sorted(stations)]:
         fail("manifest: observation files are not those of the stations")
 
+    # --- atmosphere: the tables against the models of the specification
+    atmos = {}
+    for sta, rr in stations.items():
+        atmos[sta] = model.Atmosphere(
+            man["period"]["start"], rr, man["conventions"]["tropo_mapping"], args.gmf_source
+        )
+    if tab.get("tropo"):
+        worst = [0.0, 0.0]
+        par = {**DEFAULTS["troposphere"], **comps["troposphere"]}
+        for sta in stations:
+            rows = [r for r in tab["tropo"] if r["station"] == sta]
+            t = np.array([epochs.ms(r["epoch"]) for r in rows])
+            zhd, wet = atmos[sta].saastamoinen()
+            worst[0] = max(worst[0], max(abs(float(r["zhd_m"]) - zhd) for r in rows))
+            if source["troposphere"] == "external":
+                if any(r[c] for r in rows for c in ("zwd_m", "grad_n_m", "grad_e_m")):
+                    fail("tropo.csv: a column of the external file is written")
+                continue
+            val = np.array([[float(r[c]) for c in ("zwd_m", "grad_n_m", "grad_e_m")] for r in rows])
+            nodes = model.gauss_markov(
+                model.stream(man["seed"], "troposphere", sta), int(t[-1] // 30000) + 2, 30.0, par
+            )[0]
+            want = wet + np.interp(t, np.arange(len(nodes)) * 30000.0, par["sigma_m"] * nodes)
+            worst[1] = max(worst[1], np.abs(val[:, 0] - want).max())
+            if np.abs(val[:, 1:] - [par["grad_n_m"], par["grad_e_m"]]).max() > 1e-6:
+                fail("tropo.csv: the gradients of {} are not those configured".format(sta))
+            atmos[sta].zenith = (t, zhd, val)
+        print("tropo: zhd_m within {:.7f} m, zwd_m within {:.7f} m of the model".format(*worst))
+        if max(worst) > 1e-6:
+            fail("tropo.csv: the zenith delays are not those of the builtin model")
+    iono_rows = {}
+    for r in tab.get("iono") or []:
+        row = (epochs.ms(r["epoch"]), float(r["stec_tecu"]))
+        iono_rows.setdefault((r["station"], r["sat"]), []).append(row)
+    if iono_rows:
+        par = {**DEFAULTS["ionosphere"], **comps["ionosphere"]}
+        rate = round(man["table_rates_s"]["iono"] * 1e3)
+        grid = np.array(sorted({t for rows in iono_rows.values() for t, _ in rows}))
+        worst, nrow = 0.0, 0
+        for sta, rr in stations.items():
+            for sat in tables:
+                _, _, _, inside, los = model_range(tables[sat], rr, grid * 1e-3)
+                inside &= tables[sat].eval(grid * 1e-3 - 0.075)[2]
+                az, el = atmos[sta].azel(los)
+                rows = dict(iono_rows.get((sta, sat), []))
+                have = np.isin(grid, np.array(sorted(rows), dtype=np.int64))
+                if np.any(inside & (np.abs(el) > EL_TOL) & (have != (el > 0.0))):
+                    fail("iono.csv: {} {}: rows are not those above the horizon".format(sta, sat))
+                want = atmos[sta].stec(grid, az, el, par)
+                got = np.array([rows.get(int(t), np.nan) for t in grid])
+                pick = have & inside
+                nrow += int(pick.sum())
+                if pick.any():
+                    worst = max(worst, np.abs(got - want)[pick].max())
+        print("iono: {} rows of iono.csv within {:.6f} TECU of the model".format(nrow, worst))
+        if worst > 2e-5 or not nrow:
+            fail("iono.csv: stec_tecu is not that of the builtin model")
+
+    def delays(sta, sat, ms, az, el):
+        """Slant tropospheric delay (m) and STEC (TECU) at the epochs ms, from tables and files."""
+        trop, stec = np.zeros(len(ms)), np.zeros(len(ms))
+        if source["troposphere"] == "external":
+            val = np.array([series["troposphere"].eval((sta,), int(m)) for m in ms])
+            trop = atmos[sta].slant(ms, az, el, atmos[sta].saastamoinen()[0], val)
+        elif source["troposphere"] == "builtin":
+            t, zhd, val = atmos[sta].zenith
+            val = np.stack([np.interp(ms, t, val[:, i]) for i in range(3)], axis=1)
+            trop = atmos[sta].slant(ms, az, el, zhd, val)
+        if source["ionosphere"] == "external":
+            stec = np.array([series["ionosphere"].eval((sta, sat), int(m))[0] for m in ms])
+        elif source["ionosphere"] == "builtin":
+            t, val = np.array(iono_rows[(sta, sat)]).T
+            stec = np.interp(ms, t, val)
+            gap = t[np.clip(np.searchsorted(t, ms), 0, len(t) - 1)] - ms
+            if np.any(gap > rate) or np.any(ms < t[0]) or np.any(ms > t[-1]):
+                fail("iono.csv: {} {}: an observation is not between two rows".format(sta, sat))
+        return trop, stec
+
     amb = {}  # (station, sat, signal) -> (float ambiguity per epoch, arc id per epoch)
     seen, nobs, nout, nmask = set(), 0, 0, 0
     res_code, res_phase, z_code, z_phase = [], [], [], []
@@ -622,11 +800,13 @@ def main():
         obs, types = read_rinex(os.path.join(args.dataset, "obs", sta + ".rnx"), epochs)
         if types != [k + s[1:] for s in signals for k in "CL"]:
             fail("{}: observation types {}".format(sta, types))
+        noise = station_params("noise", sta) if noise_on else DEFAULTS["noise"]
+        multi = station_params("multipath", sta) if source["multipath"] != "none" else None
         # every satellite with a truth, observed or not, at every epoch of the run
         run_dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in run_ms])
         for sat in sorted(tables):
             trx = run_ms * 1e-3 - run_dtr
-            _, _, el, inside = model_range(tables[sat], stations[sta], trx)
+            _, _, el, inside, _ = model_range(tables[sat], stations[sta], trx)
             # the simulator starts its light-time iteration at 0.075 s and
             # needs a truth there too: next to a gap the two can differ
             inside &= tables[sat].eval(trx - 0.075)[2]
@@ -669,7 +849,7 @@ def main():
                 fail("{} {}: observed and not in sat_orbit_clock.csv".format(sta, sat))
                 continue
             dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in ms])
-            rho, dts, el, inside = model_range(tables[sat], stations[sta], ms * 1e-3 - dtr)
+            rho, dts, el, inside, los = model_range(tables[sat], stations[sta], ms * 1e-3 - dtr)
             nout += int((~inside).sum())
             rng = rho + C_LIGHT * (dtr - dts)
             if np.any(np.isnan(rng)):
@@ -684,8 +864,19 @@ def main():
                 if noise["elevation_dependence"] == "cosecant"
                 else np.ones(len(el))
             )
+            az, el_atm = atmos[sta].azel(los)
+            trop, stec = delays(sta, sat, ms, az, el_atm)
             for sig in signals:
                 lam = C_LIGHT / FREQ[sig[1]]
+                ion = 40.3e16 * stec / FREQ[sig[1]] ** 2
+                rcode, rphase = rng + trop + ion, rng + trop - ion
+                if multi:
+                    # the process runs from the period start for every epoch
+                    key = model.stream(man["seed"], "multipath", sta, sat, sig)
+                    unit = model.gauss_markov(key, int(ks.max()) + 1, interval * 1e-3, multi)
+                    fac = 1.0 / np.sin(el) if multi["elevation_dependence"] == "cosecant" else 1.0
+                    rcode = rcode + multi["code_sigma_m"] * fac * unit[0][ks]
+                    rphase = rphase + multi["phase_sigma_m"] * fac * unit[1][ks]
                 code = np.array([rec[m].get("C" + sig[1:], np.nan) for m in ms])
                 phase = np.array([rec[m].get("L" + sig[1:], np.nan) for m in ms])
                 n = np.zeros(len(ms))
@@ -695,11 +886,18 @@ def main():
                     n[in_arc], arc[in_arc] = a[3], a[2]
                 flt = np.full(nepoch, np.nan)
                 ids = np.zeros(nepoch, dtype=np.int64)
-                flt[ks], ids[ks] = phase - rng / lam, arc
+                flt[ks], ids[ks] = phase - rphase / lam, arc
                 amb[(sta, sat, sig)] = (flt, ids)
-                rc = code - (rng + rcv_code.get((sta, sig), 0.0) - sat_code.get((sat, sig), 0.0))
+                rc = code - (
+                    rcode
+                    + bias("rcv_code_bias", rcv_code, sta, sig, ms)
+                    - bias("sat_code_bias", sat_code, sat, sig, ms)
+                )
                 rp = phase - (
-                    rng / lam + n + rcv_phase.get((sta, sig), 0.0) - sat_phase.get((sat, sig), 0.0)
+                    rphase / lam
+                    + n
+                    + bias("rcv_phase_bias", rcv_phase, sta, sig, ms)
+                    - bias("sat_phase_bias", sat_phase, sat, sig, ms)
                 )
                 res_code.append(rc[inside])
                 res_phase.append(rp[inside])
@@ -737,8 +935,8 @@ def main():
                 continue
             # the simulator adds the Earth rotation as the first-order term of
             # geodist() and this script as a rotation: up to 0.1 mm apart
-            bias = 1e-4 / noise[name + "_sigma_m"]
-            if abs(mean) > 5.0 / math.sqrt(len(z)) + bias or abs(std - 1.0) > 0.05 or worst > 6.0:
+            offset = 1e-4 / noise[name + "_sigma_m"]
+            if abs(mean) > 5.0 / math.sqrt(len(z)) + offset or abs(std - 1.0) > 0.05 or worst > 6.0:
                 fail("obs: the {} residuals are not the configured noise".format(name))
     else:
         worst_c, worst_p = np.abs(res_code).max(), np.abs(res_phase).max()

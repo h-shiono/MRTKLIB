@@ -232,6 +232,8 @@ This project stands on the shoulders of giants:
 
 For detailed licensing information, please refer to [LICENSE](LICENSE).
 
+The Global Mapping Function of `mrtk sim` ([apps/sim/sim_gmf.c](apps/sim/sim_gmf.c)) is a derived work of the subroutine `GMF` of the IERS Conventions software collection (J. Boehm, B. E. Stetzler). It is not IERS Conventions software and is not endorsed by the IERS Conventions Center. Its licence, reproduced in the source file, applies to that file: include its source code when you distribute it, and acknowledge the software in published work that uses its results.
+
 ## Benchmark Datasets
 
 **Kinematic (geodetic).** The **PPC-Dataset** (Precise Positioning Challenge

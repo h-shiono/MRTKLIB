@@ -120,3 +120,5 @@ See the [Installation Guide](getting-started/install.md) for detailed build inst
 MRTKLIB is licensed under the [BSD 2-Clause License](https://github.com/h-shiono/MRTKLIB/blob/main/LICENSE).
 
 Upstream components (MALIB, MADOCALIB, CLASLIB, GSILIB) are each licensed under BSD 2-Clause by their respective authors (JAXA, TOSHIBA, Cabinet Office, Lighthouse Technology & Consulting, Mitsubishi Electric, and the Geospatial Information Authority of Japan).
+
+The Global Mapping Function of `mrtk sim` (`apps/sim/sim_gmf.c`) is a derived work of the subroutine `GMF` of the IERS Conventions software collection, by J. Boehm and B. E. Stetzler. It is not IERS Conventions software and has been neither distributed nor endorsed by the IERS Conventions Center. It is used under the licence of that software, which is reproduced in full in the source file together with a description of the changes. Two of its terms concern users: whoever distributes the routine includes its source code with the notice, and published work with results obtained by using it (a dataset of `mrtk sim` with a troposphere and `tropo_mapping = "GMF"`) acknowledges that the software was used.
