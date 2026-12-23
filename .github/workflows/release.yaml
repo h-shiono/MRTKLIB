@@ -51,7 +51,11 @@ jobs:
   build:
     name: build (linux-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    container: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+    # --init: a process that reaps orphans as PID 1. Without it a terminated
+    # child of `mrtk run` stays a zombie, and the console tests count it as running.
+    container:
+      image: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+      options: --init
     timeout-minutes: 90
     strategy:
       fail-fast: false
