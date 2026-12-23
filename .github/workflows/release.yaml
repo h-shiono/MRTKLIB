@@ -198,8 +198,25 @@ jobs:
             done
           } > "dist/$name/THIRD_PARTY_NOTICES.txt"
           cp packaging/README-binary.txt "dist/$name/README.txt"
+          # the licence of this routine asks for its source with every distribution
+          cp apps/sim/sim_gmf.c "dist/$name/sim_gmf.c"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
+
+      # Unpack what was packed: the program runs from there, and the source of
+      # sim_gmf.c and its notice are in it, as the licence of that routine asks.
+      - name: Check the archive
+        run: |
+          set -eu
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf dist/*.tar.gz
+          cd "$dir"/mrtk-*
+          ls -l
+          ./mrtk --version
+          cmp sim_gmf.c "$GITHUB_WORKSPACE/apps/sim/sim_gmf.c"
+          grep -n "IERS Conventions Software License" sim_gmf.c
+          grep -n "IERS Conventions Software License" THIRD_PARTY_NOTICES.txt
+          grep -n "(sim_gmf.c)" THIRD_PARTY_NOTICES.txt
 
       - uses: actions/upload-artifact@v4
         with:

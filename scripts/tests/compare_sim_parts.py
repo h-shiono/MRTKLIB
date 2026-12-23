@@ -43,6 +43,8 @@ GRID_TABLES = {
     "sat_orbit_clock.csv": "sat_orbit_clock",
     "sat_bias.csv": "sat_bias",
     "rcv_bias.csv": "rcv_bias",
+    "tropo.csv": "tropo",
+    "iono.csv": "iono",
 }
 
 

@@ -110,6 +110,8 @@ jobs:
           cp build-wasm/web/mrtk.js build-wasm/web/mrtk.wasm "dist/$name/"
           cp packaging/wasm/worker.js packaging/wasm/index.html packaging/wasm/README.txt "dist/$name/"
           cp LICENSE "dist/$name/LICENSE"
+          # the licence of this routine asks for its source with every distribution
+          cp apps/sim/sim_gmf.c "dist/$name/sim_gmf.c"
           em="$EMSDK/upstream/emscripten"
           {
             cat packaging/wasm/THIRD_PARTY_NOTICES.txt
@@ -120,6 +122,22 @@ jobs:
           } > "dist/$name/THIRD_PARTY_NOTICES.txt"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
+
+      # Unpack what was packed: the program is there, and the source of
+      # sim_gmf.c and its notice are in it, as the licence of that routine asks.
+      - name: Check the archive
+        run: |
+          set -eu
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf dist/*.tar.gz
+          cd "$dir"/mrtk-*
+          ls -l
+          test -s mrtk.js
+          test -s mrtk.wasm
+          cmp sim_gmf.c "$GITHUB_WORKSPACE/apps/sim/sim_gmf.c"
+          grep -n "IERS Conventions Software License" sim_gmf.c
+          grep -n "IERS Conventions Software License" THIRD_PARTY_NOTICES.txt
+          grep -n "(sim_gmf.c)" THIRD_PARTY_NOTICES.txt
 
       - uses: actions/upload-artifact@v4
         with:

@@ -30,8 +30,8 @@
 #define MAXENTRY (SIM_MAXNAME + 16)    /* max length of a file name of a dataset, terminator included */
 
 static const char* const table_names[SIM_NTAB] = {
-    "stations.csv",  "sat_orbit_clock.csv", "iode_changes.csv", "sat_bias.csv",
-    "rcv_clock.csv", "rcv_bias.csv",        "arcs.csv",         "slips.csv",
+    "stations.csv", "sat_orbit_clock.csv", "iode_changes.csv", "sat_bias.csv", "rcv_clock.csv",
+    "rcv_bias.csv", "tropo.csv",           "iono.csv",         "arcs.csv",     "slips.csv",
 };
 static const char* const table_headers[SIM_NTAB] = {
     "station,x_m,y_m,z_m,antenna,receiver,tier",
@@ -40,10 +40,13 @@ static const char* const table_headers[SIM_NTAB] = {
     "epoch,sat,signal,role,code_bias_m,phase_bias_cyc",
     "epoch,station,clk_s",
     "epoch,station,signal,code_bias_m,phase_bias_cyc",
+    "epoch,station,zhd_m,zwd_m,grad_n_m,grad_e_m",
+    "epoch,station,sat,stec_tecu",
     "station,sat,signal,arc_id,start,end,n_cyc,start_reason,end_reason",
     "epoch,station,sat,signal,arc_from,arc_to,delta_n_cyc,lli_flagged",
 };
 static const char* const reason_names[] = {"start", "rise", "set", "no_orbit_clock", "end"};
+static const char* const interp_names[] = {"hold", "linear", "cubic"};
 static const char* const source_names[] = {"none", "builtin", "external"};
 static const char* const rate_names[SIM_NRATE] = {"sat_orbit_clock", "sat_bias", "rcv_bias", "tropo", "iono"};
 static const char status_complete[] = "\"status\": \"complete\"";
@@ -66,6 +69,10 @@ static int table_written(const sim_cfg_t* cfg, int tab) {
             return builtin(cfg, SIM_COMP_RCV_CLOCK);
         case SIM_TAB_RCV_BIAS:
             return builtin(cfg, SIM_COMP_RCV_CODE_BIAS) || builtin(cfg, SIM_COMP_RCV_PHASE_BIAS);
+        case SIM_TAB_TROPO: /* the hydrostatic delay is a builtin model with both sources */
+            return cfg->source[SIM_COMP_TROPOSPHERE] != SIM_SRC_NONE;
+        case SIM_TAB_IONO:
+            return builtin(cfg, SIM_COMP_IONOSPHERE);
         default:
             return 1;
     }
@@ -585,14 +592,64 @@ static void write_rcv_bias(FILE* fp, const sim_cfg_t* cfg, double (*bias)[2][SIM
         }
     }
 }
+/* tropo.csv ----------------------------------------------------------------------------------
+ * With an external source the hydrostatic delay alone: the rest is in the input file.
+ *-----------------------------------------------------------------------------*/
+static void write_tropo(FILE* fp, const sim_cfg_t* cfg, sim_tropo_t* trp) {
+    const sim_sta_t* sta;
+    sim_zenith_t zen;
+    int64_t ms, last, rate = cfg->rate_ms[SIM_RATE_TROPO];
+    char epoch[24];
+    int i;
+
+    for (i = 0; i < cfg->nsel; i++) {
+        sim_tropo_init(cfg, cfg->sta + cfg->sel[i], trp + i);
+    }
+    for (grid_range(cfg, rate, &ms, &last); ms <= last; ms += rate) {
+        sim_time_str(cfg, ms, epoch);
+        for (i = 0; i < cfg->nsel; i++) {
+            sta = cfg->sta + cfg->sel[i];
+            if (builtin(cfg, SIM_COMP_TROPOSPHERE)) {
+                sim_zenith(cfg, sta, ms, trp + i, &zen);
+                fprintf(fp, "%s,%s,%.6f,%.6f,%.6f,%.6f\n", epoch, sta->name, zen.zhd, zen.zwd, zen.grad_n, zen.grad_e);
+            } else {
+                fprintf(fp, "%s,%s,%.6f,,,\n", epoch, sta->name, sim_zhd(sta));
+            }
+        }
+    }
+}
+/* iono.csv -----------------------------------------------------------------------------------*/
+static void write_iono(FILE* fp, const sim_cfg_t* cfg, const nav_t* nav) {
+    const sim_sta_t* sta;
+    int64_t ms, last, rate = cfg->rate_ms[SIM_RATE_IONO];
+    gtime_t time;
+    double azel[2];
+    char id[8], epoch[24];
+    int i, j;
+
+    for (grid_range(cfg, rate, &ms, &last); ms <= last; ms += rate) {
+        time = sim_time(cfg, ms);
+        sim_time_str(cfg, ms, epoch);
+        for (i = 0; i < cfg->nsel; i++) {
+            sta = cfg->sta + cfg->sel[i];
+            for (j = 0; j < cfg->nsat; j++) {
+                if (sim_sat_azel(cfg, nav, sta, time, cfg->sat[j], azel)) {
+                    satno2id(cfg->sat[j], id);
+                    fprintf(fp, "%s,%s,%s,%.6f\n", epoch, sta->name, id, sim_stec(cfg, sta->pos, time, azel));
+                }
+            }
+        }
+    }
+}
 int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb) {
     FILE* fp;
     const eph_t** prev = (const eph_t**)calloc((size_t)cfg->nsat, sizeof(eph_t*));
     sim_clock_t* clk = (sim_clock_t*)calloc((size_t)cfg->nsel, sizeof(sim_clock_t));
+    sim_tropo_t* trp = (sim_tropo_t*)calloc((size_t)cfg->nsel, sizeof(sim_tropo_t));
     double (*bias)[2][SIM_MAXSIG] = calloc((size_t)cfg->nsel, sizeof(*bias));
     int tab, stat = 0;
 
-    if (!prev || !clk || !bias) {
+    if (!prev || !clk || !trp || !bias) {
         sim_error("out of memory");
         goto done;
     }
@@ -622,6 +679,12 @@ int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t
             case SIM_TAB_RCV_BIAS:
                 write_rcv_bias(fp, cfg, bias);
                 break;
+            case SIM_TAB_TROPO:
+                write_tropo(fp, cfg, trp);
+                break;
+            case SIM_TAB_IONO:
+                write_iono(fp, cfg, nav);
+                break;
             default:
                 break; /* slips.csv: no slip is injected in this version, the header is all */
         }
@@ -633,6 +696,7 @@ int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t
 done:
     free(prev);
     free(clk);
+    free(trp);
     free(bias);
     return stat;
 }
@@ -676,7 +740,11 @@ static void json_inputs(FILE* fp, const sim_cfg_t* cfg) {
         json_string(fp, p ? p + 1 : in->written);
         fprintf(fp, ", \"path\": ");
         json_string(fp, in->written);
-        fprintf(fp, ", \"sha256\": \"%s\"}", in->sha256);
+        fprintf(fp, ", \"sha256\": \"%s\"", in->sha256);
+        if (in->comp >= 0) {
+            fprintf(fp, ", \"component\": \"%s\"", sim_comp_name(in->comp));
+        }
+        fputc('}', fp);
     }
 }
 /* the files of the dataset with their hashes, once they are all written ----------------*/
@@ -724,7 +792,11 @@ static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
         sim_sha256_final(&ctx, digest);
         sim_sha256_hex(digest, hex);
     }
-    fprintf(fp, "}, \"params_sha256\": \"%s\"}%s\n", hex, comp < SIM_NCOMP - 1 ? "," : "");
+    fprintf(fp, "}, \"params_sha256\": \"%s\"", hex);
+    if (cfg->source[comp] == SIM_SRC_EXTERNAL && cfg->interp[comp] >= 0) {
+        fprintf(fp, ", \"interp\": \"%s\"", interp_names[cfg->interp[comp]]);
+    }
+    fprintf(fp, "}%s\n", comp < SIM_NCOMP - 1 ? "," : "");
 }
 static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables, const names_t* obs, int complete) {
     static const char* const off[] = {"shapiro", "phase_windup", "solid_tide", "ocean_loading", "pole_tide"};
@@ -766,7 +838,8 @@ static int write_manifest(FILE* fp, const sim_cfg_t* cfg, const names_t* tables,
     for (i = 0; i < (int)(sizeof(off) / sizeof(off[0])); i++) {
         fprintf(fp, "    \"%s\": \"off\",\n", off[i]);
     }
-    fprintf(fp, "    \"clock_datum\": \"IF(C1W,C2W)\",\n    \"tropo_mapping\": \"GMF\"\n  },\n");
+    fprintf(fp, "    \"clock_datum\": \"IF(C1W,C2W)\",\n    \"tropo_mapping\": \"%s\"\n  },\n",
+            cfg->mapf == SIM_MAPF_NMF ? "NMF" : "GMF");
 
     fprintf(fp, "  \"orbit_clock\": {\"mode\": \"%s\", ", final ? "final-product" : "none");
     if (final) {
