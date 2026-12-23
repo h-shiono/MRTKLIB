@@ -207,14 +207,19 @@ set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
 # Coverage builds: atomic gcov counters for the code that tests run on several
-# threads. utest_geoid_threads calls geoidh() from four threads and
-# utest_trace_sink traces from several threads; with plain counters concurrent
-# increments are lost and gcovr fails on the negative counts GCC derives from
-# them. Atomic counters for every file made the test run 6.5 times slower
-# (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
-# are limited to these files. Add a file here when a test runs it on threads.
+# threads. utest_geoid_threads calls geoidh() from four threads,
+# utest_trace_sink traces from several threads, and the server and stream code
+# runs on the server and console threads of the rtkrcv_console* and
+# rtkrcv_status_rtcm tests; with plain counters concurrent increments are lost
+# and gcovr fails on the negative counts GCC derives from them. Atomic counters
+# for every file made the test run 6.5 times slower (466 s to over 3000 s, CLAS
+# VRS-RTK timeouts), so they are limited to these files. Add a file here when a
+# test runs it on threads.
+# The files of `mrtk run` have their own list after the mrtk target: an entry
+# here would be lost when that section sets their COMPILE_OPTIONS.
 if(CMAKE_C_FLAGS MATCHES "--coverage")
     set_source_files_properties(src/models/mrtk_geoid.c src/core/mrtk_trace.c
+        src/stream/mrtk_rtksvr.c src/stream/mrtk_stream.c
         PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
 endif()
 # Macros that change the layout of the public structs. They are PUBLIC, so a
@@ -443,6 +448,14 @@ if(MRTK_BUILD_APPS)
     set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
         COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
     )
+    # Coverage builds: atomic gcov counters, as for the library files above. The
+    # console tests (rtkrcv_console*, rtkrcv_status_rtcm, utest_vt,
+    # utest_rcvcmd_events) run these files on the console, collector and main
+    # threads (#822). APPEND keeps the -std=c11 just set.
+    if(CMAKE_C_FLAGS MATCHES "--coverage")
+        set_property(SOURCE apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c
+            APPEND PROPERTY COMPILE_OPTIONS -fprofile-update=atomic)
+    endif()
     # mrtk sim is new code and written in C11 (designated initializers, snprintf).
     set_source_files_properties(apps/sim/sim.c apps/sim/sim_config.c apps/sim/sim_gen.c apps/sim/sim_gmf.c
         apps/sim/sim_model.c apps/sim/sim_rng.c apps/sim/sim_series.c apps/sim/sim_sha256.c apps/sim/sim_truth.c PROPERTIES
