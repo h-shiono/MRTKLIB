@@ -88,20 +88,38 @@ static void brdc_state(const eph_t* eph, gtime_t time, double* rs, double* dts) 
     }
     dts[1] = (dtst[0] - dts[0]) / tt;
 }
-int sim_sat_truth(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, gtime_t teph, int sat, double* rs,
-                  double* dts) {
+/* satellite position, velocity and clock at a time, and whether they are a truth --
+ * A product also has values where it is no truth (truth = 0): across missing
+ * epochs, before its first and after its last record, and with the clock of
+ * the SP3 file. The light-time equation steps over such times on its way.
+ * return : 0 = no value
+ *-----------------------------------------------------------------------------*/
+static int sat_state(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, gtime_t teph, int sat, double* rs,
+                     double* dts, int* truth) {
     const eph_t* eph;
+    int status;
 
     if (cfg->mode == SIM_ORB_FINAL) {
         /* a zero clock means "no precise clock", for which a user falls back
            to the broadcast clock: the product is no truth for that epoch */
-        return peph2pos(time, sat, nav, 0, rs, dts, NULL) && dts[0] != 0.0;
+        if (!peph2pos_ex(time, sat, nav, 0, rs, dts, NULL, &status) || dts[0] == 0.0) {
+            return 0;
+        }
+        *truth = !status;
+        return 1;
     }
     if (!(eph = sim_current_brdc(nav, teph, sat))) {
         return 0;
     }
     brdc_state(eph, time, rs, dts);
+    *truth = 1;
     return 1;
+}
+int sim_sat_truth(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, gtime_t teph, int sat, double* rs,
+                  double* dts) {
+    int truth;
+
+    return sat_state(cfg, nav, time, teph, sat, rs, dts, &truth) && truth;
 }
 int sim_sat_row(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, int sat, sim_satrow_t* row) {
     const eph_t* eph;
@@ -152,22 +170,26 @@ int sim_sat_row(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, int sat, s
  *          double *dts      O   satellite clock at the transmit time (s)
  *          double *el       O   elevation at the station (rad)
  * return : LINK_OBS (outputs set), LINK_BELOW the elevation mask, or
- *          LINK_NOTRUTH when the mode has no truth for the satellite at that time
+ *          LINK_NOTRUTH when the mode has no truth for the satellite at the
+ *          transmit time
  *-----------------------------------------------------------------------------*/
 static int link_geometry(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t* sta, gtime_t time, gtime_t teph,
                          int sat, double* rho, double* dts, double* el) {
     double rs[6], clk[2], e[3], azel[2], tau = 0.075;
-    int i;
+    int i, truth = 0;
 
     for (i = 0; i < LIGHTTIME_ITER; i++) {
-        if (!sim_sat_truth(cfg, nav, timeadd(time, -tau), teph, sat, rs, clk) ||
+        if (!sat_state(cfg, nav, timeadd(time, -tau), teph, sat, rs, clk, &truth) ||
             (*rho = geodist(rs, sta->rr, e)) <= 0.0) {
             return LINK_NOTRUTH;
         }
         if (i == 0 && satazel(sta->pos, e, azel) < cfg->elmask - EL_MARGIN) {
-            return LINK_BELOW;
+            return truth ? LINK_BELOW : LINK_NOTRUTH;
         }
         tau = *rho / CLIGHT;
+    }
+    if (!truth) {
+        return LINK_NOTRUTH;
     }
     *dts = clk[0];
     *el = satazel(sta->pos, e, azel);

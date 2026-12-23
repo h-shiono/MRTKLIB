@@ -685,7 +685,7 @@ set_tests_properties(dataset_fetch_selftest PROPERTIES TIMEOUT 60 LABELS "utest"
 set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
-    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
+    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_peph_status t_ppp t_preceph
     t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
 # These write plot data files that no test reads: into the build tree, not
@@ -6216,7 +6216,9 @@ set_tests_properties(sim_long_parts_stations sim_long_parts_spans sim_long_parts
 add_test(NAME sim_inputs_gen
     COMMAND ${Python3_EXECUTABLE} ${_SIM_PY}/craft_sim_inputs.py --nav ${_SIM_NAV} --sp3 ${_SIM_SP3}
         --clk ${_SIM_CLK} --out ${_SIM_EDIT} --drop-nav G02 --unhealthy G07
-        --clk-gap G14 00:33:00 00:36:00 --split 00:35:00)
+        --clk-gap G14 00:33:00 00:36:00 --split 00:35:00
+        --clk-epochs 00:33:30 00:37:30 --sp3-epochs 00:35:00 00:35:00
+        --far-gap 00:40:00 03:00:00 00:50:00)
 set_tests_properties(sim_inputs_gen PROPERTIES
     FIXTURES_REQUIRED igs_iflc_data FIXTURES_SETUP sim_inputs TIMEOUT 60 LABELS "regression;sim")
 
@@ -6234,6 +6236,59 @@ add_test(NAME sim_gap_part
         ${Python3_EXECUTABLE} ${_SIM_PY}/compare_sim_parts.py)
 set_tests_properties(sim_gap_part PROPERTIES
     FIXTURES_REQUIRED "igs_iflc_data;sim_inputs;sim_gap_out" TIMEOUT 120 LABELS "absolute;sim")
+
+# Epochs that a product misses for all satellites (#818). The interpolation
+# has records on both sides and gives a value: it is not a truth. Every
+# satellite loses its truth between the records on the two sides of the gap,
+# and has it again outside it.
+#   clkgap  no clock epoch from 00:33:30 to 00:37:30
+#   sp3gap  no orbit epoch 00:35:00; outside the gap the truth is the
+#           interpolation over it, so the checks of the dataset hold there too
+# The last observation before the gap has its epoch at the last record before
+# it, and the first one after it a second after the next record: their truth is
+# that of the transmit time, a light time earlier.
+_sim_dataset(clkgap FIXTURES sim_inputs OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_SP3}\"]\nclk = [\"${_SIM_EDIT}/clk_epochs.clk\"]")
+_sim_dataset(sp3gap START "2026-05-01T00:27:00" END "2026-05-01T00:43:00" FIXTURES sim_inputs
+    OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_epochs.sp3\"]\nclk = [\"${_SIM_CLK}\"]")
+_sim_truth(clkgap --no-truth 2026-05-01T00:33:00.000 2026-05-01T00:38:00.000
+    --expect-arc "ST01,G01,L1C,1,2026-05-01T00:30:00.000,2026-05-01T00:33:00.000,551,start,no_orbit_clock"
+    --expect-arc "ST01,G01,L1C,2,2026-05-01T00:38:01.000,2026-05-01T00:39:59.000,-507,no_orbit_clock,end")
+_sim_truth(sp3gap --no-truth 2026-05-01T00:30:00.000 2026-05-01T00:40:00.000
+    --expect-arc "ST01,G01,L1C,1,2026-05-01T00:27:00.000,2026-05-01T00:30:00.000,551,start,no_orbit_clock"
+    --expect-arc "ST01,G01,L1C,2,2026-05-01T00:40:01.000,2026-05-01T00:42:59.000,-507,no_orbit_clock,end")
+# neargap ends five minutes before the orbit gap: the interpolation window
+# reaches over it, and every satellite keeps its truth. The gap is in the
+# warning of all three.
+_sim_dataset(neargap START "2026-05-01T00:24:00" END "2026-05-01T00:25:00" FIXTURES sim_inputs
+    OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_epochs.sp3\"]\nclk = [\"${_SIM_CLK}\"]")
+_sim_truth(neargap)
+# fargap has a clock gap from 00:40:00 to 03:00:00 and an orbit product that ends
+# at 00:50:00: halfway in the gap no satellite has a value, and the command
+# warns of it all the same.
+_sim_dataset(fargap START "2026-05-01T00:39:00" END "2026-05-01T00:42:00" FIXTURES sim_inputs
+    OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
+    ORBIT_CLOCK "mode = \"final-product\"\nnav = [\"${_SIM_NAV}\"]\nsp3 = [\"${_SIM_EDIT}/sp3_far.sp3\"]\nclk = [\"${_SIM_EDIT}/clk_far.clk\"]")
+_sim_truth(fargap --no-truth 2026-05-01T00:40:00.000 2026-05-01T03:00:00.000 --expect-reason no_orbit_clock)
+set_tests_properties(sim_fargap_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "clock product has no epoch between 2026/05/01 00:40:00 and 2026/05/01 03:00:00: [^\n]*\n[^\n]*3 stations, 180 epochs")
+set_tests_properties(sim_clkgap_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "clock product has no epoch between 2026/05/01 00:33:00 and 2026/05/01 00:38:00: [^\n]*\n[^\n]*3 stations, 600 epochs")
+set_tests_properties(sim_sp3gap_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "orbit product has no epoch between 2026/05/01 00:30:00 and 2026/05/01 00:40:00: [^\n]*\n[^\n]*3 stations, 960 epochs")
+set_tests_properties(sim_neargap_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "orbit product has no epoch between 2026/05/01 00:30:00 and 2026/05/01 00:40:00: [^\n]*\n[^\n]*3 stations, 60 epochs")
+
+# A period that starts at the first record of both products: the first epoch has
+# its transmit times before that record, where there is no truth, and so no
+# observation, and no table has a row there (sim-truth.md sections 4 and 5.2).
+_sim_dataset(first START "2026-05-01T00:00:00" END "2026-05-01T00:01:00" ORBIT_CLOCK "${_SIM_FINAL}"
+    OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}")
+_sim_truth(first --no-truth 2026-04-30T23:59:00.000 2026-05-01T00:00:00.000 --expect-reason no_orbit_clock)
+set_tests_properties(sim_first_gen PROPERTIES PASS_REGULAR_EXPRESSION
+    "period starts at the first record of a product: [^\n]*\n[^\n]*3 stations, 60 epochs")
 _sim_dataset(none_edit FIXTURES sim_inputs OUTPUT "${_SIM_1HZ}" COMPONENTS "${_SIM_CLOCK}${_SIM_BIAS}"
     ORBIT_CLOCK "mode = \"none\"\nnav = [\"${_SIM_EDIT}/nav_edit.rnx\"]")
 _sim_truth(none_edit --unobserved G02 --health G07=63)

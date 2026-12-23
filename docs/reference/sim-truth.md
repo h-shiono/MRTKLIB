@@ -1,6 +1,6 @@
-# Simulation Truth Specification (`mrtk sim`) — v0.2
+# Simulation Truth Specification (`mrtk sim`) — v0.3
 
-Status: v0.2, fixed as §6 says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
+Status: v0.3, fixed as §6 says. `mrtk sim` is under development: this page specifies the interface it is built to, and parts of it are not implemented yet. The [CLI reference](../guide/cli.md#mrtk-sim) says what the current version does.
 
 Defines the truth output of `mrtk sim`, the network-scale observation simulator, and the conventions that both the simulator and an estimator validated against it must follow. Inputs to the simulator are specified in [Simulation Input Specification](sim-input.md).
 
@@ -71,7 +71,7 @@ In `none` mode the truth is the broadcast ephemeris exactly as MRTKLIB evaluates
 
 **Broadcast record of an epoch.** The record that the truth tables call current (`iode`) is, in v0, the record of the navigation file whose time of ephemeris is closest to the epoch: the rule of MRTKLIB's `seleph()`. A user in real time holds the latest record received so far, which can be a different one; that rule may be added as an option in a later minor version.
 
-**Satellites without truth.** A satellite is observed only while the mode has a truth for it. In `final-product` mode that takes an orbit and a clock in the products at the transmit time, as MRTKLIB interpolates them: a satellite that the SP3 files do not hold has none, and neither has one whose clock records are missing around the epoch. In `none` mode it takes a broadcast record that is valid at the epoch. When the truth of a tracked satellite goes missing, its arcs end with the reason `no_orbit_clock`; when it returns, new arcs start with the same reason (§5.2).
+**Satellites without truth.** A satellite is observed only while the mode has a truth for it. In `final-product` mode that takes an orbit and a clock in the products at the transmit time, as MRTKLIB interpolates them: a satellite that the SP3 files do not hold has none, and neither has one whose clock records are missing around the epoch. No satellite has a truth before the first or after the last record of the orbit or of the clock product, nor between two records of one of them that have missing epochs between them ([sim-input.md §1.4](sim-input.md#14-orbit-and-clock)), although MRTKLIB gives a value there. An observation is generated only when its transmit time has a truth: one whose signal left the satellite before the first record is not. In `none` mode it takes a broadcast record that is valid at the epoch. When the truth of a tracked satellite goes missing, its arcs end with the reason `no_orbit_clock`; when it returns, new arcs start with the same reason (§5.2).
 
 **Satellites a user cannot use.** In `final-product` mode a satellite is observed whether or not the navigation file has a record for it, and in every mode whether or not its record says that it is healthy: a real receiver tracks such a satellite too. `sat_orbit_clock.csv` leaves `iode` and the broadcast columns empty when there is no record, and gives the health word of the record in `health`. Excluding the satellite is the decision of the estimator.
 
@@ -112,7 +112,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 ```json
 {
   "spec": "sim-truth-v0",
-  "spec_version": "0.2",
+  "spec_version": "0.3",
   "status": "complete",
   "generator": {"name": "mrtk sim", "version": "", "git": ""},
   "scenario": "",
@@ -134,7 +134,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 }
 ```
 
-- `spec` names this specification and its major version. `spec_version` is the version of this page that the dataset follows (`0.2`): a reader checks `spec`, and learns from `spec_version` which additions of the minor versions (§6) the dataset has.
+- `spec` names this specification and its major version. `spec_version` is the version of this page that the dataset follows (`0.3`): a reader checks `spec`, and learns from `spec_version` which additions of the minor versions (§6) the dataset has.
 - `status` is `complete` when every file of the dataset is written, and `incomplete` before. The simulator writes the manifest first, with `incomplete` and the files the run is going to write, and replaces it at the end of the run; it also marks the manifest of a dataset `incomplete` before `--overwrite` removes a file of it. **A reader must not use a dataset whose `status` is not `complete`**: the run that wrote it stopped, and files that the manifest lists are missing or cut short. A manifest is replaced as a whole (written as `manifest.json.tmp` and renamed), so the directory never holds a part of one. `manifest.json.tmp` is a working name of the simulator: a file or a link of that name in the output directory is removed, of a link the link only, and does not make the directory count as not empty.
 - `generator` identifies the program: `version` is the MRTKLIB version and `git` is the description of the source it was built from, as `mrtk --version` prints it (`git describe --always --dirty --tags --match 'v*'`: the last version tag, the number of commits since, the abbreviated commit, and `-dirty` when the working tree had uncommitted changes). It is `unknown` for a build outside a git checkout. A dataset is determined by the configuration, its inputs, the seed and the generator; the bytes of the manifest therefore differ between two builds.
 - `components` lists every component of the input specification, each with the source actually used; a component omitted from the configuration appears with `"source": "none"`.
@@ -170,7 +170,7 @@ Format: CSV with a header row, UTF-8, comma separated, optionally gzip-compresse
 Definitions:
 
 - A table with a rate (`sat_orbit_clock.csv`, `sat_bias.csv`, `rcv_bias.csv`) is written on its own grid, the epochs `period.start + m * rate` with `m` an integer, whatever the observation interval. A rate is a multiple of 0.001 s. The rows go from the last grid epoch before the first observation epoch to the first grid epoch at or after the last observation epoch, so that the truth of every observation lies between two rows. The first row is earlier than the first observation epoch, and therefore earlier than `period.start` (`m = -1`), because the satellite quantities of an observation belong to the transmit time, a light time (0.07 s to 0.09 s for GPS) and the receiver clock offset before the epoch tag; a rate shorter than that does not enclose the first observation. The other exception is a gap of the truth: a satellite has no row at a grid epoch at which it has no truth (§4), so its last observation before the gap or its first one after it can lie outside its rows. The last row is later than `period.end` when the period is not a multiple of the rate. In a part of a dataset the observation epochs are those of the part.
-- `sat_orbit_clock.csv` has one row per epoch of its grid (`table_rates_s.sat_orbit_clock`, default 30 s) and per satellite of the selected systems that has a truth at that epoch (§4), whether or not a station observes the satellite. A row outside the period is written like any other; a satellite without a truth there (the product ends) has none. Positions and clocks are those of the satellite at that GPST epoch (not at a transmit time), in ECEF at that epoch.
+- `sat_orbit_clock.csv` has one row per epoch of its grid (`table_rates_s.sat_orbit_clock`, default 30 s) and per satellite of the selected systems that has a truth at that epoch (§4), whether or not a station observes the satellite. A row outside the period is written like any other; a satellite without a truth there has none, and before the first and after the last record of the orbit or of the clock product no satellite has one. Positions and clocks are those of the satellite at that GPST epoch (not at a transmit time), in ECEF at that epoch.
 - `x/y/z_m`, `clk_s`: truth (product, interpolated). `bx/by/bz_m`, `bclk_s`: computed from the broadcast record identified by `iode` (§4). `health` is the health word of that record (GPS: 0 is healthy). `iode`, `health` and the columns after them are empty when the navigation file has no record that is valid at the epoch.
 - `clk_s` and `bclk_s` do not contain the periodic relativistic term, like the clocks of a clock product and of an SSR correction. The effective satellite clock of the observation equations is `dt^s = clk_s + dt_rel` (§2).
 - `d_*`: truth minus broadcast. Position difference in the satellite radial / along-track / cross-track frame built from the broadcast position `r` and velocity `v`, both in ECEF: `v` is the velocity in the Earth-fixed frame (the time derivative of the ECEF position), not the inertial velocity. Along-track `v / |v|`, cross-track `r x v / |r x v|`, radial = along-track x cross-track. These are the axes with which MRTKLIB applies an SSR orbit correction (`satpos_ssr()`). `d_clk_m = c (clk_s - bclk_s)`. These are the true SSR orbit and clock corrections with respect to the given IODE (the sign of a correction message is applied by the encoder, not here).
@@ -179,7 +179,7 @@ Definitions:
 - `sat_bias.csv`: `role` is `obs` for a signal of `observables.signals` and `datum` for a signal that is written only because the clock datum names its code (`L1W` when the observed signals are L1C and L2W). A `datum` row has an empty `phase_bias_cyc`. With these rows the condition `IF(d_C1W, d_C2W) = 0` can be checked from the table alone. The table has the satellites of `sat_orbit_clock.csv` at each epoch of its grid. It is written when the code or the phase bias is builtin; the column of the one that is not is empty, and so are the `datum` rows when the code bias is not builtin. `rcv_bias.csv` follows the same rule for its two columns.
 - `rcv_clock.csv` has one row per station and observation epoch; `epoch` is the epoch tag and `clk_s` is `dt_r` of that observation (§2).
 - `arcs.csv`: `arc_id` numbers the arcs of one station, satellite and signal from 1. `start_reason` / `end_reason` ∈ `start, rise, set, no_orbit_clock, slip, outage, receiver_reset, end`. `n_cyc` is the integer `N` of the arc. `start` and `end` are the first and last observation epochs of the arc (both inclusive). The epoch of a slip is the first epoch of the new arc.
-- An arc starts with `start` at the first epoch of the period, with `rise` when the satellite comes above the elevation mask, and with `no_orbit_clock` when the truth of the satellite returns (§4). It ends with `set`, with `no_orbit_clock` when the truth goes missing, and with `end` at the last epoch of the period. The elevation is that at the true receive time of the epoch (§2).
+- An arc starts with `start` at the first epoch of the period, with `rise` when the satellite comes above the elevation mask, and with `no_orbit_clock` when the truth of the satellite returns, or begins after the start of the period (§4). It ends with `set`, with `no_orbit_clock` when the truth goes missing, and with `end` at the last epoch of the period. The elevation is that at the true receive time of the epoch (§2).
 - Arcs are a property of the whole period. A part of a dataset lists the arcs that have an epoch in its span, each with the `arc_id`, the `n_cyc`, the reasons and the `start` and `end` it has in the whole period, also when they lie outside the span. An arc that a boundary between two parts cuts is therefore the same row in both.
 - `slips.csv`: one row per injected slip. `lli_flagged` is `true` if the loss-of-lock indicator was set in the RINEX output.
 - `outages.csv`: `kind` ∈ `maintenance, receiver_reset, data_gap`.
@@ -187,7 +187,7 @@ Definitions:
 ### 5.3 Observation outputs
 
 - `rinex-3.05` (default) for post-processing, and/or `rtcm3-msm7` for streaming. Conversion between the two may use existing MRTKLIB tools; the manifest lists every observation file with its format.
-- RINEX files are `obs/<station>.rnx`, one per station. v0.2 writes the code and the phase of every signal (`C1C L1C C2W L2W` for the v0 signals); Doppler and signal strength are not written.
+- RINEX files are `obs/<station>.rnx`, one per station. This version writes the code and the phase of every signal (`C1C L1C C2W L2W` for the v0 signals); Doppler and signal strength are not written.
 - The `DATE` field of the RINEX header is the period start (in UTC, as the format asks), not the time of the run, so that two runs write the same bytes. `TIME OF FIRST OBS` and `TIME OF LAST OBS` are the first and the last epoch of the file that have an observation, so they differ between a part and the whole dataset; the rest of the header and the observation records do not.
 - **Quantization**: RINEX and RTCM3 have finite resolution. Truth values are defined *before* quantization; the rounding error is part of the observation noise. It is far below a cycle, so a check of double-differenced ambiguities against integers is not affected.
 - Loss-of-lock indicators follow `slips.csv` (`lli_flagged`).
@@ -196,10 +196,14 @@ Definitions:
 
 - Adding a column, table or convention key with a default: minor (v0.x).
 - Changing a sign convention, a unit, a column meaning or the layout: major (v1).
-- v0.2 is fixed by the merge of the first implementation of `mrtk sim` into the `develop` branch of MRTKLIB. Before that merge it was a draft, amended in place, each amendment with its date under Changes. Every later change to this specification or to the input specification takes a new version number, and a dataset names the version it follows in `spec_version` of its manifest (§5.1).
+- v0.2 is fixed by the merge of the first implementation of `mrtk sim` into the `develop` branch of MRTKLIB. Before that merge it was a draft, amended in place, each amendment with its date under Changes. Every later change to this specification or to the input specification takes a new version number, common to both and fixed by the merge that brings it, and a dataset names the version it follows in `spec_version` of its manifest (§5.1).
 
 ### Changes
 
+- v0.3 (2026-12-23). The `spec` identifier stays `sim-truth-v0`.
+    - A satellite has no truth between two product records with missing epochs between them; v0.2 interpolated across the gap (§4).
+    - A satellite has no truth outside the records of the products. An observation whose transmit time is there is not generated; v0.2 held the clock of the first record for it (§4). `sat_orbit_clock.csv` and `sat_bias.csv` have no row there; the generator of v0.2 wrote rows with held or extrapolated values up to 15 minutes outside (§5.2).
+    - A dataset whose products have no missing epochs and enclose its period and its table rows is the same as in v0.2, except for the manifest.
 - v0.2 (2026-12-17). The `spec` identifier stays `sim-truth-v0`.
     - `clk_s` and `bclk_s` exclude the periodic relativistic term; `dt^s = clk_s + dt_rel` is stated in §2 and §5.2.
     - `sat_bias.csv` gains the column `role` and the rows of the clock-datum signals (§5.2).
