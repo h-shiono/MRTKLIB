@@ -138,6 +138,15 @@ CASES = {
         r"no rcv_clock for station ST01 at 2026-05-01T00:30:00.000: its first record is later",
         ["--span", "2026-05-01T00:33:10", "2026-05-01T00:36:00"],
     ),
+    # above 75 degrees ST02 has no satellite in the first minutes: the generation of
+    # the part ends before the epoch without a clock, and must not hide it
+    "part_clock_end": (
+        "rcv_clock.csv",
+        lambda t: lines_where(t, lambda f: clock_of(f[0]) <= "00:35:00"),
+        r"no rcv_clock for station ST02 at 2026-05-01T00:35:01.000: its last record is earlier",
+        ["--stations", "ST02", "--span", "2026-05-01T00:30:00", "2026-05-01T00:31:00"],
+        ("elevation_mask_deg = 10.0", "elevation_mask_deg = 75.0"),
+    ),
     "signal": (
         "rcv_phase_bias.csv",
         lambda t: t.replace(",L1C,", ",C1C,", 1),
@@ -211,7 +220,9 @@ def main():
         config = fp.read()
     failed = 0
     shutil.rmtree(args.work, ignore_errors=True)
-    for name, (file, change, message, *options) in CASES.items():
+    for name, (file, change, message, *more) in CASES.items():
+        options = more[0] if more else []
+        setting = more[1] if len(more) > 1 else None
         work = os.path.join(args.work, name)
         shutil.copytree(args.inputs, os.path.join(work, "inputs"))
         if file:
@@ -225,9 +236,13 @@ def main():
             with open(path, "w") as fp:
                 fp.write(new)
         with open(os.path.join(work, "sim.toml"), "w") as fp:
-            fp.write(config.replace(args.inputs, "inputs"))
+            text = config.replace(args.inputs, "inputs")
+            if setting:
+                assert setting[0] in text, setting[0]
+                text = text.replace(*setting)
+            fp.write(text)
         run = subprocess.run(
-            [args.mrtk, "sim", os.path.join(work, "sim.toml")] + (options[0] if options else []),
+            [args.mrtk, "sim", os.path.join(work, "sim.toml")] + options,
             capture_output=True,
             text=True,
         )
@@ -238,6 +253,10 @@ def main():
                 run.returncode == int(not message.startswith("warning"))
                 and re.search(message, run.stderr) is not None
             )
+        # the receiver clock is checked before the dataset is started
+        if file == "rcv_clock.csv" and os.path.exists(os.path.join(work, "out")):
+            print("FAIL: {}: an output directory was written".format(name))
+            ok = False
         print("{}: {}: {}".format("ok  " if ok else "FAIL", name, run.stderr.strip()[:300]))
         failed += not ok
     print("PASS" if not failed else "{} case(s) failed".format(failed))

@@ -498,7 +498,8 @@ int64_t sim_integer(const sim_stream_t* stream, uint64_t counter, uint64_t draw,
  *
  * Of a series with stations only the records of the stations of the run are
  * kept, but every row of the file is checked. External satellite code biases
- * are checked against the clock datum.
+ * are checked against the clock datum, and an external receiver clock has a
+ * value at every epoch of the period, also for a part.
  *
  * @param[in,out] cfg  configuration, after sim_select()
  * @return 1 on success, 0 on error (reported on stderr)

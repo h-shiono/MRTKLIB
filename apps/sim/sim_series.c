@@ -326,6 +326,25 @@ static int load_file(sim_cfg_t* cfg, int comp) {
     fclose(fp);
     return stat && (comp != SIM_COMP_SAT_CODE_BIAS || check_datum(cfg, ser));
 }
+/* a receiver clock at every epoch of the period, for the stations of the run -------
+ * The arcs depend on it, and a part has the arcs of the whole dataset. The
+ * generation may stop before the end of the period, so it does not find a
+ * record that is missing there.
+ *-----------------------------------------------------------------------------*/
+static int check_clock(const sim_cfg_t* cfg) {
+    double val[SIM_MAXVAL];
+    int64_t k;
+    int i;
+
+    for (i = 0; i < cfg->nsel; i++) {
+        for (k = 0; k < cfg->nepoch; k++) {
+            if (!sim_series_eval(cfg, SIM_COMP_RCV_CLOCK, cfg->sta + cfg->sel[i], 0, 0, k * cfg->interval_ms, val)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
 int sim_load_series(sim_cfg_t* cfg) {
     int i;
 
@@ -334,7 +353,7 @@ int sim_load_series(sim_cfg_t* cfg) {
             return 0;
         }
     }
-    return 1;
+    return cfg->source[SIM_COMP_RCV_CLOCK] != SIM_SRC_EXTERNAL || check_clock(cfg);
 }
 void sim_free_series(sim_cfg_t* cfg) {
     int i, j;
