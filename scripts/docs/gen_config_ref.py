@@ -122,7 +122,11 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "`-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF "
         "decoder keeps **only** the listed code on a configured band and drops the others, so list the code the "
         "receiver outputs: Septentrio outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 "
-        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do "
+        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). When the server starts, `mrtk run` prints a "
+        "warning on standard error for each listed code that SBF never has, with the SBF codes of that band. It "
+        "checks the enabled `systems`, for the rover stream and, in the relative and `vrs-rtk` modes, the base "
+        "stream; it cannot tell whether your receiver model tracks a code that SBF does have (e.g. `G2W` on a "
+        "unit without L2P). The other decoders and the RINEX reader do "
         "not filter by the listed code. List **every** band you "
         'want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 '
         "(single-frequency). A constellation you omit entirely keeps its default signal selection.",
