@@ -1074,7 +1074,7 @@ static int addobsdata(obs_t* obs, const obsd_t* data) {
             obs->nmax *= 2;
         }
         if (!(obs_data = (obsd_t*)realloc(obs->data, sizeof(obsd_t) * obs->nmax))) {
-            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", sizeof(obsd_t), obs->nmax);
+            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", (int)sizeof(obsd_t), obs->nmax);
             free(obs->data);
             obs->data = NULL;
             obs->n = obs->nmax = 0;

@@ -111,7 +111,7 @@ static double geoidh_egm96(const double* pos) {
 static int fget4f(FILE* fp, int off, double* h) {
     float v;
     if (fseek(fp, (long)off, SEEK_SET) == EOF || fread(&v, 4, 1, fp) < 1) {
-        trace(NULL, 2, "geoid data file range error: off=%ld\n", off);
+        trace(NULL, 2, "geoid data file range error: off=%d\n", off);
         return 0;
     }
     *h = v; /* small-endian */

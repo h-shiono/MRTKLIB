@@ -133,6 +133,9 @@ void tracelevel(mrtk_ctx_t* ctx, int level);
  * @param[in] format  printf-style format string
  * @param[in] ...     Format arguments
  */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
 void trace(mrtk_ctx_t* ctx, int level, const char* format, ...);
 
 /**
@@ -142,6 +145,9 @@ void trace(mrtk_ctx_t* ctx, int level, const char* format, ...);
  * @param[in] format  printf-style format string
  * @param[in] ...     Format arguments
  */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
 void tracet(mrtk_ctx_t* ctx, int level, const char* format, ...);
 
 /**
