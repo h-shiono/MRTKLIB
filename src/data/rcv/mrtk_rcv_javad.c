@@ -1186,7 +1186,7 @@ static int decode_L2nav(uint8_t* buff, int len, int sat, raw_t* raw) {
     i += 1;
 
     if (preamb != PREAMB_CNAV) {
-        trace(NULL, 2, "javad *d sat=%2d L2 CNAV preamble error preamb=%02X\n", preamb);
+        trace(NULL, 2, "javad *d sat=%2d L2 CNAV preamble error preamb=%02X\n", sat, preamb);
         return -1;
     }
     trace(NULL, 3, "L2CNAV: sat=%2d prn=%2d msgid=%2d tow=%6d alert=%d\n", sat, prn, msgid, tow, alert);
@@ -1218,7 +1218,7 @@ static int decode_L5nav(uint8_t* buff, int len, int sat, raw_t* raw) {
     i += 1;
 
     if (preamb != PREAMB_CNAV) {
-        trace(NULL, 2, "javad *d sat=%2d L5 CNAV preamble error preamb=%02X\n", preamb);
+        trace(NULL, 2, "javad *d sat=%2d L5 CNAV preamble error preamb=%02X\n", sat, preamb);
         return -1;
     }
     trace(NULL, 3, "L5CNAV: sat=%2d prn=%2d msgid=%2d tow=%6d alert=%d\n", sat, prn, msgid, tow, alert);

@@ -650,7 +650,7 @@ static file_t* openfile(const char* path, int mode, char* msg) {
 }
 /* close file ----------------------------------------------------------------*/
 static void closefile(file_t* file) {
-    tracet(NULL, 3, "closefile: fp=%d\n", file->fp);
+    tracet(NULL, 3, "closefile: fp=%p\n", (void*)file->fp);
 
     if (!file) {
         return;
@@ -662,7 +662,7 @@ static void closefile(file_t* file) {
 static void swapfile(file_t* file, gtime_t time, char* msg) {
     char openpath[MAXSTRPATH];
 
-    tracet(NULL, 3, "swapfile: fp=%d time=%s\n", file->fp, time_str(time, 0));
+    tracet(NULL, 3, "swapfile: fp=%p time=%s\n", (void*)file->fp, time_str(time, 0));
 
     /* return if old swap file open */
     if (file->fp_tmp || file->fp_tag_tmp) {
@@ -685,7 +685,7 @@ static void swapfile(file_t* file, gtime_t time, char* msg) {
 }
 /* close old swap file -------------------------------------------------------*/
 static void swapclose(file_t* file) {
-    tracet(NULL, 3, "swapclose: fp_tmp=%d\n", file->fp_tmp);
+    tracet(NULL, 3, "swapclose: fp_tmp=%p\n", (void*)file->fp_tmp);
 
     if (file->fp_tmp) {
         fclose(file->fp_tmp);
@@ -733,7 +733,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     long pos, n;
     int nr = 0;
 
-    tracet(NULL, 4, "readfile: fp=%d nmax=%d\n", file->fp, nmax);
+    tracet(NULL, 4, "readfile: fp=%p nmax=%d\n", (void*)file->fp, nmax);
 
     if (!file) {
         return 0;
@@ -790,7 +790,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     if (feof(file->fp)) {
         sprintf(msg, "end");
     }
-    tracet(NULL, 5, "readfile: fp=%d nr=%d\n", file->fp, nr);
+    tracet(NULL, 5, "readfile: fp=%p nr=%d\n", (void*)file->fp, nr);
     return nr;
 }
 /* write file ----------------------------------------------------------------*/
@@ -802,7 +802,7 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
     double tow1, tow2, intv;
     long fpos, fpos_tmp = 0;
 
-    tracet(NULL, 4, "writefile: fp=%d n=%d\n", file->fp, n);
+    tracet(NULL, 4, "writefile: fp=%p n=%d\n", (void*)file->fp, n);
 
     if (!file) {
         return 0;
@@ -864,7 +864,7 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
             fflush(file->fp_tag_tmp);
         }
     }
-    tracet(NULL, 5, "writefile: fp=%d ns=%d tick=%5d fpos=%d\n", file->fp, ns, tick, fpos);
+    tracet(NULL, 5, "writefile: fp=%p ns=%d tick=%5d fpos=%ld\n", (void*)file->fp, ns, tick, fpos);
 
     return ns;
 }
@@ -2214,7 +2214,7 @@ static ntripc_t* openntripc(const char* path, char* msg) {
 
     /* open tcp server stream */
     if (!(ntripc->tcp = opentcpsvr(tpath, msg))) {
-        tracet(NULL, 2, "openntripc: opentcpsvr error port=%d\n", port);
+        tracet(NULL, 2, "openntripc: opentcpsvr error port=%s\n", port);
         free(ntripc);
         return NULL;
     }
@@ -2615,7 +2615,7 @@ static udp_t* openudpsvr(const char* path, char* msg) {
 
     if (sscanf(sport, "%d", &port) < 1) {
         sprintf(msg, "port error: %s", sport);
-        tracet(NULL, 2, "openudpsvr: port error port=%s\n", port);
+        tracet(NULL, 2, "openudpsvr: port error port=%s\n", sport);
         return NULL;
     }
     return genudp(0, port, "", msg);

@@ -1074,7 +1074,7 @@ static int addobsdata(obs_t* obs, const obsd_t* data) {
             obs->nmax *= 2;
         }
         if (!(obs_data = (obsd_t*)realloc(obs->data, sizeof(obsd_t) * obs->nmax))) {
-            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", sizeof(obsd_t), obs->nmax);
+            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", (int)sizeof(obsd_t), obs->nmax);
             free(obs->data);
             obs->data = NULL;
             obs->n = obs->nmax = 0;
@@ -1296,7 +1296,7 @@ static int readrnxobs(FILE* fp, gtime_t ts, gtime_t te, double tint, const char*
     uint8_t slips[MAXSAT][NFREQ + NEXOBS] = {{0}};
     int i, n, flag = 0, stat = 0;
 
-    trace(NULL, 4, "readrnxobs: rcv=%d ver=%.2f tsys=%d\n", rcv, ver / 100.0, tsys);
+    trace(NULL, 4, "readrnxobs: rcv=%d ver=%.2f tsys=%d\n", rcv, ver / 100.0, *tsys);
 
     if (!obs || rcv > MAXRCV) {
         return 0;
