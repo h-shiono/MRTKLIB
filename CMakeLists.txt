@@ -6551,6 +6551,15 @@ add_test(NAME sim_gap_part
         ${Python3_EXECUTABLE} ${_SIM_PY}/compare_sim_parts.py --expect-open 93)
 set_tests_properties(sim_gap_part PROPERTIES
     FIXTURES_REQUIRED "igs_iflc_data;sim_inputs;sim_gap_out" TIMEOUT 120 LABELS "absolute;sim")
+# a part inside the second arc of G14: the first arc in its table has the number
+# 2 and starts before the part, and not with a slip
+add_test(NAME sim_gap_part_truth
+    COMMAND bash -c [=[rm -rf "$2" && "$0" sim "$1" --span 2026-05-01T00:37:00 2026-05-01T00:40:00 --output "$2" && "$3" "$4" "$2" --config "$1" "${@:5}"]=]
+        $<TARGET_FILE:mrtk> ${_SIM_OUT}/gap/sim.toml ${_SIM_OUT}/gap/part_late
+        ${Python3_EXECUTABLE} ${_SIM_PY}/check_sim_truth.py --no-brdc G02 --health G07=63
+        --expect-arc "ST01,G14,L1C,2,2026-05-01T00:36:31.000,2026-05-01T00:39:59.000,-856,no_orbit_clock,end")
+set_tests_properties(sim_gap_part_truth PROPERTIES
+    FIXTURES_REQUIRED "igs_iflc_data;sim_inputs" TIMEOUT 120 LABELS "absolute;sim")
 
 # Epochs that a product misses for all satellites (#818). The interpolation
 # has records on both sides and gives a value: it is not a truth. Every

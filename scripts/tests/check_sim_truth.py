@@ -492,10 +492,11 @@ def check_arcs(key, lst, reasons, states, slips, seed, start):
         ks, ke, arc, n = a
         where = "arcs.csv: {} {} {} {}: ".format(*key, arc)
         cut = prev is not None and prev[1] + 1 == ks
-        # the arc before a slip can end just before a part, and is then not in its table
-        slipped = cut or (prev is None and arc > 1 and 0 < ks <= start)
-        want = "start" if ks == 0 else after[ks] or ("slip" if slipped else "")
-        if first != want and not (want == "" and first in ("rise", "no_orbit_clock")):
+        # the arc before the first one of a part is not in its table: whether it
+        # went on to a slip of the configuration is not known there
+        open_ = prev is None and arc > 1 and 0 < ks <= start and ks in slips
+        want = "start" if ks == 0 else after[ks] or ("slip" if cut or open_ else "")
+        if first != want and not ((want == "" or open_) and first in ("rise", "no_orbit_clock")):
             fail(where + "starts with {}, not with {}".format(first, want or "a rise"))
         if first == "slip":
             size = slips.get(ks, (0, False))[0]
