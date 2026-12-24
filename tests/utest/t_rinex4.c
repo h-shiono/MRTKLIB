@@ -169,7 +169,8 @@ static void test_qzs_cnv2_fields(void) {
     printf("  test_qzs_cnv2_fields: OK (checked %d records)\n", found);
 }
 
-/* records of the BRD400 file with the header lines unpadded, as sbf2rin writes them (#488) */
+/* records of the BRD400 file with the header lines unpadded, as sbf2rin writes them (#488).
+ * The IRUT A2 is 0 in the file and was made nonzero here. */
 static const char* unpadded_nav[] = {
     "     4.02           N: GNSS NAV DATA    M: MIXED            RINEX VERSION / TYPE\n",
     "                                                            END OF HEADER\n",
@@ -211,7 +212,7 @@ static const char* unpadded_nav[] = {
     "     1.692000000000e+05-1.804437488317e-09 0.000000000000e+00 0.000000000000e+00\n",
     "> STO I06 LNAV\n",
     "    2026 03 09 23 40 00 IRUT                                  UTC(NPLI)\n",
-    "     1.717320000000e+05-7.974449545145e-09-8.881784197001e-16 0.000000000000e+00\n"};
+    "     1.717320000000e+05-7.974449545145e-09-8.881784197001e-16 1.110223024625e-16\n"};
 
 static int is_utc(const double* utc, double a0, double a1, double tot, double week) {
     return utc[0] == a0 && utc[1] == a1 && utc[2] == tot && utc[3] == week;
@@ -242,6 +243,7 @@ static void test_unpadded_header_sto(void) {
     assert(is_utc(nav.utc_qzs, 2.037268131971e-10, 0.0, 356400.0, 2409.0));
     assert(is_utc(nav.utc_cmp, -1.804437488317e-09, 0.0, 166352.0, 1053.0)); /* BDT week */
     assert(is_utc(nav.utc_irn, -7.974449545145e-09, -8.881784197001e-16, 171600.0, 2409.0));
+    assert(nav.utc_irn[8] == 1.110223024625e-16);  /* A2 */
     assert(nav.utc_glo[0] == -3.259629011154e-09); /* tau_C: sign as in the RINEX 3 header */
     assert(nav.utc_glo[1] == -7.450580596924e-09); /* tau_GPS */
 
