@@ -169,12 +169,95 @@ static void test_qzs_cnv2_fields(void) {
     printf("  test_qzs_cnv2_fields: OK (checked %d records)\n", found);
 }
 
+/* records of the BRD400 file with the header lines unpadded, as sbf2rin writes them (#488) */
+static const char* unpadded_nav[] = {
+    "     4.02           N: GNSS NAV DATA    M: MIXED            RINEX VERSION / TYPE\n",
+    "                                                            END OF HEADER\n",
+    "> EPH C06 D1\n",
+    "C06 2026 03 09 00 00 00-5.668890662491e-05-2.087663375505e-11 0.000000000000e+00\n",
+    "     1.000000000000e+00-1.246562500000e+02 1.217193558140e-09-1.927296340337e+00\n",
+    "    -4.273373633623e-06 5.343150813133e-03 1.517543569207e-05 6.493857404709e+03\n",
+    "     8.640000000000e+04-8.847564458847e-09-3.175105988480e-02-5.401670932770e-08\n",
+    "     9.484550958989e-01-2.233125000000e+02-2.479430761855e+00-1.749001424358e-09\n",
+    "    -6.307405585903e-10 0.000000000000e+00 1.053000000000e+03 0.000000000000e+00\n",
+    "     2.000000000000e+00 0.000000000000e+00 8.400000000000e-09-1.400000000000e-09\n",
+    "     8.640000000000e+04 0.000000000000e+00\n",
+    "> EPH C01 D2\n",
+    "C01 2026 03 09 00 00 00-2.099127741531e-04 3.776534640565e-12 0.000000000000e+00\n",
+    "     1.000000000000e+00-3.078437500000e+02-2.677968691002e-09-6.493159539529e-01\n",
+    "    -1.021195203066e-05 1.140507520176e-03 1.030415296555e-05 6.493335620880e+03\n",
+    "     8.640000000000e+04 6.565824151039e-08-2.852518566505e+00-1.378357410431e-07\n",
+    "     9.127494802510e-02-3.187656250000e+02-2.418698504844e-01 3.898376668750e-09\n",
+    "     4.535903224290e-10 0.000000000000e+00 1.053000000000e+03 0.000000000000e+00\n",
+    "     2.000000000000e+00 0.000000000000e+00-5.700000000000e-09-1.000000000000e-08\n",
+    "     8.640000000000e+04 0.000000000000e+00\n",
+    "> STO G25 CNVX\n",
+    "    2026 03 12 16 38 24 GPUT                                  UTC(USNO)\n",
+    "     1.680960000000e+05 1.688022166491e-09 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO R   FDMA\n",
+    "    2026 03 09 00 00 00 GLUT                                  UTC(SU)\n",
+    "     1.315660000000e+05 3.259629011154e-09 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO R   FDMA\n",
+    "    2026 03 09 00 00 00 GLGP\n",
+    "     1.186060000000e+05-7.450580596924e-09 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO E02 IFNV\n",
+    "    2026 03 09 00 00 00 GAUT                                  UTCGAL\n",
+    "     1.224670000000e+05-9.313225746155e-10 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO J03 CNVX\n",
+    "    2026 03 12 03 00 00 QZUT                                  UTC(NICT)\n",
+    "     9.748200000000e+04 2.037268131971e-10 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO C26 CNVX\n",
+    "    2026 03 09 22 12 32 BDUT                                  UTC(NTSC)\n",
+    "     1.692000000000e+05-1.804437488317e-09 0.000000000000e+00 0.000000000000e+00\n",
+    "> STO I06 LNAV\n",
+    "    2026 03 09 23 40 00 IRUT                                  UTC(NPLI)\n",
+    "     1.717320000000e+05-7.974449545145e-09-8.881784197001e-16 0.000000000000e+00\n"};
+
+static int is_utc(const double* utc, double a0, double a1, double tot, double week) {
+    return utc[0] == a0 && utc[1] == a1 && utc[2] == tot && utc[3] == week;
+}
+
+/* test 5: BDS D1/D2 headers without padding, STO field order */
+static void test_unpadded_header_sto(void) {
+    const char* file = "t_rinex4_sto.nav";
+    nav_t nav = {0};
+    FILE* fp = fopen(file, "w");
+    int i, prn;
+
+    assert(fp);
+    for (i = 0; i < (int)(sizeof(unpadded_nav) / sizeof(*unpadded_nav)); i++) {
+        fputs(unpadded_nav[i], fp);
+    }
+    fclose(fp);
+    readrnx(file, 1, "", NULL, &nav, NULL);
+    remove(file);
+
+    assert(nav.n == 2);
+    assert(satsys(nav.eph[0].sat, &prn) == SYS_CMP && prn == 6);
+    assert(satsys(nav.eph[1].sat, &prn) == SYS_CMP && prn == 1);
+
+    /* Tot and week are those of the reference epoch, not of the transmission time */
+    assert(is_utc(nav.utc_gps, 1.688022166491e-09, 0.0, 405504.0, 2409.0));
+    assert(is_utc(nav.utc_gal, -9.313225746155e-10, 0.0, 86400.0, 2409.0));
+    assert(is_utc(nav.utc_qzs, 2.037268131971e-10, 0.0, 356400.0, 2409.0));
+    assert(is_utc(nav.utc_cmp, -1.804437488317e-09, 0.0, 166352.0, 1053.0)); /* BDT week */
+    assert(is_utc(nav.utc_irn, -7.974449545145e-09, -8.881784197001e-16, 171600.0, 2409.0));
+    assert(nav.utc_glo[0] == -3.259629011154e-09); /* tau_C: sign as in the RINEX 3 header */
+    assert(nav.utc_glo[1] == -7.450580596924e-09); /* tau_GPS */
+
+    free(nav.eph);
+    free(nav.geph);
+    free(nav.seph);
+    printf("  test_unpadded_header_sto: OK\n");
+}
+
 int main(void) {
     printf("t_rinex4: RINEX 4.00 CNAV parsing tests\n");
     test_brd400_counts();
     test_gps_cnav_fields();
     test_bds_cnav_fields();
     test_qzs_cnv2_fields();
+    test_unpadded_header_sto();
     printf("t_rinex4: ALL PASSED\n");
     return 0;
 }

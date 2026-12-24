@@ -1796,8 +1796,8 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
      *------------------------------------------------------------------------*/
 
     gtime_t toc = {0};
-    double data[64];
-    int j, prn, mask;
+    double data[64], utc[4];
+    int j, prn, mask, week;
     int i = 0, sat = 0, sp = 3, v4type = 0;
     char buff[MAXRNXLEN], *p;
     char id[8] = "", stotype[8] = "";
@@ -1823,9 +1823,9 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                     v4type = 32;
                 } else if (!strncmp(buff + 2, "EPH Jxx LNAV", 12)) {
                     v4type = 41;
-                } else if (!strncmp(buff + 2, "EPH Cxx D1  ", 12)) {
+                } else if (!strncmp(buff + 2, "EPH Cxx D1", 10)) {
                     v4type = 51;
-                } else if (!strncmp(buff + 2, "EPH Cxx D2  ", 12)) {
+                } else if (!strncmp(buff + 2, "EPH Cxx D2", 10)) {
                     v4type = 52;
                 } else if (!strncmp(buff + 2, "EPH Gxx CNAV", 12)) {
                     v4type = 2;
@@ -1890,43 +1890,54 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                 /* STO */
             } else if (v4type < 200) {
                 if (!strlen(stotype)) {
+                    if (str2time(buff + 4, 0, 19, &toc)) { /* reference epoch */
+                        trace(NULL, 2, "rinex nav sto epoch error: %23.23s\n", buff);
+                        v4type = 0; /* skip the record */
+                        continue;
+                    }
                     strncpy(stotype, buff + 24, 4);
                 } else {
                     for (j = 0, p = buff + 4; j < 4; j++, p += 19) {
                         data[j] = str2num(p, 0, 19);
                     }
+                    /* data[] is {transmission time,A0,A1,A2}: Tot and week come from the reference epoch */
+                    utc[0] = data[1];
+                    utc[1] = data[2];
+                    utc[2] = !strncmp(stotype, "BDUT", 4) ? time2bdt(toc, &week) : time2gpst(toc, &week);
+                    utc[3] = week;
 
                     /* System Time Offset (STO) Message */
                     if (!strncmp(stotype, "GPUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_gps[j] = data[j];
+                            nav->utc_gps[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "GLUT", 4)) {
-                        nav->utc_glo[0] = data[0]; /* tau_C */
+                        nav->utc_glo[0] = -data[1]; /* tau_C */
                     }
                     if (!strncmp(stotype, "GLGP", 4)) {
-                        nav->utc_glo[0] = data[1]; /* tau_GPS */
+                        nav->utc_glo[1] = data[1]; /* tau_GPS */
                     }
                     if (!strncmp(stotype, "GAUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_gal[j] = data[j];
+                            nav->utc_gal[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "QZUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_qzs[j] = data[j];
+                            nav->utc_qzs[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "BDUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_cmp[j] = data[j];
+                            nav->utc_cmp[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "IRUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_irn[j] = data[j];
+                            nav->utc_irn[j] = utc[j];
                         }
+                        nav->utc_irn[8] = data[3]; /* A2 */
                     }
                     strcpy(stotype, "");
                 }
