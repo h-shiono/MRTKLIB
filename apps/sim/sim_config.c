@@ -46,17 +46,25 @@ static const char* const builtin_keys[SIM_NCOMP][SIM_MAXPARAM + 1] = {
     [SIM_COMP_TROPOSPHERE] = {"sigma_m", "tau_s", "grad_n_m", "grad_e_m", NULL},
     [SIM_COMP_MULTIPATH] = {"code_sigma_m", "phase_sigma_m", "tau_s", "elevation_dependence", NULL},
     [SIM_COMP_NOISE] = {"code_sigma_m", "phase_sigma_m", "elevation_dependence", NULL},
+    [SIM_COMP_SLIPS] = {"signal_rate_per_h", "satellite_rate_per_h", "station_rate_per_h", "max_delta_cyc",
+                        "lli_fraction", NULL},
+    [SIM_COMP_OUTAGES] = {"rate_per_day", "mean_length_s", "reset_rate_per_day", NULL},
 };
 
-/* components this version generates, and what the file of an external source
-   holds: a time series (CSV) or the parameters of a model per station (TOML) */
-enum { UNSUPPORTED = 0, SERIES, PARAMS };
+/* what the file of an external source holds: a time series (CSV), the
+   parameters of a model per station (TOML) or a schedule of events (CSV). Only
+   a time series has an interpolation */
+enum { SERIES = 0, PARAMS, SCHEDULE };
 
 static const int comp_kind[SIM_NCOMP] = {
     [SIM_COMP_SAT_CODE_BIAS] = SERIES, [SIM_COMP_SAT_PHASE_BIAS] = SERIES, [SIM_COMP_RCV_CLOCK] = SERIES,
     [SIM_COMP_RCV_CODE_BIAS] = SERIES, [SIM_COMP_RCV_PHASE_BIAS] = SERIES, [SIM_COMP_IONOSPHERE] = SERIES,
     [SIM_COMP_TROPOSPHERE] = SERIES,   [SIM_COMP_MULTIPATH] = PARAMS,      [SIM_COMP_NOISE] = PARAMS,
+    [SIM_COMP_SLIPS] = SCHEDULE,       [SIM_COMP_OUTAGES] = SCHEDULE,
 };
+
+/* full names of the keys whose values are integers (sim-input.md section 1.6) */
+static const char* const integer_keys[] = {"seed", "components.slips.max_delta_cyc", NULL};
 
 static const char* const interp_names[] = {"hold", "linear", "cubic", NULL};
 
@@ -277,7 +285,6 @@ static int load_period(const toml_table_t* root, sim_cfg_t* cfg) {
     const char* where = "period";
     char str[64];
     double tint, ms;
-    int64_t span_ms;
 
     if (!required(get_table(root, "", where, &tab), "", where) || !check_keys(tab, where, keys)) {
         return 0;
@@ -303,11 +310,11 @@ static int load_period(const toml_table_t* root, sim_cfg_t* cfg) {
     }
     cfg->interval_ms = (int64_t)floor(ms + 0.5);
 
-    span_ms = (int64_t)floor(timediff(cfg->end, cfg->start) * 1E3 + 0.5);
-    if (span_ms <= 0) {
+    cfg->period_ms = (int64_t)floor(timediff(cfg->end, cfg->start) * 1E3 + 0.5);
+    if (cfg->period_ms <= 0) {
         return key_error(where, "end", "must be later than the start");
     }
-    cfg->nepoch = (span_ms + cfg->interval_ms - 1) / cfg->interval_ms;
+    cfg->nepoch = (cfg->period_ms + cfg->interval_ms - 1) / cfg->interval_ms;
     return 1;
 }
 /* [observables] -----------------------------------------------------------------*/
@@ -695,19 +702,41 @@ static int load_conventions(const toml_table_t* root, sim_cfg_t* cfg) {
     cfg->mapf = stat && !strcmp(str, "NMF") ? SIM_MAPF_NMF : SIM_MAPF_GMF;
     return 1;
 }
-/* a standard deviation of a builtin model: absent keeps the default --------------*/
+/* a standard deviation, a rate or another number that is not negative: absent keeps the default --*/
 static int get_sigma(const toml_table_t* tab, const char* where, const char* key, double* val) {
     if (get_double(tab, where, key, val) < 0) {
         return 0;
     }
     return *val >= 0.0 ? 1 : key_error(where, key, "must not be negative");
 }
-/* a correlation time ---------------------------------------------------------------*/
+/* a correlation time or a mean length ------------------------------------------------*/
 static int get_tau(const toml_table_t* tab, const char* where, const char* key, double* val) {
     if (get_double(tab, where, key, val) < 0) {
         return 0;
     }
     return *val > 0.0 ? 1 : key_error(where, key, "must be positive");
+}
+/* parameters of the builtin slips ----------------------------------------------------*/
+static int load_slips(const toml_table_t* tab, const char* where, sim_par_t* par) {
+    toml_datum_t d;
+
+    if (!get_sigma(tab, where, "signal_rate_per_h", &par->slip_sig) ||
+        !get_sigma(tab, where, "satellite_rate_per_h", &par->slip_sat) ||
+        !get_sigma(tab, where, "station_rate_per_h", &par->slip_sta) ||
+        !get_sigma(tab, where, "lli_fraction", &par->slip_lli)) {
+        return 0;
+    }
+    if (par->slip_lli > 1.0) {
+        return key_error(where, "lli_fraction", "must not be larger than 1");
+    }
+    if (toml_key_exists(tab, "max_delta_cyc")) {
+        d = toml_int_in(tab, "max_delta_cyc");
+        if (!d.ok || d.u.i < 1 || d.u.i > SIM_SLIP_MAX_BUILTIN) {
+            return key_error(where, "max_delta_cyc", "must be an integer from 1 to 10000");
+        }
+        par->slip_max = (int)d.u.i;
+    }
+    return 1;
 }
 /* parameters of the noise or of the multipath, of the builtin model or of a file ----*/
 static int load_err(const toml_table_t* tab, const char* where, int comp, sim_err_t* err) {
@@ -748,6 +777,12 @@ static int load_params(const toml_table_t* tab, const char* where, int comp, sim
             return load_err(tab, where, comp, &par->mp);
         case SIM_COMP_NOISE:
             return load_err(tab, where, comp, &par->noise);
+        case SIM_COMP_SLIPS:
+            return load_slips(tab, where, par);
+        case SIM_COMP_OUTAGES:
+            return get_sigma(tab, where, "rate_per_day", &par->out_rate) &&
+                   get_tau(tab, where, "mean_length_s", &par->out_len) &&
+                   get_sigma(tab, where, "reset_rate_per_day", &par->out_reset);
         default:
             return 1;
     }
@@ -755,22 +790,19 @@ static int load_params(const toml_table_t* tab, const char* where, int comp, sim
 /* the file of an external source ------------------------------------------------------*/
 static int load_external(const toml_table_t* tab, const char* where, int comp, sim_cfg_t* cfg) {
     static const char* const keys_series[] = {"source", "file", "interp", NULL};
-    static const char* const keys_params[] = {"source", "file", NULL};
+    static const char* const keys_file[] = {"source", "file", NULL};
     char path[SIM_MAXPATH], str[32];
     int i;
 
-    if (!check_keys(tab, where, comp_kind[comp] == PARAMS ? keys_params : keys_series)) {
+    if (!check_keys(tab, where, comp_kind[comp] == SERIES ? keys_series : keys_file)) {
         return 0;
-    }
-    if (comp_kind[comp] == UNSUPPORTED) {
-        return key_error(where, "source", "= \"external\" is not supported in this version");
     }
     if (!required(get_string(tab, where, "file", path, sizeof(path)), where, "file") ||
         !resolve_path(where, "file", path, cfg->ext[comp])) {
         return 0;
     }
     add_input(cfg, "external", comp, path, cfg->ext[comp]);
-    if (comp_kind[comp] == PARAMS) {
+    if (comp_kind[comp] != SERIES) {
         return 1;
     }
     if (!required(get_string(tab, where, "interp", str, sizeof(str)), where, "interp")) {
@@ -813,9 +845,6 @@ static int load_component(const toml_table_t* tab, int comp, sim_cfg_t* cfg) {
     }
     if (!check_keys(tab, where, keys_builtin)) {
         return 0;
-    }
-    if (comp_kind[comp] == UNSUPPORTED) {
-        return key_error(where, "source", "= \"builtin\" is not supported in this version");
     }
     return load_params(tab, where, comp, &cfg->par);
 }
@@ -998,6 +1027,13 @@ static void canon_append(canon_list_t* list, char** value, const char* str) {
     strcpy(tmp + n, str);
     *value = tmp;
 }
+static int is_integer(const char* name) {
+    int i;
+
+    for (i = 0; integer_keys[i] && strcmp(integer_keys[i], name); i++) {
+    }
+    return integer_keys[i] != NULL;
+}
 /* the value of one key that is not a table */
 static char* canon_value(canon_list_t* list, const toml_table_t* tab, const char* key, const char* name,
                          const sim_cfg_t* cfg) {
@@ -1047,8 +1083,9 @@ static char* canon_value(canon_list_t* list, const toml_table_t* tab, const char
         free(d.u.s);
     } else if ((d = toml_bool_in(tab, key)).ok) {
         canon_append(list, &value, d.u.b ? "true" : "false");
-    } else if (!strcmp(name, "seed")) {
-        snprintf(num, sizeof(num), "%lld", (long long)cfg->seed);
+    } else if (is_integer(name)) {
+        d = toml_int_in(tab, key);
+        snprintf(num, sizeof(num), "%lld", (long long)d.u.i);
         canon_append(list, &value, num);
     } else {
         /* every other number of the specification is a real one */
@@ -1294,6 +1331,14 @@ static int load_root(const toml_table_t* root, sim_cfg_t* cfg) {
     cfg->par.zwd_tau = 21600.0;
     cfg->par.mp = (sim_err_t){0.3, 0.003, 100.0, 0};
     cfg->par.noise = (sim_err_t){0.3, 0.003, 0.0, 1};
+    cfg->par.slip_sig = 0.02;
+    cfg->par.slip_sat = 0.05;
+    cfg->par.slip_sta = 0.01;
+    cfg->par.slip_max = 100;
+    cfg->par.slip_lli = 1.0;
+    cfg->par.out_rate = 1.0;
+    cfg->par.out_len = 300.0;
+    cfg->par.out_reset = 0.0;
 
     if (!load_period(root, cfg) || !load_observables(root, cfg) || !load_stations_table(root, cfg) ||
         !load_orbit_clock(root, cfg) || !load_conventions(root, cfg) || !load_components(root, cfg) ||
@@ -1325,6 +1370,7 @@ int sim_load_config(const char* path, sim_cfg_t* cfg) {
 }
 void sim_free_config(sim_cfg_t* cfg) {
     sim_free_series(cfg);
+    sim_free_events(cfg);
     free(cfg->sta);
     free(cfg->sel);
     cfg->sta = NULL;
@@ -1469,6 +1515,18 @@ int sim_params(const sim_cfg_t* cfg, int comp, sim_param_t par[SIM_MAXPARAM]) {
             par[n++] = (sim_param_t){"code_sigma_m", NULL, p->noise.code};
             par[n++] = (sim_param_t){"elevation_dependence", p->noise.cosecant ? "cosecant" : "none", 0.0};
             par[n++] = (sim_param_t){"phase_sigma_m", NULL, p->noise.phase};
+            break;
+        case SIM_COMP_SLIPS:
+            par[n++] = (sim_param_t){"lli_fraction", NULL, p->slip_lli};
+            par[n++] = (sim_param_t){"max_delta_cyc", NULL, (double)p->slip_max, 1};
+            par[n++] = (sim_param_t){"satellite_rate_per_h", NULL, p->slip_sat};
+            par[n++] = (sim_param_t){"signal_rate_per_h", NULL, p->slip_sig};
+            par[n++] = (sim_param_t){"station_rate_per_h", NULL, p->slip_sta};
+            break;
+        case SIM_COMP_OUTAGES:
+            par[n++] = (sim_param_t){"mean_length_s", NULL, p->out_len};
+            par[n++] = (sim_param_t){"rate_per_day", NULL, p->out_rate};
+            par[n++] = (sim_param_t){"reset_rate_per_day", NULL, p->out_reset};
             break;
         default:
             break;

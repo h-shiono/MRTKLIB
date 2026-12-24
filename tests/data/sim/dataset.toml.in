@@ -6,7 +6,7 @@ seed = 1
 [period]
 start = "@SIM_START@"
 end = "@SIM_END@"
-interval_s = 1.0
+interval_s = @SIM_INTERVAL@
 
 [observables]
 systems = ["GPS"]

@@ -25,6 +25,8 @@ Contributions that materially change the mathematics of positioning
 algorithms are welcome but require regression evidence — see
 [Positioning-regression guard](#positioning-regression-guard) below.
 
+The observation simulator `mrtk sim` gets no further builtin error models: a new error is given to it as an external input ([Simulation Input §1.5](docs/reference/sim-input.md#15-components-and-builtin-models)).
+
 ---
 
 ## Reporting issues

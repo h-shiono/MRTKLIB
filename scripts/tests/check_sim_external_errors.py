@@ -5,8 +5,9 @@ The file of an external component with its interpolation is the truth of that
 component (docs/reference/sim-input.md section 2), so a value that is not in it
 must stop the run and never be replaced by a guess. Each case changes one thing
 in a set of valid files and expects the exit status 1 and a message that names
-the cause. The cases without a message, and the one with a warning, expect a
-dataset.
+the cause. The cases without a message, and the ones with a warning, expect a
+dataset. --events takes the cases of the schedules of slips and outages
+(section 3.2) in place of those of the time series and the parameter files.
 """
 
 import argparse
@@ -207,12 +208,153 @@ CASES = {
 }
 
 
+def append(row):
+    """Return a change that appends a row to a file."""
+    return lambda t: t + row + "\n"
+
+
+MANY = "".join(
+    "2026-05-01T00:{:02d}:{:02d},ST03,G03,L1C,{},true\n".format(
+        54 + i // 60, i % 60, (-1) ** i * 1000000
+    )
+    for i in range(101)
+)
+
+# the schedules of craft_sim_events.py
+EVENT_CASES = {
+    "valid": (
+        None,
+        None,
+        r"warning: station ST03: 1 outage of \S*outages.csv holds no observation epoch and is not "
+        r"used\n.*station ST01: 14 slips of the schedule not injected: 2 where the signal was not "
+        r"tracked, 12 at the first epoch of an arc\n.*station ST02: 1 slip .*: 1 where .*, 0 at .*"
+        r"\n.*station ST03: 9 slips .*: 0 where .*, 9 at",
+    ),
+    "no_slips": ("slips.csv", lambda t: t.splitlines(True)[0], None),
+    "no_outages": ("outages.csv", lambda t: t.splitlines(True)[0], None),
+    "slip_header": (
+        "slips.csv",
+        lambda t: "",
+        r"slips.csv: the file has no header",
+    ),
+    "slip_repeated": (
+        "slips.csv",
+        append("2026-05-01T00:32:00,ST01,G01,L1C,8,true"),
+        r"slips.csv:22: the row has a station, satellite and signal and an observation epoch in "
+        r"common with line 2",
+    ),
+    "slip_all_satellites": (
+        "slips.csv",
+        append("2026-05-01T00:32:00,ST01,*,L2W,8,true"),
+        r"slips.csv:22: the row has .* in common with line 3",
+    ),
+    # another time and the same observation epoch, on a satellite that is not tracked
+    "slip_same_epoch": (
+        "slips.csv",
+        append("2026-05-01T00:36:59.001,ST01,G32,L1C,8,true"),
+        r"slips.csv:22: the row has .* in common with line 15",
+    ),
+    "slip_zero": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G01,L1C,0,true"),
+        r"slips.csv:22: '0' is not random or an integer other than 0 within \+-1000000",
+    ),
+    "slip_half": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G01,L1C,0.5,true"),
+        r"slips.csv:22: '0.5' is not random or an integer",
+    ),
+    "slip_large": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G01,L1C,1000001,true"),
+        r"slips.csv:22: '1000001' is not random or an integer",
+    ),
+    "slip_flag": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G01,L1C,1,1"),
+        r"slips.csv:22: '1' is not true or false",
+    ),
+    "slip_satellite": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G1,L1C,1,true"),
+        r"slips.csv:22: 'G1' is not a satellite or \*",
+    ),
+    "slip_signal": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,ST01,G01,C1C,1,true"),
+        r"slips.csv:22: 'C1C' is not a signal or \*",
+    ),
+    "slip_station": (
+        "slips.csv",
+        append("2026-05-01T00:33:00,*,G01,L1C,1,true"),
+        r"slips.csv:22: '\*' is not a station name",
+    ),
+    # the slips are after the part, which fails all the same: a hundred of them
+    # and the 4 cycles of line 14
+    "slip_sum": (
+        "slips.csv",
+        lambda t: t + MANY,
+        r"slips.csv:121: the slips of a signal of station ST03 add up to more than 100000000 ",
+        ["--span", "2026-05-01T00:30:00", "2026-05-01T00:31:00"],
+    ),
+    "outage_overlap": (
+        "outages.csv",
+        append("ST02,2026-05-01T00:46:00,2026-05-01T00:47:00,data_gap"),
+        r"outages.csv:16: the outage overlaps the one of line 4",
+    ),
+    # a station that the part does not generate: the whole dataset would fail
+    "outage_other_station": (
+        "outages.csv",
+        append("ST02,2026-05-01T00:46:00,2026-05-01T00:47:00,data_gap"),
+        r"outages.csv:16: the outage overlaps the one of line 4",
+        ["--stations", "ST01"],
+    ),
+    "slip_other_station": (
+        "slips.csv",
+        lambda t: t + MANY,
+        r"slips.csv:121: the slips of a signal of station ST03 add up to more than 100000000 ",
+        ["--stations", "ST01"],
+    ),
+    # after the last epoch of the period and before its end
+    "outage_after_last_epoch": (
+        "outages.csv",
+        append("ST02,2026-05-01T01:04:59.100,2026-05-01T01:04:59.900,data_gap"),
+        r"warning: station ST02: 1 outage of .* holds no observation epoch and is not used",
+        ["--stations", "ST02", "--span", "2026-05-01T00:30:00", "2026-05-01T00:30:10"],
+    ),
+    "outage_repeated": (
+        "outages.csv",
+        append("ST01,2026-05-01T00:40:00,2026-05-01T00:40:00,receiver_reset"),
+        r"outages.csv:16: the outage overlaps the one of line 6",
+    ),
+    "outage_backwards": (
+        "outages.csv",
+        append("ST02,2026-05-01T00:58:00,2026-05-01T00:57:00,receiver_reset"),
+        r"outages.csv:16: the end is not later than the start",
+    ),
+    "outage_empty": (
+        "outages.csv",
+        append("ST02,2026-05-01T00:58:00,2026-05-01T00:58:00,maintenance"),
+        r"outages.csv:16: the end is not later than the start",
+    ),
+    "outage_kind": (
+        "outages.csv",
+        append("ST02,2026-05-01T00:58:00,2026-05-01T00:59:00,outage"),
+        r"outages.csv:16: 'outage' is not maintenance, receiver_reset or data_gap",
+    ),
+}
+
+# read before the output directory is written
+EARLY = ("rcv_clock.csv", "slips.csv", "outages.csv")
+
+
 def main():
     """Run the cases; return 1 when one of them does not end as expected."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mrtk", required=True, help="mrtk executable")
     ap.add_argument("--config", required=True, help="configuration that names the valid files")
     ap.add_argument("--inputs", required=True, help="directory of the valid files")
+    ap.add_argument("--events", action="store_true", help="cases of the schedules")
     ap.add_argument("--work", required=True, help="working directory, replaced")
     args = ap.parse_args()
 
@@ -220,7 +362,7 @@ def main():
         config = fp.read()
     failed = 0
     shutil.rmtree(args.work, ignore_errors=True)
-    for name, (file, change, message, *more) in CASES.items():
+    for name, (file, change, message, *more) in (EVENT_CASES if args.events else CASES).items():
         options = more[0] if more else []
         setting = more[1] if len(more) > 1 else None
         work = os.path.join(args.work, name)
@@ -253,8 +395,7 @@ def main():
                 run.returncode == int(not message.startswith("warning"))
                 and re.search(message, run.stderr) is not None
             )
-        # the receiver clock is checked before the dataset is started
-        if file == "rcv_clock.csv" and os.path.exists(os.path.join(work, "out")):
+        if file in EARLY and run.returncode and os.path.exists(os.path.join(work, "out")):
             print("FAIL: {}: an output directory was written".format(name))
             ok = False
         print("{}: {}: {}".format("ok  " if ok else "FAIL", name, run.stderr.strip()[:300]))

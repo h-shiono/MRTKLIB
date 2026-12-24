@@ -1,0 +1,27 @@
+# mrtk sim must refuse this file: a fraction is at most 1.
+spec = "sim-input-v0"
+seed = 1
+
+[period]
+start = "2026-05-01T00:30:00"
+end = "2026-05-01T00:40:00"
+interval_s = 1.0
+
+[observables]
+systems = ["GPS"]
+signals = ["L1C", "L2W"]
+elevation_mask_deg = 10.0
+
+[stations]
+file = "../stations.csv"
+
+[orbit_clock]
+mode = "none"
+nav = ["missing.rnx"]
+
+[components.slips]
+source = "builtin"
+lli_fraction = 1.5
+
+[output]
+dir = "out"
