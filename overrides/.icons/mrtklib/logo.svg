@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MRTKLIB">
+  <line x1="27.57" y1="35.40" x2="22.16" y2="48.29" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <line x1="27.57" y1="35.40" x2="41.07" y2="10.01" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <line x1="27.57" y1="35.40" x2="57.90" y2="35.85" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <line x1="27.57" y1="35.40" x2="6.10" y2="51.44" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <line x1="27.57" y1="35.40" x2="43.87" y2="53.99" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <line x1="27.57" y1="35.40" x2="41.26" y2="30.66" stroke="currentColor" stroke-width="2.0" stroke-linecap="round"/>
+  <circle cx="22.16" cy="48.29" r="3.5" fill="currentColor"/>
+  <circle cx="41.07" cy="10.01" r="3.5" fill="currentColor"/>
+  <circle cx="57.90" cy="35.85" r="3.5" fill="currentColor"/>
+  <circle cx="6.10" cy="51.44" r="3.5" fill="currentColor"/>
+  <circle cx="43.87" cy="53.99" r="3.5" fill="currentColor"/>
+  <circle cx="41.26" cy="30.66" r="3.5" fill="currentColor"/>
+  <circle cx="27.57" cy="35.40" r="3.9" fill="currentColor"/>
+</svg>
