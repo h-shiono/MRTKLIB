@@ -179,7 +179,16 @@ ESCAPE_HINT = (
     f"with `{ASK_MARKER}`: the user is then asked instead."
 )
 # `gh api` endpoints that merge: a pull request, or one branch into another.
-GH_MERGE_ENDPOINT = re.compile(r"(^|/)pulls/[^/]+/merge$|(^|/)merges$")
+# A repository endpoint of the REST API starts with repos/<owner>/<repo>/ or
+# repositories/<id>/, with or without a host. A path segment that only has the
+# same name further in (contents/docs/releases/<file>) is a file, not the
+# endpoint. A word with a variable in front of the segment is taken for one:
+# the hook cannot see what it expands to.
+GH_REPO = (
+    r"^(?:(?:https?://[^/]+(?:/api/v3)?)?/?(?:repos/[^/]+/[^/]+|repositories/[^/]+)"
+    r"|[^?]*\$[^?]*)/"
+)
+GH_MERGE_ENDPOINT = re.compile(GH_REPO + r"(?:pulls/[^/]+/merge|merges)$")
 GH_MERGE_MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "mergeBranch")
 # Options of `gh api` that take their value as the next word.
 GH_API_FIELD_OPTS = {"-f", "-F", "--field", "--raw-field"}
@@ -214,9 +223,11 @@ GH_PUBLIC = (
 GH_ASSET = (("release", "delete"), ("release", "delete-asset"))
 # The same through `gh api`. releases, releases/<id>, releases/assets/<id> and
 # releases/<id>/assets; generate-notes only returns text.
-GH_RELEASE_ENDPOINT = re.compile(r"(^|/)releases(/[^/]+|/assets/[^/]+|/[^/]+/assets)?$")
-GH_ISSUE_ENDPOINT = re.compile(r"(^|/)(issues|pulls)/[^/]+$")
-GH_LABELS_ENDPOINT = re.compile(r"(^|/)issues/[^/]+/labels$")
+GH_RELEASE_ENDPOINT = re.compile(GH_REPO + r"releases(?:/[^/]+|/assets/[^/]+|/[^/]+/assets)?$")
+GH_ISSUE_ENDPOINT = re.compile(GH_REPO + r"(?:issues|pulls)/[^/]+$")
+# Labels are also given when an issue is created (POST issues).
+GH_LABELABLE_ENDPOINT = re.compile(GH_REPO + r"(?:issues|pulls)(?:/[^/]+)?$")
+GH_LABELS_ENDPOINT = re.compile(GH_REPO + r"issues/[^/]+/labels$")
 # A JSON body given on the command line (`--input - <<< '{...}'`).
 GH_JSON_CLOSED = re.compile(r"""["']?state["']?\s*:\s*["']?closed""", re.I)
 GH_JSON_SIGNOFF = re.compile(r"""["']?labels["']?\s*:\s*\[[^\]]*""" + SIGNOFF_LABEL, re.I)
@@ -710,10 +721,7 @@ def discards_work(sub, args):
 def check_git(words, cwd):
     """Findings of a git command line: a list of (reason, escapable)."""
     sub, args, global_opts, cwd = git_subcommand(words, cwd)
-    findings = []
-    reason = git_rule_reason(sub, args, global_opts, cwd)
-    if reason:
-        findings.append((reason, True))
+    findings = [(reason, True) for reason in git_rule_reasons(sub, args, global_opts, cwd)]
     hit = discards_work(sub, args)
     if hit:
         what, escapable = hit
@@ -722,14 +730,24 @@ def check_git(words, cwd):
     return findings
 
 
-def git_rule_reason(sub, args, global_opts, cwd):
-    """Reason to stop a git command that skips hooks or pushes to main, or None."""
+def git_rule_reasons(sub, args, global_opts, cwd):
+    """Reasons to stop a git command that skips hooks or pushes to main: both when both hold."""
+    reasons = []
+    if skips_hooks(sub, args, global_opts):
+        reasons.append(REASON_NO_VERIFY)
+    if sub == "push" and pushes_to_main(args, cwd):
+        reasons.append(REASON_PUSH_MAIN)
+    return reasons
+
+
+def skips_hooks(sub, args, global_opts):
+    """True when a git command line skips the hooks or the signature."""
     joined = " ".join(global_opts + args)
     if re.search(r"commit\.gpgsign=(false|0|no|off)", joined, re.I):
-        return REASON_NO_VERIFY
+        return True
     if sub in ("commit", "push", "merge", "rebase", "cherry-pick", "revert", "am", "pull"):
         if any(abbrev(a, "--no-verify", "--no-gpg-sign") for a in args):
-            return REASON_NO_VERIFY
+            return True
     if sub == "commit":
         skip_value = False
         for a in args:
@@ -747,13 +765,11 @@ def git_rule_reason(sub, args, global_opts, cwd):
                 # the option ends the cluster, its value is the next word.
                 for pos, letter in enumerate(a[1:], start=1):
                     if letter == "n":
-                        return REASON_NO_VERIFY
+                        return True
                     if letter in COMMIT_VALUE_FLAGS:
                         skip_value = letter in COMMIT_NEXT_WORD_FLAGS and pos == len(a) - 1
                         break
-    if sub == "push" and pushes_to_main(args, cwd):
-        return REASON_PUSH_MAIN
-    return None
+    return False
 
 
 def gh_runs(words, *names):
@@ -871,46 +887,53 @@ def gh_sets_signoff(words):
         return True
     in_labels = any(f.startswith("labels") and SIGNOFF_LABEL in f.lower() for f in fields)
     in_labels = in_labels or bool(GH_JSON_SIGNOFF.search(" ".join(args)))
-    return in_labels and any(GH_ISSUE_ENDPOINT.search(p) for p in paths)
+    return in_labels and any(GH_LABELABLE_ENDPOINT.search(p) for p in paths)
 
 
 def check_gh(words):
-    """Return [(reason, escapable)] for a gh command line."""
+    """Findings of a gh command line: a list of (reason, escapable).
+
+    Every rule is looked at: one request can do two things (a GraphQL document
+    with two mutations), and the one the user may confirm must not hide the
+    one that is refused.
+    """
+    findings = []
     if gh_merges(words):
-        return [(REASON_MERGE, True)]
+        findings.append((REASON_MERGE, True))
     if gh_sets_signoff(words):
-        return [(REASON_GH_SIGNOFF, False)]
+        findings.append((REASON_GH_SIGNOFF, False))
     args = words[1:]
     for names in GH_ASSET:
         if gh_runs(words, *names):
-            return [(REASON_GH_ASSET.format(what=" ".join(names)), False)]
+            findings.append((REASON_GH_ASSET.format(what=" ".join(names)), False))
     clobber = any(a == "--clobber" or a.startswith("--clobber=") for a in args)
     if gh_runs(words, "release", "upload") and clobber and "--clobber=false" not in args:
-        return [(REASON_GH_ASSET.format(what="release upload --clobber"), False)]
+        findings.append((REASON_GH_ASSET.format(what="release upload --clobber"), False))
     for names in GH_PUBLIC:
         if gh_runs(words, *names):
-            return [(REASON_GH_PUBLIC.format(what=" ".join(names)), True)]
+            findings.append((REASON_GH_PUBLIC.format(what=" ".join(names)), True))
     if not gh_runs(words, "api"):
-        return []
+        return findings
     text = " ".join(args)
     for name in GH_PUBLIC_MUTATIONS:
         if name in text:
-            return [(REASON_GH_PUBLIC.format(what=f"api graphql ({name})"), True)]
+            findings.append((REASON_GH_PUBLIC.format(what=f"api graphql ({name})"), True))
     if ("updateIssue" in text or "updatePullRequest" in text) and "CLOSED" in text:
-        return [(REASON_GH_PUBLIC.format(what="api graphql (state: CLOSED)"), True)]
+        findings.append((REASON_GH_PUBLIC.format(what="api graphql (state: CLOSED)"), True))
     method, paths, fields = gh_api_request(words)
     if method == "GET":
-        return []
+        return findings
     release = [p for p in paths if GH_RELEASE_ENDPOINT.search(p)]
     if any(not p.endswith(("releases/generate-notes", "releases/latest")) for p in release):
         if method == "DELETE":
-            return [(REASON_GH_ASSET.format(what="api -X DELETE (release)"), False)]
-        return [(REASON_GH_PUBLIC.format(what=f"api -X {method} (release)"), True)]
+            findings.append((REASON_GH_ASSET.format(what="api -X DELETE (release)"), False))
+        else:
+            findings.append((REASON_GH_PUBLIC.format(what=f"api -X {method} (release)"), True))
     closes = any(f.replace('"', "").replace("'", "").lower() == "state=closed" for f in fields)
     closes = closes or bool(GH_JSON_CLOSED.search(text))
     if closes and any(GH_ISSUE_ENDPOINT.search(p) for p in paths):
-        return [(REASON_GH_PUBLIC.format(what="api (state=closed)"), True)]
-    return []
+        findings.append((REASON_GH_PUBLIC.format(what="api (state=closed)"), True))
+    return findings
 
 
 def check_command(command, cwd=""):
@@ -1484,6 +1507,52 @@ SELFTEST = [
     ),
     ("gh release", None),
     ("gh api -X DELETE", None),
+    # one command, two rules: the refused one decides, also with the marker
+    (
+        "MRTK_GUARD_ASK=1 gh api graphql -f query='mutation { enablePullRequestAutoMerge("
+        'input: {pullRequestId: "P"}) { clientMutationId } addLabelsToLabelable(input: '
+        '{labelableId: "P", labelIds: ["L"]}) { clientMutationId } }\'',
+        "deny",
+    ),
+    (
+        "MRTK_GUARD_ASK=1 gh api graphql -f query='mutation { closeIssue(input: "
+        '{issueId: "I"}) { clientMutationId } addLabelsToLabelable(input: '
+        '{labelableId: "I", labelIds: ["L"]}) { clientMutationId } }\'',
+        "deny",
+    ),
+    ("MRTK_GUARD_ASK=1 gh api -X PUT repos/o/r/pulls/12/merge -f 'labels[]=gate-change'", "ask"),
+    ("MRTK_GUARD_ASK=1 gh pr close 12 && gh release delete v0.7.20 --yes", "deny"),
+    ("MRTK_GUARD_ASK=1 git push --no-verify origin main", "ask"),
+    # the sign-off label at creation through the REST API
+    ("gh api repos/o/r/issues -f title=T -f 'labels[]=gate-change'", "deny"),
+    ("MRTK_GUARD_ASK=1 gh api repos/o/r/issues -f title=T -f 'labels[]=gate-change'", "deny"),
+    ("gh api repos/{owner}/{repo}/issues -f title=T -f 'labels[]=Gate-Change'", "deny"),
+    ('gh api repos/o/r/issues --input - <<< \'{"title": "T", "labels": ["gate-change"]}\'', "deny"),
+    ("gh api repos/o/r/issues -f title=T -f 'labels[]=enhancement'", None),
+    ("gh api repos/o/r/issues -f title='gate-change is missing' -f body=B", None),
+    # a file of the repository under a directory named like an endpoint
+    ("gh api -X DELETE repos/o/r/contents/docs/releases/notes.md -f message=m -f sha=abc", None),
+    ("gh api -X PUT repos/o/r/contents/docs/releases/notes.md -f message=m -f content=abc", None),
+    (
+        "gh api -X PUT repos/o/r/contents/docs/issues/12 -f message=m -f content=c -f state=closed",
+        None,
+    ),
+    ("gh api -X PUT repos/o/r/contents/docs/pulls/12/merge -f message=m -f content=c", None),
+    ("gh api -X DELETE repos/o/r/git/refs/heads/releases/v1", None),
+    # the endpoint itself, however the repository is written
+    ("gh api -X DELETE repos/o/r/releases/12", "deny"),
+    ("gh api -X DELETE /repos/o/r/releases/assets/12", "deny"),
+    ("gh api -X DELETE repositories/123/releases/12", "deny"),
+    ("gh api -X DELETE https://api.github.com/repos/o/r/releases/12", "deny"),
+    ("gh api -X DELETE https://ghe.example/api/v3/repos/o/r/releases/12", "deny"),
+    ('gh api -X DELETE "$API/releases/12"', "deny"),
+    ('gh api -X PUT "repos/$REPO/pulls/12/merge"', "deny"),
+    ("gh api -X PATCH repositories/123/issues/12 -f state=closed", "deny"),
+    (
+        "gh api -X POST https://uploads.github.com/repos/o/r/releases/12/assets?name=a.tgz"
+        " --input a.tgz",
+        "deny",
+    ),
 ]
 
 
