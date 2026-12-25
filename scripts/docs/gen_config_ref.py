@@ -57,8 +57,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "Optional: when omitted it is inferred from `mode` + `satellite_ephemeris` for backward compatibility. "
         '**`igs-rts` is never inferred and must be set explicitly** (it shares `satellite_ephemeris = "brdc+ssrapc"` '
         "with `qzs-madoca`). A `satellite_ephemeris` that contradicts `correction` is an error: "
-        "`igs` needs `precise`; `igs-rts`, `qzs-madoca`, `gal-has`, `bds-b2b` and `qzs-clas` with `ppp-rtk` need "
-        "`brdc+ssrapc` or `brdc+ssrcom`; `southpan-pvs` needs `brdc+ssrapc`; `qzs-clas` with `vrs-rtk` needs `brdc` or `precise`. "
+        "`igs` needs `precise`; `igs-rts` and `qzs-madoca` need `brdc+ssrapc` or `brdc+ssrcom`; `gal-has`, `bds-b2b`, "
+        "`southpan-pvs` and `qzs-clas` with `ppp-rtk` need `brdc+ssrapc`; `qzs-clas` with `vrs-rtk` needs `brdc` or "
+        "`precise`. "
         "This is checked when `correction` is set, and always for `ppp-rtk` and `vrs-rtk`. "
         "See [Positioning Configuration Model](../design/configuration.md). "
         "**Note:** `igs` enables conventional IGS-products float PPP for both geodetic receivers "
@@ -81,7 +82,8 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos1-sateph": (
         "All",
-        "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK. "
+        "Satellite ephemeris source. `brdc+ssrapc` (orbit at the antenna phase centre) is used for PPP and PPP-RTK "
+        "with SSR corrections, `brdc+ssrcom` (centre of mass) only for PPP with an RTCM-SSR stream of that kind. "
         "It must match `correction` (see there).",
     ),
     "pos1-navsys": (
