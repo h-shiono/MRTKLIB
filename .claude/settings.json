@@ -15,6 +15,8 @@
       "Bash(gh label list:*)"
     ],
     "deny": [
+      "Read(/.env)",
+      "Read(/.env.*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
       "Bash(git push --force-with-lease:*)",
