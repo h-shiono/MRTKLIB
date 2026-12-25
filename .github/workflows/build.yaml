@@ -97,6 +97,54 @@ jobs:
         ctest --test-dir build -L consumer --output-on-failure -j4 --no-tests=error
         ctest --test-dir build -N -R '^consumer_package_lapack_install$' | grep -q 'Total Tests: 1'
 
+  # MRTK_BUILD_SIM=OFF (docs/guide/library.md): the application without
+  # `mrtk sim` builds, and no other test needs the simulator. Matrix backend,
+  # datasets and test selection as in test-regression.
+  test-no-sim:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install Python dependencies
+      run: pip install numpy
+
+    - name: Configure
+      run: cmake --preset default -DMRTK_BUILD_SIM=OFF -DCMAKE_DISABLE_FIND_PACKAGE_LAPACK=TRUE
+
+    - name: Build
+      run: cmake --build build -j4
+
+    - name: Check that the simulator is left out
+      run: |
+        build/mrtk --help 2>&1 | tee help.txt
+        grep -q '^  l6extract ' help.txt
+        if grep -q '^  sim ' help.txt; then echo "::error::mrtk --help lists sim"; exit 1; fi
+        if build/mrtk sim > sim.txt 2>&1; then echo "::error::mrtk sim is accepted"; exit 1; fi
+        grep -q "unknown command 'sim'" sim.txt
+        ctest --test-dir build -N -L '^sim$' | grep -q 'Total Tests: 0'
+
+    - name: Cache test datasets
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mrtklib-data
+        key: mrtklib-data-${{ hashFiles('tests/data/datasets.cmake') }}
+
+    - name: Run the tests
+      env:
+        OPENBLAS_NUM_THREADS: 1
+        OMP_NUM_THREADS: 1
+      run: ctest --test-dir build --output-on-failure -j4 -LE realtime
+      timeout-minutes: 20
+
   test-regression:
     runs-on: ubuntu-latest
     needs: build

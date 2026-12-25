@@ -136,6 +136,10 @@ A new `git worktree` has no Python environment for the test scripts.
 `scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
 checks the pinned formatter versions.
 
+#### Tests of the simulator
+
+The tests of `mrtk sim` are in `tests/cmake/sim_tests.cmake` and have the label `sim`: `ctest -L sim` runs them alone, `ctest -LE sim` everything else. `-DMRTK_BUILD_SIM=OFF` leaves the simulator and its tests out of the build. No other test may need the simulator (CI job `test-no-sim`).
+
 #### Sanitizer and coverage builds
 
 CI also builds with AddressSanitizer + UndefinedBehaviorSanitizer and runs

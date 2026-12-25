@@ -422,7 +422,7 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 
 ### mrtk sim
 
-Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.5, and the command is built in stages: it does not implement all of them yet.
+Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.5, and the command is built in stages: it does not implement all of them yet. A build configured with `-DMRTK_BUILD_SIM=OFF` does not have this command.
 
 ```bash
 mrtk sim [options] <sim.toml>

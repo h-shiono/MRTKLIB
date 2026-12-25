@@ -1,5 +1,5 @@
 # Test configuration of mrtk sim. CMake writes one copy per test dataset into
-# the build directory and sets the values between at-signs (CMakeLists.txt).
+# the build directory and sets the values between at-signs (tests/cmake/sim_tests.cmake).
 spec = "sim-input-v0"
 seed = 1
 
