@@ -413,8 +413,19 @@ typedef struct {              /* file options type */
 extern const prcopt_t prcopt_default;
 extern const solopt_t solopt_default;
 
-/* resolve correction source (CORR_AUTO) and validate the (mode, correction)
- * combination; returns 1 on success, 0 with msg set on an invalid combination */
+/**
+ * @brief Resolve the correction source and check it against the other options.
+ *
+ * Replaces CORR_AUTO by the source inferred from mode and satellite ephemeris,
+ * then checks the (mode, correction) and (correction, satellite ephemeris)
+ * pairs. The second check is skipped for a PPP mode with CORR_AUTO, where the
+ * source is itself inferred from the satellite ephemeris.
+ *
+ * @param[in,out] opt    Processing options; opt->correction is resolved in place.
+ * @param[out]    msg    Error text on failure, naming the values and the accepted set (NULL: not wanted).
+ * @param[in]     msgsz  Size of msg in bytes.
+ * @return 1 on success, 0 on an invalid combination: do not start a solver with opt.
+ */
 extern int resolve_correction(prcopt_t* opt, char* msg, size_t msgsz);
 
 /**

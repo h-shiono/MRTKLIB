@@ -13,6 +13,7 @@ broadcast on E6-B C/NAV) and apply them in PPP, for both post-processing
 [positioning]
 mode = "ppp-kine"
 correction = "gal-has"   # CORR_GAL_HAS = 4, already reserved in mrtk_opt.h
+satellite_ephemeris = "brdc+ssrapc"
 ```
 
 HAS Initial Service carries no ionosphere/troposphere corrections, so the target
