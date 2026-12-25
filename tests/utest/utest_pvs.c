@@ -16,7 +16,7 @@
  *   5. .sbs round trip: sbsoutmsg() writes the L5 type, the reader sets the band
  *      from the type column, an L1 frame stays L1; an L5 MT0 whose two type
  *      fields both read 0 is L5 (no L1 preamble), an L1 MT0 stays L1.
- *      .ems (EGNOS Message Service) form: the same band rule, and the message
+ *      .ems (EGNOS Message Server) form: the same band rule, and the message
  *      starts after the type column whether a one-digit type is padded or not.
  *   6. satpos: rs = broadcast + ECEF correction, dts = broadcast + dB/c - TGD;
  *      rejected 100 s after reception and on an IODE mismatch.

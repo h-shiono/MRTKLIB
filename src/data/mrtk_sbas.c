@@ -669,7 +669,7 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
             p += 2; /* rtklib form */
         } else if (sscanf(buff, "%d %lf %lf %lf %lf %lf %lf %d %n", &prn, ep, ep + 1, ep + 2, ep + 3, ep + 4, ep + 5,
                           &type, &pos) == 8) {
-            /* ems (EGNOS Message Service) form; a one-digit type may be padded
+            /* ems (EGNOS Message Server) form; a one-digit type may be padded
              * to two columns (Ginan) or not, so the message has no fixed column */
             ep[0] += ep[0] < 70.0 ? 2000.0 : 1900.0;
             tow = time2gpst(epoch2time(ep), &week);
