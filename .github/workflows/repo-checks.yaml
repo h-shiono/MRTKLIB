@@ -1,0 +1,77 @@
+name: Repository checks
+
+# Two rules of a pull request that need no build, checked against its base:
+#
+#   - Its commits bring no file of 1 MB or more. Large test data is a release
+#     asset of the data repository (CONTRIBUTING.md, Test datasets); a file
+#     that reaches the history stays in every clone, also when a later commit
+#     of the same pull request deletes it.
+#   - It changes no existing test. A check passes or fails on its gates (a
+#     tolerance, a lowest fix rate), and a gate that moves is a decision, not a
+#     side effect (docs/dev/test-gates.md). The job lists every test whose
+#     command, pass / fail properties or labels differ from the base, and fails
+#     until a maintainer who has read the list sets the label `gate-change`.
+#
+# The job runs on every pull request, with no path filter, so it can be a
+# required check. `labeled` / `unlabeled` are among its triggers: the label
+# takes effect at once, without a new commit.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repo-checks:
+    runs-on: ubuntu-latest
+    steps:
+      # The checkout of a pull request is its merge with the base: HEAD^1 is
+      # the tip of the base branch. The whole history is fetched: the size
+      # check reads every commit of the pull request, and with a shallow clone
+      # it would see the last state only.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: File size
+        run: python3 scripts/tools/check_blob_size.py HEAD^1 HEAD --summary "$GITHUB_STEP_SUMMARY"
+
+      # CMake writes every test with its arguments expanded when it configures
+      # a tree; nothing is built. Both trees are configured here, on the same
+      # machine, so that they register the same tests.
+      - name: Configure the base and the pull request
+        if: ${{ !cancelled() }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          (cd "$RUNNER_TEMP/base" && cmake --preset default -B "$RUNNER_TEMP/gates-base") > "$RUNNER_TEMP/base.log" 2>&1 \
+            || { cat "$RUNNER_TEMP/base.log"; exit 1; }
+          cmake --preset default -B "$RUNNER_TEMP/gates-head" > "$RUNNER_TEMP/head.log" 2>&1 \
+            || { cat "$RUNNER_TEMP/head.log"; exit 1; }
+
+      # No pipe after the script: the shell of a `run` step has no `pipefail`.
+      # The first call writes the report and fails only on an error of its
+      # own; the second gives the verdict.
+      - name: Test gates
+        if: ${{ !cancelled() }}
+        env:
+          SIGNED_OFF: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
+        run: |
+          python3 scripts/tools/gate_diff.py "$RUNNER_TEMP/gates-base" "$RUNNER_TEMP/gates-head" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+          if python3 scripts/tools/gate_diff.py "$RUNNER_TEMP/gates-base" "$RUNNER_TEMP/gates-head" \
+            --check > /dev/null; then
+            exit 0
+          fi
+          if [ "$SIGNED_OFF" = "true" ]; then
+            echo "::notice::Existing tests changed; signed off with the label gate-change (see the job summary)."
+            exit 0
+          fi
+          echo "::error::Existing tests changed or were removed (see the job summary). State the old and the new value in the pull request; a maintainer sets the label gate-change after reading the list."
+          exit 1
