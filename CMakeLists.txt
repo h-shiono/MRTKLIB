@@ -6078,6 +6078,42 @@ add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
 
+# ── Trace files of convert, ssr2obs, dump and cssr2rtcm3 (#827) ──────────────
+# Without a runtime context trace*() write nothing: the four subcommands took a
+# trace level, exited 0 and left no trace file. Each one runs here in a
+# directory of its own, because the file goes to the working directory; the link
+# to tests/ is for the relative grid file paths of the configurations. The level
+# is 3, or 4 for --has-bnc: below it the HAS decoder only reports errors.
+# Only the existence of a non-empty file is tested, not the trace lines.
+# Arguments: directory, trace file, command line.
+set(_TRACE_FILE_SH [=[dir=$1; file=$2; shift 2
+    rm -rf "$dir" && mkdir -p "$dir" && cd "$dir" && ln -s "$0/tests" tests || exit 1
+    "$@" || exit 1
+    [ -s "$file" ] || { echo "$file is missing or empty"; exit 1; }]=])
+function(_trace_file_test name file fixtures labels)
+    add_test(NAME ${name}
+        COMMAND bash -c "${_TRACE_FILE_SH}" ${CMAKE_SOURCE_DIR}
+            ${CMAKE_BINARY_DIR}/${name} ${file} $<TARGET_FILE:mrtk> ${ARGN})
+    set_tests_properties(${name} PROPERTIES
+        FIXTURES_REQUIRED "${fixtures}"
+        TIMEOUT           60
+        LABELS            "${labels}")
+endfunction()
+_trace_file_test(convert_trace convbin.trace "" "regression"
+    convert -r sbf -trace 3 -o out.obs -n out.nav ${_UTEST_DIR}/sbfqzs_g5.sbf)
+_trace_file_test(ssr2obs_trace ssr2obs.trace claslib_data "regression;claslib"
+    ssr2obs -k ${CMAKE_SOURCE_DIR}/conf/claslib/ssr2obs.toml -x 3
+    -ts 2019/08/27 16:00:00 -te 2019/08/27 16:01:00 -ti 30 -o out.obs
+    ${_CLSDATA}/sept_2019239.nav ${_CLSDATA}/2019239Q.l6)
+_trace_file_test(dump_trace dumpcssr.trace claslib_data "regression;claslib"
+    dump -x 3 -grid ${_CLSDATA}/clas_grid.def
+    -ts 2019/08/27 16:00:00 -te 2019/08/27 16:01:00 -o out.csv ${_CLSDATA}/2019239Q.l6)
+_trace_file_test(dump_has_bnc_trace dumpcssr.trace "has_data;has_inputs" "regression;has"
+    dump --has-bnc -x 4 -o out.ssr ${_HASDATA}/G5P3162a_15m.has)
+_trace_file_test(cssr2rtcm3_trace cssr2rtcm3.trace claslib_data "regression;claslib"
+    cssr2rtcm3 -k ${CMAKE_SOURCE_DIR}/conf/cssr2rtcm3.toml -d 3
+    -in sbf://${_UTEST_DIR}/l6route_g5.sbf -out file://out.rtcm3)
+
 # ── mrtk sim: observation simulator ─────────────────────────────────────────
 if(MRTK_BUILD_SIM)
     include(${PROJECT_SOURCE_DIR}/tests/cmake/sim_tests.cmake)
