@@ -21,6 +21,14 @@ permission rules of .claude/settings.json refuse those commands outright in
 their plain spelling, and this hook keeps that for the spellings a prefix
 rule cannot match (`git -C <dir> ...`, `sh -c '...'`, `... | xargs git ...`).
 
+The hook reads the text of the command and nothing else. It follows wrapper
+words (env, sudo, timeout, xargs, a shell with -c), a program given by its
+path, a long option abbreviated to a prefix, and an option value written
+attached or as the next word. It does not see what runs behind `eval`,
+`env -S`, a variable, a git alias or a script, and `git checkout <commit>
+<path>` without `--` reads like a branch name. It guards against a mistake;
+it is not a sandbox.
+
 Anything else exits 0 with no output, which leaves the normal permission
 flow untouched. An internal error also exits 0: a bug here must not block
 every shell command.
@@ -113,8 +121,66 @@ ESCAPE_HINT = (
 # `gh api` endpoints that merge: a pull request, or one branch into another.
 GH_MERGE_ENDPOINT = re.compile(r"(^|/)pulls/[^/]+/merge$|(^|/)merges$")
 GH_MERGE_MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "mergeBranch")
-# Options of xargs whose value is the next word.
-XARGS_VALUE_FLAGS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-E", "-d"}
+# An option that takes its value as the next word hides the command behind it
+# when the value is read as the program name, or as flag letters. The tables
+# below list those options for every place where this hook skips options.
+#
+# Options of xargs (BSD and GNU). The GNU long options with an optional value
+# (--eof, --replace, --max-lines) only take it attached, with `=`.
+XARGS_VALUE_FLAGS = {
+    "-I",
+    "-J",
+    "-L",
+    "-n",
+    "-P",
+    "-R",
+    "-S",
+    "-s",
+    "-E",
+    "-d",
+    "-a",
+    "--arg-file",
+    "--delimiter",
+    "--max-args",
+    "--max-procs",
+    "--max-chars",
+    "--process-slot-var",
+}
+# Options of the wrapper words. `-s` is a signal for timeout and a flag for
+# caffeinate and sudo, so the table is per word.
+PREFIX_VALUE_FLAGS = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "sudo": {"-u", "--user", "-g", "--group", "-C", "-D", "-h", "-p", "-R", "-T", "-U"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "caffeinate": {"-t", "-w"},
+}
+# Global options of git, in front of the subcommand.
+GIT_GLOBAL_VALUE_OPTS = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+    "--attr-source",
+}
+# Options with a value of the git subcommands that discards_work() looks at:
+# (short letters, long options). The letters after such a short option in a
+# cluster are its value (`restore -sRELEASE`, `clean -enode_modules`), and so
+# is the word after it, or after the long option written without `=`
+# (`clean --exclude -n`). Neither is a flag.
+GIT_VALUE_OPTS = {
+    "restore": ("s", {"--source"}),
+    "clean": ("e", {"--exclude"}),
+    "push": ("o", {"--push-option", "--repo", "--receive-pack", "--exec"}),
+    "branch": ("u", {"--set-upstream-to"}),
+    "checkout": ("bB", {"--orphan", "--conflict"}),
+    "switch": ("cC", {"--orphan", "--conflict"}),
+    "update-ref": ("m", set()),
+}
 
 
 def strip_heredocs(text):
@@ -167,19 +233,42 @@ def simple_commands(text):
     return commands
 
 
+def abbrev(word, *names):
+    """True when `word` is one of the long options `names`, or a prefix of one.
+
+    git and the GNU tools take a long option by any unambiguous prefix
+    (`git reset --har`, `xargs --max-a 1`). A prefix that is ambiguous is an
+    error there, so reading it as the option named here stops nothing that
+    would have run. `=value` is not part of the name.
+    """
+    stem = word.split("=", 1)[0]
+    return len(stem) > 2 and stem.startswith("--") and any(n.startswith(stem) for n in names)
+
+
+def takes_next_word(word, value_opts):
+    """True when the option `word` has its value in the next word."""
+    if word in value_opts:
+        return True
+    return "=" not in word and abbrev(word, *(o for o in value_opts if o.startswith("--")))
+
+
 def strip_prefix(words):
     """Drop env assignments and wrapper words in front of the program name."""
     i = 0
-    after_wrapper = False
+    wrapper = None
     while i < len(words):
         w = words[i]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
             i += 1
-        elif w in PREFIX_WORDS:
-            after_wrapper = True
+        elif os.path.basename(w) in PREFIX_WORDS:
+            wrapper = os.path.basename(w)
             i += 1
-        elif after_wrapper and (w.startswith("-") or re.match(r"^\d+(\.\d+)?[smhd]?$", w)):
-            # An option of the wrapper word, or its value (`timeout 600`, `nice -n 10`).
+        elif wrapper and w.startswith("-"):
+            # An option of the wrapper word, with its value when that is the
+            # next word (`env -u VAR`, `timeout -s KILL`).
+            i += 2 if takes_next_word(w, PREFIX_VALUE_FLAGS.get(wrapper, ())) else 1
+        elif wrapper and re.match(r"^\d+(\.\d+)?[smhd]?$", w):
+            # The duration of `timeout 600`.
             i += 1
         else:
             break
@@ -219,12 +308,13 @@ def expand_nested(commands):
                 idx += 2 if opt[-1] in "oO" else 1
         elif prog == "xargs":
             # Skip the options of xargs itself; the options of the program
-            # it runs stay (`xargs git branch -D`).
+            # it runs stay (`xargs git branch -D`). That program may be a
+            # shell or a wrapper again (`xargs sh -c '...'`).
             idx = 1
             while idx < len(w) and w[idx].startswith("-"):
-                idx += 2 if w[idx] in XARGS_VALUE_FLAGS else 1
+                idx += 2 if takes_next_word(w[idx], XARGS_VALUE_FLAGS) else 1
             if idx < len(w):
-                result.append(w[idx:])
+                result.extend(expand_nested([w[idx:]]))
     return result
 
 
@@ -253,7 +343,7 @@ def git_subcommand(words, cwd=""):
     directory = cwd
     while i < len(words) and words[i].startswith("-"):
         global_opts.append(words[i])
-        if words[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(words):
+        if words[i] in GIT_GLOBAL_VALUE_OPTS and i + 1 < len(words):
             global_opts.append(words[i + 1])
             if words[i] == "-C":
                 directory = os.path.join(directory or ".", os.path.expanduser(words[i + 1]))
@@ -272,11 +362,11 @@ def pushes_to_main(args, cwd):
         if skip:
             skip = False
             continue
-        if a in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+        if takes_next_word(a, ("-o", "--push-option", "--repo", "--receive-pack", "--exec")):
             skip = True
             continue
         if a.startswith("-"):
-            if a in ("--all", "--mirror"):
+            if abbrev(a, "--all", "--mirror"):
                 return True
             continue
         positional.append(a)
@@ -292,21 +382,33 @@ def pushes_to_main(args, cwd):
     return False
 
 
-def option_sets(args):
+def option_sets(args, value_letters="", value_longs=()):
     """Split the arguments of a git subcommand at `--`.
 
     Returns the long options (without `=value`), the letters of the short
     option clusters and the positional words in front of `--`, and the words
-    after it (None when there is no `--`).
+    after it (None when there is no `--`). A short option in `value_letters`
+    takes a value: the rest of its cluster, or the next word when it ends the
+    cluster. A long option in `value_longs` written without `=` takes the next
+    word. A value is neither flag letters nor a positional word.
     """
     longs, shorts, positional = set(), set(), []
+    skip_value = False
     for i, a in enumerate(args):
+        if skip_value:
+            skip_value = False
+            continue
         if a == "--":
             return longs, shorts, positional, args[i + 1 :]
         if a.startswith("--"):
             longs.add(a.split("=", 1)[0])
+            skip_value = "=" not in a and abbrev(a, *value_longs)
         elif a.startswith("-") and len(a) > 1:
-            shorts.update(a[1:])
+            for pos, letter in enumerate(a[1:], start=1):
+                shorts.add(letter)
+                if letter in value_letters:
+                    skip_value = pos == len(a) - 1
+                    break
         else:
             positional.append(a)
     return longs, shorts, positional, None
@@ -320,30 +422,39 @@ def discards_work(sub, args):
     `git checkout <commit> <path>` without `--` is not recognised: it reads
     like a branch name.
     """
-    longs, shorts, positional, paths = option_sets(args)
-    force = "--force" in longs or "f" in shorts
-    if sub == "reset" and "--hard" in longs:
+    longs, shorts, positional, paths = option_sets(args, *GIT_VALUE_OPTS.get(sub, ("", ())))
+
+    def has(*names):
+        # The options that destroy are matched by prefix (`--har`, `--forc`);
+        # the ones that make a command harmless (`--dry-run`, `--staged`)
+        # only in full, so that a doubt stops the command.
+        return any(abbrev(opt, *names) for opt in longs)
+
+    force = has("--force") or "f" in shorts
+    if sub == "reset" and has("--hard"):
         return "reset --hard", False
     if sub == "push":
-        if force or longs & {"--force-with-lease", "--mirror"}:
+        if force or has("--force-with-lease", "--mirror"):
             return "push --force", False
-        if any(ref.startswith("+") for ref in positional[1:]):
+        # The repository and the refspecs may follow `--`. No remote name
+        # starts with `+`, so every word is looked at.
+        if any(ref.startswith("+") for ref in positional + (paths or [])):
             return "push +<refspec>", False
-    if sub == "branch" and ("D" in shorts or (force and ("--delete" in longs or "d" in shorts))):
+    if sub == "branch" and ("D" in shorts or (force and (has("--delete") or "d" in shorts))):
         return "branch -D", False
     if sub in ("filter-branch", "filter-repo"):
         return sub, False
-    if sub == "update-ref" and ("d" in shorts or "--delete" in longs):
+    if sub == "update-ref" and ("d" in shorts or has("--delete")):
         return "update-ref -d", False
     if sub == "clean" and force and not ("n" in shorts or "--dry-run" in longs):
         return "clean --force", False
     if sub == "checkout" and (force or paths or "." in positional):
         return ("checkout --force" if force else "checkout -- <path>"), True
-    if sub == "switch" and (force or "--discard-changes" in longs):
+    if sub == "switch" and (force or has("--discard-changes")):
         return "switch --discard-changes", True
     if sub == "restore":
         staged = "--staged" in longs or "S" in shorts
-        worktree = "--worktree" in longs or "W" in shorts
+        worktree = has("--worktree") or "W" in shorts
         if worktree or not staged:
             return "restore", True
     if sub == "stash" and positional[:1] in (["drop"], ["clear"]):
@@ -374,7 +485,7 @@ def git_rule_reason(sub, args, global_opts, cwd):
     if re.search(r"commit\.gpgsign=(false|0|no|off)", joined, re.I):
         return REASON_NO_VERIFY
     if sub in ("commit", "push", "merge", "rebase", "cherry-pick", "revert", "am", "pull"):
-        if "--no-verify" in args or "--no-gpg-sign" in args:
+        if any(abbrev(a, "--no-verify", "--no-gpg-sign") for a in args):
             return REASON_NO_VERIFY
     if sub == "commit":
         skip_value = False
@@ -385,7 +496,7 @@ def git_rule_reason(sub, args, global_opts, cwd):
                 continue
             if a == "--":
                 break
-            if a in COMMIT_LONG_VALUE_OPTS:
+            if takes_next_word(a, COMMIT_LONG_VALUE_OPTS):
                 skip_value = True
             elif a.startswith("-") and not a.startswith("--"):
                 # Walk the cluster: -n is --no-verify. The letters after an
@@ -535,6 +646,50 @@ SELFTEST = [
     ("git clean --force -d tests/data", "deny"),
     ("sh -c 'git clean -fd'", "deny"),
     ("MRTK_GUARD_ASK=1 git clean -fd", "deny"),
+    # an option value must not be read as the program, a flag or a refspec
+    ("git push origin -- +feat/x", "deny"),
+    ("git push -o ci.skip origin +feat/x", "deny"),
+    ("git branch --merged | xargs --max-args 1 git branch -D", "deny"),
+    ("git branch --merged | xargs --max-args=1 git branch -D", "deny"),
+    ("git branch --merged | xargs -I{} sh -c 'git branch -D {}'", "deny"),
+    ("git clean -fd -enode_modules", "deny"),
+    ("git clean -f -e .env", "deny"),
+    ("git --namespace x reset --hard", "deny"),
+    ("env -u GIT_DIR git reset --hard", "deny"),
+    ("sudo -u build git clean -fd", "deny"),
+    ("timeout -s KILL 600 ctest --test-dir build -j16", "deny"),
+    ("env -u PYTHONPATH ctest -j8", "deny"),
+    ("git restore -sRELEASE .", "deny"),
+    ("git restore -s RELEASE src/pos/mrtk_ppp.c", "deny"),
+    ("git --namespace x stash drop", "deny"),
+    ("git clean -fd --exclude -n", "deny"),
+    # a long option by an unambiguous prefix, as git and GNU tools take it
+    ("git reset --har", "deny"),
+    ("git -C ../other reset --har HEAD~1", "deny"),
+    ("git push --forc origin feat/x", "deny"),
+    ("git push --force-with-leas origin feat/x", "deny"),
+    ("git push --mirr", "deny"),
+    ("git push --al", "deny"),
+    ("git clean --forc -d", "deny"),
+    ("git clean -fd --excl -n", "deny"),
+    ("git branch --delete --forc feat/x", "deny"),
+    ("git branch --del -f feat/x", "deny"),
+    ("git update-ref --del refs/heads/feat/x", "deny"),
+    ("git commit --no-verif -m x", "deny"),
+    ("git commit --no-gpg-sig -m x", "deny"),
+    ("git checkout --forc develop", "deny"),
+    ("git switch --discard-chang develop", "deny"),
+    ("git restore --source=HEAD~1 --worktr src/pos/mrtk_ppp.c", "deny"),
+    ("git branch --merged | xargs --max-a 1 git branch -D", "deny"),
+    ("timeout --sig KILL 600 ctest --test-dir build -j16", "deny"),
+    # the program by its path
+    ("/usr/bin/git reset --hard", "deny"),
+    ("/opt/homebrew/bin/ctest -j4", "deny"),
+    ("git branch --merged | /usr/bin/xargs git branch -D", "deny"),
+    ("/bin/bash -lc 'git reset --hard'", "deny"),
+    ("/opt/homebrew/bin/gh pr merge 831", "deny"),
+    ("/usr/bin/env git reset --hard", "deny"),
+    ("/usr/bin/env ctest -j4", "deny"),
     # uncommitted work: stopped, and the marker asks the user
     ("git checkout -- src/pos/mrtk_ppp.c", "deny"),
     ("git checkout .", "deny"),
@@ -623,6 +778,33 @@ SELFTEST = [
     ("git diff --stat -- .", None),
     ("git commit -m 'fix: refuse git reset --hard and git clean -fd'", None),
     ("echo 'git stash drop'", None),
+    ("git restore -s HEAD~1 --staged src/pos/mrtk_ppp.c", None),
+    ("git restore -sHEAD~1 -S src/pos/mrtk_ppp.c", None),
+    ("git clean -n -e build", None),
+    ("git clean -n --exclude build", None),
+    ("git restore --source HEAD~1 --staged src/pos/mrtk_ppp.c", None),
+    ("git push --push-option ci.skip origin feat/x", None),
+    ("git checkout --orphan gh-pages", None),
+    ("git commit --mess 'fix: no verify flag' --no-edit", None),
+    ("git push --follow-tags origin feat/x", None),
+    ("git push --force-if-includes origin feat/x", None),
+    ("git switch --detach v0.7.20", None),
+    ("git reset --soft HEAD~1", None),
+    ("git commit --no-edit --amend", None),
+    ("git clean --dry-run -fd", None),
+    ("git restore --staged --source HEAD~1 src/pos/mrtk_ppp.c", None),
+    ("/usr/bin/git status --short", None),
+    ("/usr/bin/env scripts/tools/run_exclusive.sh ctest -j16", None),
+    ("git checkout -bfeat/fix origin/develop", None),
+    ("git switch -cfeat/fix", None),
+    ("git push -ofoo origin feat/x", None),
+    ("git push origin -- feat/x", None),
+    ("git branch -uorigin/Develop", None),
+    ("git update-ref -mdone refs/heads/feat/x 55e60b54", None),
+    ("git tag -l | xargs --max-args 1 git log -1 --format=%s", None),
+    ("caffeinate -i -s scripts/tools/run_exclusive.sh ctest --test-dir build -j16", None),
+    ("env -u FOO scripts/tools/run_exclusive.sh ctest -j16", None),
+    ("timeout -k 5 600 scripts/tools/run_exclusive.sh ctest -j16", None),
     # incomplete command lines: no rule applies, and none may raise (an
     # exception lets every command pass)
     ("git", None),
