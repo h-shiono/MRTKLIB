@@ -1916,7 +1916,7 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                         nav->utc_glo[0] = -data[1]; /* tau_C */
                     }
                     if (!strncmp(stotype, "GLGP", 4)) {
-                        nav->utc_glo[1] = data[1]; /* tau_GPS */
+                        nav->utc_glo[1] = -data[1]; /* tau_GPS */
                     }
                     if (!strncmp(stotype, "GAUT", 4)) {
                         for (j = 0; j < 4; j++) {

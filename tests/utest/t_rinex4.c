@@ -245,7 +245,7 @@ static void test_unpadded_header_sto(void) {
     assert(is_utc(nav.utc_irn, -7.974449545145e-09, -8.881784197001e-16, 171600.0, 2409.0));
     assert(nav.utc_irn[8] == 1.110223024625e-16);  /* A2 */
     assert(nav.utc_glo[0] == -3.259629011154e-09); /* tau_C: sign as in the RINEX 3 header */
-    assert(nav.utc_glo[1] == -7.450580596924e-09); /* tau_GPS */
+    assert(nav.utc_glo[1] == 7.450580596924e-09);  /* tau_GPS: RINEX 4 gives -tau_GPS */
 
     free(nav.eph);
     free(nav.geph);
