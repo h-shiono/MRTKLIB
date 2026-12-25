@@ -4,9 +4,8 @@
 Usage:
     python scripts/docs/gen_logo.py
 
-Writes the logo variants to docs/assets/brand/ and the icon of the docs site
-header to overrides/.icons/mrtklib/.  docs/dev/logo.md says which file to use
-where and how other repositories take a copy.
+Writes the browser tab icon and the header icon of the docs site.
+docs/dev/logo.md says how other repositories take a copy.
 """
 
 from __future__ import annotations
@@ -14,8 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BRAND = ROOT / "docs" / "assets" / "brand"
-SITE_ICON = ROOT / "overrides" / ".icons" / "mrtklib" / "logo.svg"
+FAVICON = ROOT / "docs" / "assets" / "brand" / "mrtklib-favicon.svg"
+HEADER_ICON = ROOT / "overrides" / ".icons" / "mrtklib" / "logo.svg"
 
 INK = "#1f2937"
 WHITE = "#ffffff"
@@ -34,69 +33,30 @@ SATELLITES = (
     (41.26, 30.66),  # PRN 06
 )
 
-# Line width, satellite radius, receiver radius.
-REGULAR = (0.95, 2.0, 2.25)
-MEDIUM = (1.25, 2.4, 2.7)
-SMALL = (1.5, 2.9, 3.2)
-BOLD = (2.0, 3.5, 3.9)
 
-CORNER = 14
-
-# name: (weight, colour, background, corner radius)
-VARIANTS = {
-    "mrtklib-logo-ink": (REGULAR, INK, None, 0),
-    "mrtklib-logo-ink-medium": (MEDIUM, INK, None, 0),
-    "mrtklib-logo-ink-small": (SMALL, INK, None, 0),
-    "mrtklib-logo-white": (REGULAR, WHITE, None, 0),
-    "mrtklib-logo-white-medium": (MEDIUM, WHITE, None, 0),
-    "mrtklib-logo-white-small": (SMALL, WHITE, None, 0),
-    "mrtklib-logo-current-bold": (BOLD, "currentColor", None, 0),
-    "mrtklib-logo-ink-on-white": (REGULAR, INK, WHITE, 0),
-    "mrtklib-logo-white-on-ink": (REGULAR, WHITE, INK, 0),
-    "mrtklib-avatar-ink-on-white": (REGULAR, INK, WHITE, CORNER),
-    "mrtklib-avatar-white-on-ink": (REGULAR, WHITE, INK, CORNER),
-}
-
-
-def svg(weight: tuple[float, float, float], color: str, bg: str | None, corner: int) -> str:
-    """Return one variant as an SVG document."""
-    width, r_sat, r_rcv = weight
+def svg(width: float, r_sat: float, r_rcv: float, style: str = "") -> str:
+    """Return the logo in the text colour, with the given line width and dot radii."""
     x0, y0 = RECEIVER
-    body = []
-    if bg:
-        rx = f' rx="{corner}"' if corner else ""
-        body.append(f'<rect width="64" height="64"{rx} fill="{bg}"/>')
+    body = [f"<style>{style}</style>"] if style else []
     for x, y in SATELLITES:
         body.append(
             f'<line x1="{x0:.2f}" y1="{y0:.2f}" x2="{x:.2f}" y2="{y:.2f}" '
-            f'stroke="{color}" stroke-width="{width}" stroke-linecap="round"/>'
+            f'stroke="currentColor" stroke-width="{width}" stroke-linecap="round"/>'
         )
     for x, y in SATELLITES:
-        body.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{r_sat}" fill="{color}"/>')
-    body.append(f'<circle cx="{x0:.2f}" cy="{y0:.2f}" r="{r_rcv}" fill="{color}"/>')
+        body.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{r_sat}" fill="currentColor"/>')
+    body.append(f'<circle cx="{x0:.2f}" cy="{y0:.2f}" r="{r_rcv}" fill="currentColor"/>')
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" '
         'role="img" aria-label="MRTKLIB">\n  ' + "\n  ".join(body) + "\n</svg>\n"
     )
 
 
-def favicon() -> str:
-    """Return the browser tab icon: ink, or white when the browser is in dark mode."""
-    style = (
-        f"<style>svg{{color:{INK}}}"
-        f"@media (prefers-color-scheme:dark){{svg{{color:{WHITE}}}}}</style>"
-    )
-    return svg(SMALL, "currentColor", None, 0).replace("\n", f"\n  {style}\n", 1)
-
-
 def main() -> None:
-    """Write all logo files."""
-    BRAND.mkdir(parents=True, exist_ok=True)
-    SITE_ICON.parent.mkdir(parents=True, exist_ok=True)
-    for name, variant in VARIANTS.items():
-        (BRAND / f"{name}.svg").write_text(svg(*variant))
-    SITE_ICON.write_text(svg(*VARIANTS["mrtklib-logo-current-bold"]))
-    (BRAND / "mrtklib-favicon.svg").write_text(favicon())
+    """Write the logo files."""
+    dark = f"@media (prefers-color-scheme:dark){{svg{{color:{WHITE}}}}}"
+    FAVICON.write_text(svg(1.5, 2.9, 3.2, f"svg{{color:{INK}}}{dark}"))
+    HEADER_ICON.write_text(svg(2.0, 3.5, 3.9))
 
 
 if __name__ == "__main__":
