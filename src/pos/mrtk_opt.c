@@ -195,14 +195,16 @@ static const char* sateph_required(const prcopt_t* opt) {
             return opt->sateph == EPHOPT_PREC ? NULL : "precise";
         case CORR_IGS_RTS:
         case CORR_QZS_MADOCA:
-            /* RTCM-SSR streams refer to either point (SSRA, SSRC) */
+            /* an RTCM-SSR stream, which qzs-madoca accepts too, corrects the
+             * orbit to the antenna phase centre (SSRA) or to the centre of
+             * mass (SSRC); MADOCA-PPP L6E is always the former */
             return opt->sateph == EPHOPT_SSRAPC || opt->sateph == EPHOPT_SSRCOM ? NULL : "brdc+ssrapc or brdc+ssrcom";
         case CORR_GAL_HAS:
         case CORR_BDS_B2B:
         case CORR_SOUTHPAN_PVS:
-            /* these services correct the broadcast orbit, which refers to the
-             * antenna phase centre: brdc+ssrcom would add the satellite antenna
-             * offset a second time (#837) */
+            /* the orbit corrected by these services still refers to the antenna
+             * phase centre, as the broadcast orbit does: brdc+ssrcom would add
+             * the satellite antenna offset to it (#837) */
             return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
         case CORR_QZS_CLAS:
             /* VRS-RTK differences the rover with OSR observations, which
@@ -211,7 +213,7 @@ static const char* sateph_required(const prcopt_t* opt) {
             if (opt->mode == PMODE_VRS_RTK) {
                 return opt->sateph == EPHOPT_BRDC || opt->sateph == EPHOPT_PREC ? NULL : "brdc or precise";
             }
-            /* antenna phase centre, as the services above */
+            /* the corrected orbit is the phase centre, as for the services above */
             return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
         default:
             /* none: SPP and RTK work with every ephemeris source */

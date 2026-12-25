@@ -208,8 +208,10 @@ hard error of the same kind:
 - SSR corrections are applied on top of broadcast ephemeris, so these sources
   need an SSR-aware `sateph`. `brdc+ssrapc` and `brdc+ssrcom` differ in the
   reference point of the SSR orbit (antenna phase centre or centre of mass),
-  not in the format. For `igs-rts` it depends on the stream (SSRA or SSRC),
-  which the check cannot know. The orbits of `gal-has`, `bds-b2b`,
+  not in the format. For an RTCM-SSR stream it depends on the stream (SSRA or
+  SSRC), which the check cannot know, so `igs-rts` accepts both. So does
+  `qzs-madoca`, which also takes RTCM-SSR input; for MADOCA-PPP itself (L6E)
+  use `brdc+ssrapc`. The orbits of `gal-has`, `bds-b2b`,
   `southpan-pvs` and `qzs-clas` always refer to the antenna phase centre, so
   `brdc+ssrcom` is refused for them ([#837](https://github.com/h-shiono/MRTKLIB/issues/837)): it would add the satellite
   antenna offset once more when a `satellite_atx` file is loaded (CLAS

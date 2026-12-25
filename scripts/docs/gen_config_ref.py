@@ -82,7 +82,8 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos1-sateph": (
         "All",
-        "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK. "
+        "Satellite ephemeris source. `brdc+ssrapc` (orbit at the antenna phase centre) is used for PPP and PPP-RTK "
+        "with SSR corrections, `brdc+ssrcom` (centre of mass) only for PPP with an RTCM-SSR stream of that kind. "
         "It must match `correction` (see there).",
     ),
     "pos1-navsys": (
