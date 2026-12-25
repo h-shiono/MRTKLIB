@@ -49,7 +49,7 @@ static const struct {
     {PMODE_PPP_KINEMA, CORR_BDS_B2B, "bds-b2b", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
     {PMODE_PPP_KINEMA, CORR_SOUTHPAN_PVS, "southpan-pvs", "nnnyn", "(use brdc+ssrapc)"},
     {PMODE_PPP_RTK, CORR_QZS_CLAS, "qzs-clas", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
-    {PMODE_VRS_RTK, CORR_QZS_CLAS, "qzs-clas", "ynnnn", "(use brdc)"},
+    {PMODE_VRS_RTK, CORR_QZS_CLAS, "qzs-clas", "yynnn", "(use brdc or precise)"},
 };
 /* correction inferred per mode and satellite_ephemeris, and what is accepted */
 static const struct {
@@ -61,7 +61,7 @@ static const struct {
     {PMODE_KINEMA, {CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE}, ANY},
     {PMODE_PPP_KINEMA, {CORR_QZS_MADOCA, CORR_IGS, CORR_QZS_MADOCA, CORR_QZS_MADOCA, CORR_QZS_MADOCA}, ANY},
     {PMODE_PPP_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "nnnyy"},
-    {PMODE_VRS_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "ynnnn"},
+    {PMODE_VRS_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "yynnn"},
 };
 
 /* options that pass every check but the ones under test */

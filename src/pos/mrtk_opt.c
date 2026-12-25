@@ -207,10 +207,10 @@ static const char* sateph_required(const prcopt_t* opt) {
             return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
         case CORR_QZS_CLAS:
             /* VRS-RTK differences the rover with OSR observations, which
-             * already hold the corrections: its satellite positions come from
-             * the broadcast ephemeris, and the SSR ones give no solution */
+             * already hold the corrections: like RTK it takes broadcast or
+             * precise ephemeris */
             if (opt->mode == PMODE_VRS_RTK) {
-                return opt->sateph == EPHOPT_BRDC ? NULL : "brdc";
+                return opt->sateph == EPHOPT_BRDC || opt->sateph == EPHOPT_PREC ? NULL : "brdc or precise";
             }
             return ssr ? NULL : "brdc+ssrapc or brdc+ssrcom";
         default:

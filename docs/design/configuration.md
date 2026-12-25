@@ -203,21 +203,29 @@ hard error of the same kind:
 | `igs-rts` / `qzs-madoca` / `gal-has` / `bds-b2b` | `brdc+ssrapc`, `brdc+ssrcom` |
 | `southpan-pvs` | `brdc+ssrapc` |
 | `qzs-clas` with `ppp-rtk` | `brdc+ssrapc`, `brdc+ssrcom` |
-| `qzs-clas` with `vrs-rtk` | `brdc` |
+| `qzs-clas` with `vrs-rtk` | `brdc`, `precise` |
 
 - SSR corrections are applied on top of broadcast ephemeris, so these sources
   need an SSR-aware `sateph`. `brdc+ssrapc` and `brdc+ssrcom` differ in the
   reference point of the SSR orbit (antenna phase centre or centre of mass),
-  not in the format: the one to use is a property of the product, which the
-  check cannot know. `southpan-pvs` is always `brdc+ssrapc`.
+  not in the format. For `igs-rts` it depends on the stream (SSRA or SSRC),
+  which the check cannot know. The orbits of `gal-has`, `bds-b2b` and
+  `qzs-clas` refer to the antenna phase centre: use `brdc+ssrapc`.
+  `brdc+ssrcom` is accepted for them but is not a correct alternative: it adds
+  the satellite antenna offset when a `satellite_atx` file is loaded (CLAS
+  `ppp-rtk` on the 2019/239 test hour: 69 cm horizontal error (95 %) against
+  4.5 cm, still with 92 % fixed epochs).
+  `southpan-pvs` accepts only `brdc+ssrapc`.
+- `igs` means precise orbit and clock files. For RTCM-SSR corrections use
+  `igs-rts`, which has the same float PPP measurement model.
 - `vrs-rtk` takes the corrections from the OSR observations of its virtual
-  reference station and computes satellite positions from broadcast ephemeris.
-  On the 2019/239 test hour every other `sateph` gives no solution at all.
+  reference station, so like RTK it works with broadcast or precise ephemeris.
+  On the 2019/239 test hour the SSR values give no solution.
 - `ppp-rtk` with `brdc` is the case that looks healthy and is not: on the same
   hour it reports 95 % fixed epochs with a horizontal error of 2.7 m (95 %),
   against 4.5 cm with `brdc+ssrapc`.
 - `none` has no bias model to contradict: SPP and RTK run with precise
-  ephemeris as well, and `ssr2osr` uses `brdc+ssrapc`.
+  ephemeris as well.
 
 The check applies when `correction` is set, and to `ppp-rtk` and `vrs-rtk` also
 when it is omitted: there the mode alone implies `qzs-clas`. In a PPP mode
@@ -321,7 +329,8 @@ Notes:
 ### 6.1 `correction` omitted → inferred
 
 Existing TOML configs do not set `correction`. When the key is absent, the
-source is inferred so those configs keep working unchanged:
+source is inferred. PPP, RTK and SPP configs keep working unchanged; `ppp-rtk`
+and `vrs-rtk` also need a matching `satellite_ephemeris` (see below the table):
 
 | Inferred from | `correction` |
 |---------------|--------------|
@@ -338,7 +347,8 @@ alone. To take the IGS-RTS / RTCM-SSR path, set `correction = "igs-rts"`
 explicitly.
 
 `ppp-rtk` and `vrs-rtk` are inferred from the mode alone, so their `sateph` is
-checked as for an explicit `qzs-clas` (§4).
+checked as for an explicit `qzs-clas` (§4). A `ppp-rtk` config that omits
+`satellite_ephemeris` is an error, because the default is `brdc`.
 
 The inference is a compatibility shim, not the recommended form. New configs
 should set `correction` explicitly.

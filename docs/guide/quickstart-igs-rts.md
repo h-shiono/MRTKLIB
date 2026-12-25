@@ -189,7 +189,7 @@ phase-bias product such as CNES `CLK9x`) is a future addition.
 
 ## Troubleshooting
 
-- **`correction source not implemented` / `invalid correction`** — set
+- **`invalid satellite_ephemeris=... for correction=igs-rts`** — set
   `satellite_ephemeris = "brdc+ssrapc"` (or `"brdc+ssrcom"`); `igs-rts` requires
   it.
 - **HTTP 401 / no data on capture** — check the Earthdata credentials and the
