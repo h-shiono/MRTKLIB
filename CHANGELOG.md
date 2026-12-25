@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Tests
 
+- **CI runs the self-test of the Claude Code Bash guard.** The `format` job runs `python3 .claude/hooks/guard_bash.py --selftest`, with the Python of the job and again with Python 3.9, the `python3` of macOS. The hook lets every command pass when it raises, so a rule broken by an edit, or syntax that only a newer Python accepts, switched it off without a sign. The step is in `format` because `.claude/**` counts as documentation in `build.yaml`: behind that filter it would be skipped on the pull requests that change the hook.
 - **Coverage job: atomic profile counters for the `mrtk run` console and server code** ([#822](https://github.com/h-shiono/MRTKLIB/issues/822)). The `coverage` job on `develop` failed once while every test passed: gcovr stopped with `NegativeHitsError` at `vt_stopped()` in `apps/rtkrcv/vt.c`, which the console threads and the main thread call at the same time. The cause is the one fixed for `mrtk_geoid.c` in v0.7.20: concurrent increments of plain gcov counters are lost, and GCC derives some counts as differences of others. In coverage builds `vt.c`, `rtkrcv.c`, `rcvcmd.c`, `rcvevent.c`, `mrtk_rtksvr.c` and `mrtk_stream.c` are now compiled with `-fprofile-update=atomic`. Measured with Apple clang, four threads calling `vt_stopped()` 8 million times in total: plain counters recorded about half of the calls, atomic counters all of them. No change to other builds.
 
 ### Fixed
