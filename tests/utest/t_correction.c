@@ -1,5 +1,5 @@
 /*------------------------------------------------------------------------------
- * unit test : resolve_correction() (#172)
+ * unit test : resolve_correction() (#172, #837)
  *
  *   1. an explicit correction accepts only the satellite_ephemeris values it
  *      works with, in every mode that accepts the correction; the error names
@@ -45,10 +45,10 @@ static const struct {
     {PMODE_PPP_FIXED, CORR_IGS, "igs", "nynnn", "(use precise)"},
     {PMODE_PPP_KINEMA, CORR_IGS_RTS, "igs-rts", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
     {PMODE_PPP_KINEMA, CORR_QZS_MADOCA, "qzs-madoca", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
-    {PMODE_PPP_KINEMA, CORR_GAL_HAS, "gal-has", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
-    {PMODE_PPP_KINEMA, CORR_BDS_B2B, "bds-b2b", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
+    {PMODE_PPP_KINEMA, CORR_GAL_HAS, "gal-has", "nnnyn", "(use brdc+ssrapc)"},
+    {PMODE_PPP_KINEMA, CORR_BDS_B2B, "bds-b2b", "nnnyn", "(use brdc+ssrapc)"},
     {PMODE_PPP_KINEMA, CORR_SOUTHPAN_PVS, "southpan-pvs", "nnnyn", "(use brdc+ssrapc)"},
-    {PMODE_PPP_RTK, CORR_QZS_CLAS, "qzs-clas", "nnnyy", "(use brdc+ssrapc or brdc+ssrcom)"},
+    {PMODE_PPP_RTK, CORR_QZS_CLAS, "qzs-clas", "nnnyn", "(use brdc+ssrapc)"},
     {PMODE_VRS_RTK, CORR_QZS_CLAS, "qzs-clas", "yynnn", "(use brdc or precise)"},
 };
 /* correction inferred per mode and satellite_ephemeris, and what is accepted */
@@ -60,7 +60,7 @@ static const struct {
     {PMODE_SINGLE, {CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE}, ANY},
     {PMODE_KINEMA, {CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE, CORR_NONE}, ANY},
     {PMODE_PPP_KINEMA, {CORR_QZS_MADOCA, CORR_IGS, CORR_QZS_MADOCA, CORR_QZS_MADOCA, CORR_QZS_MADOCA}, ANY},
-    {PMODE_PPP_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "nnnyy"},
+    {PMODE_PPP_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "nnnyn"},
     {PMODE_VRS_RTK, {CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS, CORR_QZS_CLAS}, "yynnn"},
 };
 

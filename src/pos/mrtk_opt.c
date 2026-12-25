@@ -190,20 +190,19 @@ static const char* sateph_name(int sateph) {
  * source works with (#172). Returns NULL if opt->sateph does, else the
  * accepted set for the error message. */
 static const char* sateph_required(const prcopt_t* opt) {
-    int ssr = opt->sateph == EPHOPT_SSRAPC || opt->sateph == EPHOPT_SSRCOM;
-
     switch (opt->correction) {
         case CORR_IGS:
             return opt->sateph == EPHOPT_PREC ? NULL : "precise";
         case CORR_IGS_RTS:
         case CORR_QZS_MADOCA:
+            /* RTCM-SSR streams refer to either point (SSRA, SSRC) */
+            return opt->sateph == EPHOPT_SSRAPC || opt->sateph == EPHOPT_SSRCOM ? NULL : "brdc+ssrapc or brdc+ssrcom";
         case CORR_GAL_HAS:
         case CORR_BDS_B2B:
-            return ssr ? NULL : "brdc+ssrapc or brdc+ssrcom";
         case CORR_SOUTHPAN_PVS:
-            /* PVS corrects the broadcast orbit, which refers to the antenna
-             * phase centre: brdc+ssrcom would add the satellite antenna
-             * offset a second time */
+            /* these services correct the broadcast orbit, which refers to the
+             * antenna phase centre: brdc+ssrcom would add the satellite antenna
+             * offset a second time (#837) */
             return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
         case CORR_QZS_CLAS:
             /* VRS-RTK differences the rover with OSR observations, which
@@ -212,7 +211,8 @@ static const char* sateph_required(const prcopt_t* opt) {
             if (opt->mode == PMODE_VRS_RTK) {
                 return opt->sateph == EPHOPT_BRDC || opt->sateph == EPHOPT_PREC ? NULL : "brdc or precise";
             }
-            return ssr ? NULL : "brdc+ssrapc or brdc+ssrcom";
+            /* antenna phase centre, as the services above */
+            return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
         default:
             /* none: SPP and RTK work with every ephemeris source */
             return NULL;
