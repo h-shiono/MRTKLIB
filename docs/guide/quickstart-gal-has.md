@@ -105,8 +105,8 @@ HAS orbit/clock SSR to broadcast ephemeris (antenna-phase-center convention).
 
 !!! warning "`gal-has` requires `brdc+ssrapc`"
     `correction = "gal-has"` must be paired with
-    `satellite_ephemeris = "brdc+ssrapc"`. With any other ephemeris source the
-    SSR corrections are not applied and you will get no usable HAS solution.
+    `satellite_ephemeris = "brdc+ssrapc"`. `brdc`, `precise` and `brdc+sbas`
+    are refused when the configuration is loaded.
 
 ### Constellations and Signals
 

@@ -755,6 +755,15 @@ add_test(NAME utest_t_snrmask_post
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_snrmask_post)
 set_tests_properties(utest_t_snrmask_post PROPERTIES LABELS "utest")
 
+# resolve_correction(): every (mode, correction, satellite_ephemeris) triple,
+# and every bundled configuration must pass it (#172).
+file(GLOB_RECURSE _CONF_TOML CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/conf/*.toml)
+add_executable(t_correction ${_UTEST_DIR}/t_correction.c)
+target_compile_options(t_correction PRIVATE -std=c11)
+target_link_libraries(t_correction PRIVATE mrtklib)
+add_test(NAME utest_t_correction COMMAND t_correction ${_CONF_TOML})
+set_tests_properties(utest_t_correction PROPERTIES LABELS "utest")
+
 # Status of postpos() over several sessions (#646): a session without data is
 # an error at the end, whichever session it is, and the others still write
 # their solutions. Writes .pos files, so it runs in its own directory.
@@ -1606,22 +1615,35 @@ set_tests_properties(post_sys_override PROPERTIES
 # ── mrtk post: a session that cannot run is an error (#646) ──────────────────
 # Without observation or navigation data mrtk post used to print the error and
 # exit 0, so a test whose inputs were missing passed. The exit status must be
-# an error of mrtk post itself (255 natively), not a signal (128 + n), and the
-# message must name the cause.
-set(_POST_NOINPUT_SH [=[out=$("$0" post -p 0 -o "$1" "$2" "$3" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -ne 0 ] && { [ $rc -lt 128 ] || [ $rc -eq 255 ]; } && grep -q "$4" <<<"$out"]=])
+# an error of mrtk post itself (254 or 255 natively), not a signal (128 + n),
+# and the message must name the cause.
+# Arguments: mrtk, the message, the options and files of mrtk post.
+set(_POST_REFUSED_SH [=[want=$1; shift; out=$("$0" post "$@" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -ne 0 ] && { [ $rc -lt 128 ] || [ $rc -ge 254 ]; } && grep -qF "$want" <<<"$out"]=])
 add_test(NAME post_no_obs_exit
-    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
-        ${CMAKE_BINARY_DIR}/out_post_no_obs.pos
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "error : no obs data"
+        -p 0 -o ${CMAKE_BINARY_DIR}/out_post_no_obs.pos
         ${CMAKE_BINARY_DIR}/no_such_file.obs
-        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n
-        "error : no obs data")
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
 add_test(NAME post_no_nav_exit
-    COMMAND bash -c "${_POST_NOINPUT_SH}" $<TARGET_FILE:mrtk>
-        ${CMAKE_BINARY_DIR}/out_post_no_nav.pos
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "error : no nav data"
+        -p 0 -o ${CMAKE_BINARY_DIR}/out_post_no_nav.pos
         ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
-        ${CMAKE_BINARY_DIR}/no_such_file.nav
-        "error : no nav data")
-set_tests_properties(post_no_obs_exit post_no_nav_exit PROPERTIES
+        ${CMAKE_BINARY_DIR}/no_such_file.nav)
+# A satellite_ephemeris that contradicts the correction is refused before any
+# input is read (#172).
+set(_CORR_SATEPH_CONF ${CMAKE_BINARY_DIR}/post_correction_sateph.toml)
+file(WRITE ${_CORR_SATEPH_CONF}
+"[positioning]\nmode = \"ppp-static\"\ncorrection = \"igs\"\nsatellite_ephemeris = \"brdc+ssrapc\"\n")
+add_test(NAME post_correction_sateph_exit
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "invalid satellite_ephemeris=brdc+ssrapc for correction=igs"
+        -k ${_CORR_SATEPH_CONF}
+        -o ${CMAKE_BINARY_DIR}/out_post_correction_sateph.pos
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(post_no_obs_exit post_no_nav_exit post_correction_sateph_exit PROPERTIES
     TIMEOUT 60
     LABELS  "regression;spp"
 )
