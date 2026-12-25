@@ -200,22 +200,23 @@ hard error of the same kind:
 |--------------|--------------------------------|
 | `none` | any |
 | `igs` | `precise` |
-| `igs-rts` / `qzs-madoca` / `gal-has` / `bds-b2b` | `brdc+ssrapc`, `brdc+ssrcom` |
-| `southpan-pvs` | `brdc+ssrapc` |
-| `qzs-clas` with `ppp-rtk` | `brdc+ssrapc`, `brdc+ssrcom` |
+| `igs-rts` / `qzs-madoca` | `brdc+ssrapc`, `brdc+ssrcom` |
+| `gal-has` / `bds-b2b` / `southpan-pvs` | `brdc+ssrapc` |
+| `qzs-clas` with `ppp-rtk` | `brdc+ssrapc` |
 | `qzs-clas` with `vrs-rtk` | `brdc`, `precise` |
 
 - SSR corrections are applied on top of broadcast ephemeris, so these sources
   need an SSR-aware `sateph`. `brdc+ssrapc` and `brdc+ssrcom` differ in the
   reference point of the SSR orbit (antenna phase centre or centre of mass),
-  not in the format. For `igs-rts` it depends on the stream (SSRA or SSRC),
-  which the check cannot know. The orbits of `gal-has`, `bds-b2b` and
-  `qzs-clas` refer to the antenna phase centre: use `brdc+ssrapc`.
-  `brdc+ssrcom` is accepted for them but is not a correct alternative: it adds
-  the satellite antenna offset when a `satellite_atx` file is loaded (CLAS
+  not in the format. For an RTCM-SSR stream it depends on the stream (SSRA or
+  SSRC), which the check cannot know, so `igs-rts` accepts both. So does
+  `qzs-madoca`, which also takes RTCM-SSR input; for MADOCA-PPP itself (L6E)
+  use `brdc+ssrapc`. The orbits of `gal-has`, `bds-b2b`,
+  `southpan-pvs` and `qzs-clas` always refer to the antenna phase centre, so
+  `brdc+ssrcom` is refused for them ([#837](https://github.com/h-shiono/MRTKLIB/issues/837)): it would add the satellite
+  antenna offset once more when a `satellite_atx` file is loaded (CLAS
   `ppp-rtk` on the 2019/239 test hour: 69 cm horizontal error (95 %) against
   4.5 cm, still with 92 % fixed epochs).
-  `southpan-pvs` accepts only `brdc+ssrapc`.
 - `igs` means precise orbit and clock files. For RTCM-SSR corrections use
   `igs-rts`, which has the same float PPP measurement model.
 - `vrs-rtk` takes the corrections from the OSR observations of its virtual
