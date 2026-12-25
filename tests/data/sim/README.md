@@ -2,7 +2,7 @@
 
 The three stations of `stations.csv` are fictional points (35.0° N 135.0° E 100 m, 36.5° N 138.25° E 800 m, 34.0° N 132.5° E 50 m), not sites of a real network. The orbit, clock and navigation files come from the dataset `igs_iflc-v1`. No output of the simulator is stored: a dataset is a function of its configuration, and the tests check it against itself and against `mrtk post`.
 
-- `dataset.toml.in`: the configuration of every test dataset. CMake writes one copy per dataset into `build/sim/<name>/sim.toml` with its period, its orbit and clock inputs, its components and its table rates; the datasets are listed with what each one is for in `CMakeLists.txt` (section "mrtk sim").
+- `dataset.toml.in`: the configuration of every test dataset. CMake writes one copy per dataset into `build/sim/<name>/sim.toml` with its period, its orbit and clock inputs, its components and its table rates; the datasets are listed with what each one is for in `tests/cmake/sim_tests.cmake`.
 - `spp_precise.toml`, `spp_brdc.toml`: `mrtk post` configurations that model what the simulator composes without components and nothing else (single point positioning, ionosphere-free code, no troposphere, no antenna model). The positions they give are compared with `stations.csv`.
 - `reject/`: configurations that `mrtk sim` must refuse, one cause each.
 

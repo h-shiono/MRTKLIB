@@ -141,6 +141,7 @@ The source tree also has `include/rtklib.h`, which only forwards to `<mrtklib/rt
 | Option | Standalone | Embedded | Effect |
 |--------|:----------:|:--------:|--------|
 | `MRTK_BUILD_APPS` | ON | OFF | The `mrtk` application (and `mrtk_web` under Emscripten) |
+| `MRTK_BUILD_SIM` | ON | ON | The subcommand `mrtk sim` in the application, and its tests; no effect without `MRTK_BUILD_APPS` |
 | `MRTK_BUILD_TESTS` | ON | OFF | The test suite. Needs `MRTK_BUILD_APPS`; standalone only |
 | `MRTK_BUILD_DOCS` | ON | OFF | The `mrtk_doc` Doxygen target, when Doxygen is found (`doc` too, standalone) |
 | `MRTK_BUILD_UTILS` | OFF | OFF | The tools under `util/` (`-DBUILD_UTILS=ON` still works standalone) |
