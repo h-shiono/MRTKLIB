@@ -114,38 +114,28 @@ static int add_record(sim_records_t* rec, int64_t ms, const double* val, int nva
 /* what the rows of a file refer to; the last epoch and the last station are kept,
    since they repeat from row to row */
 typedef struct {
+    const sim_cfg_t* cfg;
+    sim_series_t* ser;
     char epoch[32];
     int64_t ms;
     int ista, used; /* index of the station, -1 = not in the station file, and 1 = of the run */
     char sta[SIM_MAXNAME];
 } row_t;
 
-/* station of a row -----------------------------------------------------------------*/
-static int find_station(const sim_cfg_t* cfg, const char* name, row_t* row) {
-    int i;
+int sim_find_station(const sim_cfg_t* cfg, const char* name, int* used) {
+    int i, ista;
 
-    if (!sim_valid_name(name)) {
-        return 0;
-    }
-    if (!strcmp(name, row->sta)) {
-        return 1;
-    }
-    strcpy(row->sta, name);
     for (i = 0; i < cfg->nsta && strcmp(cfg->sta[i].name, name); i++) {
     }
-    row->ista = i < cfg->nsta ? i : -1;
-    for (i = 0; i < cfg->nsel && cfg->sel[i] != row->ista; i++) {
+    ista = i < cfg->nsta ? i : -1;
+    for (i = 0; i < cfg->nsel && cfg->sel[i] != ista; i++) {
     }
-    row->used = i < cfg->nsel;
-    return 1;
+    *used = i < cfg->nsel;
+    return ista;
 }
-/* satellite of a row ----------------------------------------------------------------
- * satid2no() also reads a plain number and ignores what follows the digits; a
- * satellite is the identifier that the tables of the simulator write.
- * args   : int    *used     O   1 = a satellite of the run
- * return : satellite number, 0 = not a satellite
- *-----------------------------------------------------------------------------*/
-static int find_satellite(const sim_cfg_t* cfg, const char* name, int* used) {
+/* satellite of a row: satid2no() also reads a plain number and ignores what follows the
+   digits; a satellite is the identifier that the tables of the simulator write ---------*/
+int sim_find_satellite(const sim_cfg_t* cfg, const char* name, int* used) {
     char id[8];
     int i, sat = satid2no(name);
 
@@ -158,11 +148,25 @@ static int find_satellite(const sim_cfg_t* cfg, const char* name, int* used) {
     *used = i < cfg->nsat;
     return strcmp(id, name) ? 0 : sat;
 }
+/* station of a row -----------------------------------------------------------------*/
+static int find_station(const sim_cfg_t* cfg, const char* name, row_t* row) {
+    if (!sim_valid_name(name)) {
+        return 0;
+    }
+    if (strcmp(name, row->sta)) {
+        strcpy(row->sta, name);
+        row->ista = sim_find_station(cfg, name, &row->used);
+    }
+    return 1;
+}
 /* one row of a series ----------------------------------------------------------------
  * A row of a station, satellite or signal that the run does not have is read
  * and checked, and not kept.
  *-----------------------------------------------------------------------------*/
-static int read_row(const sim_cfg_t* cfg, sim_series_t* ser, char** field, int line, row_t* row) {
+static int read_row(void* arg, char** field, int line) {
+    row_t* row = (row_t*)arg;
+    const sim_cfg_t* cfg = row->cfg;
+    sim_series_t* ser = row->ser;
     const format_t* fmt = formats + ser->comp;
     sim_records_t* rec;
     gtime_t time;
@@ -180,7 +184,7 @@ static int read_row(const sim_cfg_t* cfg, sim_series_t* ser, char** field, int l
     if (fmt->sta && !find_station(cfg, field[fmt->sta], row)) {
         return sim_error("%s:%d: '%s' is not a station name", ser->file, line, field[fmt->sta]);
     }
-    if (fmt->sat && !(sat = find_satellite(cfg, field[fmt->sat], &used))) {
+    if (fmt->sat && !(sat = sim_find_satellite(cfg, field[fmt->sat], &used))) {
         return sim_error("%s:%d: '%s' is not a satellite", ser->file, line, field[fmt->sat]);
     }
     if (fmt->sig) {
@@ -206,23 +210,21 @@ static int read_row(const sim_cfg_t* cfg, sim_series_t* ser, char** field, int l
     return add_record(rec, row->ms, val, ser->nval) ? 1 : sim_error("out of memory");
 }
 /* rows of a file -----------------------------------------------------------------------*/
-static int read_rows(const sim_cfg_t* cfg, sim_series_t* ser, FILE* fp) {
-    const format_t* fmt = formats + ser->comp;
-    row_t row = {"", 0, -1, 0, ""};
+static int read_rows(const char* file, const char* header, FILE* fp, int (*row)(void*, char**, int), void* arg,
+                     int* nrow) {
     char buf[MAXLINE], names[MAXLINE], *p, *q, *field[MAXFIELD], *name[MAXFIELD];
-    int i, line = 0, nrow = 0, nfield, header = 0, ncol = fmt->val + fmt->nval;
+    int i, line = 0, nfield, ncol, found = 0;
 
     if (has_nul(fp)) {
-        return sim_error("%s: the file holds a NUL character", ser->file);
+        return sim_error("%s: the file holds a NUL character", file);
     }
-    strcpy(names, fmt->header);
-    for (i = 0, q = names; i < ncol; i++) {
-        name[i] = sim_csv_field(&q);
+    strcpy(names, header);
+    for (ncol = 0, q = names; ncol < MAXFIELD && (name[ncol] = sim_csv_field(&q)); ncol++) {
     }
     while (fgets(buf, sizeof(buf), fp)) {
         line++;
         if (!strchr(buf, '\n') && !feof(fp)) {
-            return sim_error("%s:%d: line too long", ser->file, line);
+            return sim_error("%s:%d: line too long", file, line);
         }
         p = buf;
         if (line == 1 && !strncmp(p, "\xEF\xBB\xBF", 3)) {
@@ -234,26 +236,39 @@ static int read_rows(const sim_cfg_t* cfg, sim_series_t* ser, FILE* fp) {
             continue; /* empty line */
         }
         if (nfield != ncol || p) {
-            return sim_error("%s:%d: a row has the %d fields %s", ser->file, line, ncol, fmt->header);
+            return sim_error("%s:%d: a row has the %d fields %s", file, line, ncol, header);
         }
-        if (!header) {
+        if (!found) {
             for (i = 0; i < ncol && !strcmp(field[i], name[i]); i++) {
             }
             if (i < ncol) {
-                return sim_error("%s:%d: the header is %s", ser->file, line, fmt->header);
+                return sim_error("%s:%d: the header is %s", file, line, header);
             }
-            header = 1;
+            found = 1;
             continue;
         }
-        if (!read_row(cfg, ser, field, line, &row)) {
+        if (!row(arg, field, line)) {
             return 0;
         }
-        nrow++;
+        (*nrow)++;
     }
     if (ferror(fp)) {
-        return sim_error("%s: cannot read the file", ser->file);
+        return sim_error("%s: cannot read the file", file);
     }
-    return nrow > 0 ? 1 : sim_error("%s: the file has no record", ser->file);
+    return found ? 1 : sim_error("%s: the file has no header", file);
+}
+int sim_read_csv(const char* file, const char* header, int (*row)(void* arg, char** field, int line), void* arg,
+                 int* nrow) {
+    FILE* fp;
+    int stat;
+
+    *nrow = 0;
+    if (!(fp = fopen(file, "rb"))) {
+        return sim_error("%s: cannot open the file", file);
+    }
+    stat = read_rows(file, header, fp, row, arg, nrow);
+    fclose(fp);
+    return stat;
 }
 /* external satellite code biases against the clock datum --------------------------------
  * Both signals at the same epochs with IF(d_C1W, d_C2W) = 0: every
@@ -303,8 +318,8 @@ static int check_datum(const sim_cfg_t* cfg, const sim_series_t* ser) {
 static int load_file(sim_cfg_t* cfg, int comp) {
     const format_t* fmt = formats + comp;
     sim_series_t* ser;
-    FILE* fp;
-    int stat;
+    row_t row = {0};
+    int nrow;
 
     if (!(ser = cfg->series[comp] = (sim_series_t*)calloc(1, sizeof(sim_series_t)))) {
         return sim_error("out of memory");
@@ -319,12 +334,16 @@ static int load_file(sim_cfg_t* cfg, int comp) {
         ser->nrec = 0;
         return sim_error("out of memory");
     }
-    if (!(fp = fopen(ser->file, "rb"))) {
-        return sim_error("%s: cannot open the file", ser->file);
+    row.cfg = cfg;
+    row.ser = ser;
+    row.ista = -1;
+    if (!sim_read_csv(ser->file, fmt->header, read_row, &row, &nrow)) {
+        return 0;
     }
-    stat = read_rows(cfg, ser, fp);
-    fclose(fp);
-    return stat && (comp != SIM_COMP_SAT_CODE_BIAS || check_datum(cfg, ser));
+    if (nrow <= 0) {
+        return sim_error("%s: the file has no record", ser->file);
+    }
+    return comp != SIM_COMP_SAT_CODE_BIAS || check_datum(cfg, ser);
 }
 /* a receiver clock at every epoch of the period, for the stations of the run -------
  * The arcs depend on it, and a part has the arcs of the whole dataset. The

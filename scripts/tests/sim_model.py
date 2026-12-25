@@ -59,8 +59,8 @@ def stream(seed, comp, station="", sat="", signal="", arc=0):
     return int.from_bytes(digest[:8], "little"), int.from_bytes(digest[8:16], "little")
 
 
-def normal(key, counters, draw):
-    """Standard normal numbers of a stream: Threefry-2x64-20 and Box-Muller."""
+def words(key, counters, draw):
+    """Return the two 64-bit words of the blocks of a stream: Threefry-2x64-20."""
     mask = (1 << 64) - 1
     ks = [np.uint64(k) for k in (*key, 0x1BD11BDAA9FC1A22 ^ key[0] ^ key[1])]
     x0 = np.asarray(counters, dtype=np.uint64) + ks[0]
@@ -73,6 +73,22 @@ def normal(key, counters, draw):
             j = r // 4 + 1
             x0 = x0 + ks[j % 3]
             x1 = x1 + ks[(j + 1) % 3] + np.uint64(j)
+    return x0, x1
+
+
+def uniform(key, counters, draw):
+    """Uniform numbers in [0, 1) of a stream."""
+    return (words(key, counters, draw)[0] >> np.uint64(11)).astype(float) / 2.0**53
+
+
+def integer(key, counters, draw, lo, hi):
+    """Uniform integers in [lo, hi] of a stream."""
+    return lo + (words(key, counters, draw)[0] % np.uint64(hi - lo + 1)).astype(np.int64)
+
+
+def normal(key, counters, draw):
+    """Standard normal numbers of a stream: Box-Muller."""
+    x0, x1 = words(key, counters, draw)
     u0 = (x0 >> np.uint64(11)).astype(float)
     u1 = (x1 >> np.uint64(11)).astype(float)
     return np.sqrt(-2.0 * np.log((u0 + 0.5) / 2.0**53)) * np.cos(2.0 * np.pi * u1 / 2.0**53)
@@ -90,6 +106,147 @@ def gauss_markov(key, n, step, par):
             x = phi * x + v
             out[d, k] = x
     return out
+
+
+# --- slips and outages ----------------------------------------------------------------
+
+
+def ambiguity(seed, sta, sat, sig, arc):
+    """Return the ambiguity of an arc that does not start with a slip."""
+    return int(integer(stream(seed, "ambiguity", sta, sat, sig, arc), [0], 0, -1000, 1000)[0])
+
+
+def slip_size(key, epochs, limit):
+    """Sizes of the slips of a signal at epochs: integers other than 0 within +-limit."""
+    v = integer(key, epochs, 1, 1, 2 * limit)
+    return np.where(v <= limit, v, limit - v)
+
+
+def probability(rate, interval_ms):
+    """Probability of an event of a rate (1/s) in an observation interval."""
+    return -math.expm1(-rate * interval_ms * 1e-3)
+
+
+def builtin_slips(seed, sta, sat, sig, nepoch, interval_ms, par):
+    """Return (slip, size, flag) per epoch of the period, whether or not an arc is there."""
+    k = np.arange(nepoch)
+    key = stream(seed, "slips", sta, sat, sig)
+    hit = np.zeros(nepoch, dtype=bool)
+    for names, rate in (
+        ((sta, sat, sig), "signal_rate_per_h"),
+        ((sta, sat), "satellite_rate_per_h"),
+        ((sta,), "station_rate_per_h"),
+    ):
+        p = probability(par[rate] / 3600.0, interval_ms)
+        hit |= uniform(stream(seed, "slips", *names), k, 0) < p
+    return hit, slip_size(key, k, par["max_delta_cyc"]), uniform(key, k, 2) < par["lli_fraction"]
+
+
+def builtin_outages(seed, sta, nepoch, interval_ms, period_ms, par):
+    """Return the outages of a station: (start, end, kind) in ms from the period start."""
+    key = stream(seed, "outages", sta)
+    k = np.arange(nepoch)
+    start = uniform(key, k, 0) < probability(par["rate_per_day"] / 86400.0, interval_ms)
+    length = -par["mean_length_s"] * np.log1p(-uniform(key, k, 1)) * 1e3 / interval_ms
+    reset = uniform(key, k, 2) < probability(par["reset_rate_per_day"] / 86400.0, interval_ms)
+    out, i = [], 0
+    while i < nepoch:
+        if start[i]:
+            end = min(i + max(math.ceil(length[i]), 1), nepoch)
+            out.append((i * interval_ms, min(end * interval_ms, period_ms), "data_gap"))
+            i = end
+            continue
+        if reset[i] and i > 0:
+            out.append((i * interval_ms, i * interval_ms, "receiver_reset"))
+        i += 1
+    return out
+
+
+class Events:
+    """The slips and the outages of a dataset, from its configuration."""
+
+    def __init__(self, seed, period, interval, epochs, slips, outages):
+        """Take the parameters of a builtin model, the path of a schedule, or None.
+
+        `period` and `interval` are the lengths of the period and of an
+        observation interval in ms.
+        """
+        nepoch = -(-period // interval)
+        self.period = period
+        self.seed, self.nepoch, self.interval, self.epochs = seed, nepoch, interval, epochs
+        self.par, self.rows = None, []
+        if isinstance(slips, dict):
+            self.par = slips
+        elif slips:
+            with open(slips, newline="") as fp:
+                self.rows = list(csv.DictReader(fp))
+        self.out_par, self.out_rows = None, []
+        if isinstance(outages, dict):
+            self.out_par = outages
+        elif outages:
+            with open(outages, newline="") as fp:
+                self.out_rows = list(csv.DictReader(fp))
+
+    def _ms(self, text):
+        return self.epochs.ms(text if "." in text else text + ".000")
+
+    def _epoch(self, ms):
+        """First observation epoch at or after a time."""
+        return -(-ms // self.interval)
+
+    def outages(self, sta):
+        """Return the outages of a station that act on an epoch of the period, in time order."""
+        if self.out_par:
+            return builtin_outages(
+                self.seed, sta, self.nepoch, self.interval, self.period, self.out_par
+            )
+        rows = [
+            (self._ms(r["start"]), self._ms(r["end"]), r["kind"])
+            for r in self.out_rows
+            if r["station"] == sta
+        ]
+        return [
+            (a, b, kind)
+            for a, b, kind in sorted(rows)
+            if self._epoch(b) > 0
+            and self._epoch(a) < self.nepoch
+            and (self._epoch(a) < self._epoch(b) or kind == "receiver_reset")
+        ]
+
+    def states(self, sta):
+        """Return per epoch the reason of a lost epoch, and of the first one after an outage."""
+        lost, after = [""] * (self.nepoch + 1), [""] * (self.nepoch + 1)
+        for a, b, kind in self.outages(sta):
+            reason = "receiver_reset" if kind == "receiver_reset" else "outage"
+            first, last = max(self._epoch(a), 0), min(self._epoch(b), self.nepoch)
+            for k in range(first, last):
+                lost[k] = reason
+            after[last] = reason
+        return lost, after
+
+    def slips(self, sta, sat, sig):
+        """Return {epoch index: (size, flag)}: what is injected where an arc continues."""
+        if self.par:
+            hit, size, flag = builtin_slips(
+                self.seed, sta, sat, sig, self.nepoch, self.interval, self.par
+            )
+            return {int(k): (int(size[k]), bool(flag[k])) for k in np.flatnonzero(hit)}
+        out = {}
+        for r in self.rows:
+            ms = self._ms(r["epoch"])
+            k = self._epoch(ms)
+            if (
+                r["station"] == sta
+                and r["sat"] in ("*", sat)
+                and r["signal"] in ("*", sig)
+                and ms >= 0
+                and k < self.nepoch
+            ):
+                size = r["delta_n_cyc"]
+                if size == "random":
+                    size = slip_size(stream(self.seed, "slips", sta, sat, sig), [k], 100)[0]
+                out[k] = (int(size), r["lli"] == "true")
+        return out
 
 
 # --- external series -------------------------------------------------------------

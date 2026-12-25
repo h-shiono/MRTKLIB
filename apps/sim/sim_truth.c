@@ -7,8 +7,8 @@
  *
  * description : The dataset directory, the truth tables and the manifest of
  *               docs/reference/sim-truth.md section 5. A table holds the rows
- *               of the part that the run generates and nothing else, so the
- *               tables of the parts of a dataset add up to those of one run.
+ *               of the part that the run generates and nothing else: those
+ *               that one run of the whole configuration writes for it.
  *
  *-----------------------------------------------------------------------------*/
 #include <ctype.h>
@@ -28,10 +28,12 @@
 #define MANIFEST_TMP MANIFEST ".tmp"   /* a manifest is written under this name and renamed */
 #define MAXMANIFEST (64 * 1024 * 1024) /* max size of a manifest that --overwrite reads (bytes) */
 #define MAXENTRY (SIM_MAXNAME + 16)    /* max length of a file name of a dataset, terminator included */
+#define ROW_LEAD_MS 100                /* rows before the first epoch: light time, 10 ms of receiver clock */
 
 static const char* const table_names[SIM_NTAB] = {
-    "stations.csv", "sat_orbit_clock.csv", "iode_changes.csv", "sat_bias.csv", "rcv_clock.csv",
-    "rcv_bias.csv", "tropo.csv",           "iono.csv",         "arcs.csv",     "slips.csv",
+    "stations.csv",  "sat_orbit_clock.csv", "iode_changes.csv", "sat_bias.csv",
+    "rcv_clock.csv", "rcv_bias.csv",        "tropo.csv",        "iono.csv",
+    "arcs.csv",      "slips.csv",           "outages.csv",
 };
 static const char* const table_headers[SIM_NTAB] = {
     "station,x_m,y_m,z_m,antenna,receiver,tier",
@@ -44,8 +46,10 @@ static const char* const table_headers[SIM_NTAB] = {
     "epoch,station,sat,stec_tecu",
     "station,sat,signal,arc_id,start,end,n_cyc,start_reason,end_reason",
     "epoch,station,sat,signal,arc_from,arc_to,delta_n_cyc,lli_flagged",
+    "station,start,end,kind",
 };
-static const char* const reason_names[] = {"start", "rise", "set", "no_orbit_clock", "end"};
+static const char* const reason_names[] = {"start",  "rise",           "set", "no_orbit_clock", "slip",
+                                           "outage", "receiver_reset", "end"};
 static const char* const interp_names[] = {"hold", "linear", "cubic"};
 static const char* const source_names[] = {"none", "builtin", "external"};
 static const char* const rate_names[SIM_NRATE] = {"sat_orbit_clock", "sat_bias", "rcv_bias", "tropo", "iono"};
@@ -73,6 +77,8 @@ static int table_written(const sim_cfg_t* cfg, int tab) {
             return cfg->source[SIM_COMP_TROPOSPHERE] != SIM_SRC_NONE;
         case SIM_TAB_IONO:
             return builtin(cfg, SIM_COMP_IONOSPHERE);
+        case SIM_TAB_OUTAGES:
+            return cfg->source[SIM_COMP_OUTAGES] != SIM_SRC_NONE;
         default:
             return 1;
     }
@@ -398,16 +404,81 @@ void sim_write_arcs(FILE* fp, const sim_cfg_t* cfg, const sim_sta_t* sta, sim_ar
                 (long long)arcs[i].n, reason_names[arcs[i].sreason], reason_names[arcs[i].ereason]);
     }
 }
+/* slips.csv -----------------------------------------------------------------------------*/
+static int cmp_slip(const void* p1, const void* p2) {
+    const sim_slip_t *a = (const sim_slip_t*)p1, *b = (const sim_slip_t*)p2;
+    char id[2][8];
+    int c;
+
+    if (a->k != b->k) {
+        return a->k < b->k ? -1 : 1;
+    }
+    if (a->ista != b->ista) {
+        return a->ista - b->ista; /* sel[] has the order of the names */
+    }
+    satno2id(a->sat, id[0]);
+    satno2id(b->sat, id[1]);
+    if ((c = strcmp(id[0], id[1]))) {
+        return c;
+    }
+    return strcmp(sort_cfg->sig[a->sig].name, sort_cfg->sig[b->sig].name);
+}
+int sim_write_slips(const sim_cfg_t* cfg, sim_slip_t* slips, int n) {
+    FILE* fp;
+    char id[8], epoch[24];
+    int i;
+
+    if (!(fp = sim_table_open(cfg, SIM_TAB_SLIPS))) {
+        return 0;
+    }
+    sort_cfg = cfg;
+    if (n > 0) {
+        qsort(slips, (size_t)n, sizeof(sim_slip_t), cmp_slip);
+    }
+    for (i = 0; i < n; i++) {
+        satno2id(slips[i].sat, id);
+        sim_time_str(cfg, slips[i].k * cfg->interval_ms, epoch);
+        fprintf(fp, "%s,%s,%s,%s,%d,%d,%lld,%s\n", epoch, cfg->sta[cfg->sel[slips[i].ista]].name, id,
+                cfg->sig[slips[i].sig].name, slips[i].arc - 1, slips[i].arc, (long long)slips[i].delta,
+                slips[i].lli ? "true" : "false");
+    }
+    return sim_close(fp, table_names[SIM_TAB_SLIPS]);
+}
+/* outages.csv: the outages that act on an epoch of the run ---------------------------------*/
+static void write_outages(FILE* fp, const sim_cfg_t* cfg) {
+    const sim_events_t* ev;
+    const sim_outage_t* o;
+    char t1[24], t2[24];
+    int64_t last;
+    int i, j;
+
+    for (i = 0; i < cfg->nsel; i++) {
+        ev = cfg->events + cfg->sel[i];
+        for (j = 0; j < ev->nout; j++) {
+            o = ev->out + j;
+            /* a reset without a lost epoch acts on the first epoch after it */
+            last = o->k1 > o->k0 ? o->k1 - 1 : o->k0;
+            if (o->k0 >= cfg->k1 || last < cfg->k0) {
+                continue;
+            }
+            sim_time_str(cfg, o->start, t1);
+            sim_time_str(cfg, o->end, t2);
+            fprintf(fp, "%s,%s,%s,%s\n", cfg->sta[cfg->sel[i]].name, t1, t2, sim_outage_name(o->kind));
+        }
+    }
+}
 /* the points of a table grid that a run writes ------------------------------------------
  * Grids are counted from the period start. The rows of a run go from the last
- * point before its first observation epoch to the first point at or after its
- * last one. The first one is earlier than the epoch, and so earlier than the
- * period start in a run of the whole period, because the truth of an
+ * point at least ROW_LEAD_MS before its first observation epoch to the first
+ * point at or after its last one. The lead is there because the truth of an
  * observation is the satellite at the transmit time, a light time before the
- * epoch: with it, every observation of the run lies between two rows.
+ * epoch: with it, every observation of the run lies between two rows. The first
+ * row of a run of the whole period is earlier than the period start.
  *-----------------------------------------------------------------------------*/
 static void grid_range(const sim_cfg_t* cfg, int64_t rate, int64_t* first, int64_t* last) {
-    *first = (cfg->k0 * cfg->interval_ms + rate - 1) / rate * rate - rate;
+    int64_t lead = cfg->k0 * cfg->interval_ms - ROW_LEAD_MS;
+
+    *first = (lead >= 0 ? lead / rate : -((-lead + rate - 1) / rate)) * rate;
     *last = ((cfg->k1 - 1) * cfg->interval_ms + rate - 1) / rate * rate;
 }
 
@@ -654,8 +725,8 @@ int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t
         goto done;
     }
     for (tab = 0; tab < SIM_NTAB; tab++) {
-        if (tab == SIM_TAB_ARCS || !table_written(cfg, tab)) {
-            continue; /* arcs.csv comes out of the observation pass */
+        if (tab == SIM_TAB_ARCS || tab == SIM_TAB_SLIPS || !table_written(cfg, tab)) {
+            continue; /* arcs.csv and slips.csv come out of the observation pass */
         }
         if (!(fp = sim_table_open(cfg, tab))) {
             goto done;
@@ -685,8 +756,11 @@ int sim_write_tables(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t
             case SIM_TAB_IONO:
                 write_iono(fp, cfg, nav);
                 break;
+            case SIM_TAB_OUTAGES:
+                write_outages(fp, cfg);
+                break;
             default:
-                break; /* slips.csv: no slip is injected in this version, the header is all */
+                break;
         }
         if (!sim_close(fp, table_names[tab])) {
             goto done;
@@ -778,7 +852,11 @@ static void json_component(FILE* fp, const sim_cfg_t* cfg, int comp) {
     fprintf(fp, "    \"%s\": {\"source\": \"%s\", \"params\": {", sim_comp_name(comp), source_names[cfg->source[comp]]);
     sim_sha256_init(&ctx);
     for (i = 0; i < n; i++) {
-        sim_real_str(par[i].num, value);
+        if (par[i].integer) {
+            snprintf(value, sizeof(value), "%lld", (long long)par[i].num);
+        } else {
+            sim_real_str(par[i].num, value);
+        }
         fprintf(fp, "%s\"%s\": ", i ? ", " : "", par[i].key);
         if (par[i].str) {
             json_string(fp, par[i].str);

@@ -12,10 +12,11 @@
  *
  *               This version generates GPS L1C and L2W with the receiver
  *               clock, code and phase biases, ionosphere, troposphere,
- *               multipath and noise, each from a builtin model or from an
- *               external file, and integer ambiguities, and writes RINEX 3.05
- *               with the truth tables and the manifest. Every other component
- *               of the specification is rejected until it is implemented.
+ *               multipath, noise, cycle slips and outages, each from a builtin
+ *               model or from an external file, and integer ambiguities, and
+ *               writes RINEX 3.05 with the truth tables and the manifest. What
+ *               else the specification defines is rejected until it is
+ *               implemented.
  *
  *-----------------------------------------------------------------------------*/
 #include "sim.h"
@@ -47,10 +48,10 @@ static const char* const usage[] = {
     "This version generates GPS L1C and L2W from a final orbit and clock",
     "product or from the broadcast ephemeris, with the receiver clock, the",
     "satellite and receiver code and phase biases, the ionosphere, the",
-    "troposphere, the multipath and the noise, each from a builtin model or",
-    "from an external file, and an integer ambiguity per arc. It writes RINEX",
-    "3.05, one file per station (obs/<station>.rnx), the truth tables and",
-    "manifest.json.",
+    "troposphere, the multipath, the noise, the cycle slips and the outages,",
+    "each from a builtin model or from an external file, and an integer",
+    "ambiguity per arc. It writes RINEX 3.05, one file per station",
+    "(obs/<station>.rnx), the truth tables and manifest.json.",
     "",
     "Options:",
     "  --stations <a>[,<b>...]  Generate only these stations",
@@ -400,7 +401,7 @@ int mrtk_sim(int argc, char** argv) {
        and again when they are all written: a run that stops leaves a directory
        that says so, which --overwrite can replace */
     stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_series(cfg) && sim_load_products(cfg, nav) &&
-           sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
+           sim_load_events(cfg) && sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
     if (stat) {
         sim_satbias_init(cfg, sb);
         stat = sim_write_tables(cfg, nav, sb) && sim_generate(cfg, nav, sb) && sim_write_manifest(cfg, 1);

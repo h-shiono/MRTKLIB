@@ -56,14 +56,17 @@ static const char obs_kinds[] = "CL";
 /* what a station sees of a satellite at an epoch */
 enum { LINK_NOTRUTH = 0, LINK_BELOW, LINK_OBS };
 
+#define NO_ARC -1 /* no arc of a signal is open */
+
 /* tracking of one satellite by a station */
 typedef struct {
     int state;                      /* LINK_??? at the previous epoch */
-    int open;                       /* 1: arcs are open */
+    int nopen;                      /* number of signals with an open arc */
     int narc[SIM_MAXSIG];           /* arcs so far, per signal */
-    int arc[SIM_MAXSIG];            /* index of the open arc, per signal */
+    int arc[SIM_MAXSIG];            /* index of the open arc, per signal, or NO_ARC */
     sim_stream_t noise[SIM_MAXSIG]; /* noise stream, per signal */
     sim_mp_t mp[SIM_MAXSIG];        /* multipath, per signal */
+    sim_slipstream_t slip;          /* random streams of its slips */
 } track_t;
 
 /* arcs of one station */
@@ -71,6 +74,12 @@ typedef struct {
     sim_arc_t* arc;
     int n, nmax;
 } arcs_t;
+
+/* slips that a run injected */
+typedef struct {
+    sim_slip_t* slip;
+    int n, nmax;
+} slips_t;
 
 /* The one place that decides which broadcast record is current (sim-truth.md
    section 4): v0 takes the record whose time of ephemeris is closest to the
@@ -213,12 +222,11 @@ static int comp_value(const sim_cfg_t* cfg, int comp, const sim_sta_t* sta, int 
 /* ionospheric delay of a signal at the frequency of L1: 40.3E16 / f^2 per TECU --*/
 static double iono_delay(double stec, double freq) { return 40.3E16 * stec / freq / freq; }
 
-/* start the arcs of a satellite at epoch k ----------------------------------------*/
-static int open_arcs(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, track_t* trk, arcs_t* arcs, int64_t k) {
+/* start an arc of a signal at epoch k with the ambiguity n ---------------------------*/
+static int open_arc(track_t* trk, arcs_t* arcs, int sat, int sig, int64_t k, int64_t n, int reason) {
     sim_arc_t* arc;
-    int j;
 
-    if (arcs->n + cfg->nsig > arcs->nmax) {
+    if (arcs->n >= arcs->nmax) {
         int nmax = arcs->nmax ? arcs->nmax * 2 : 256;
         if (!(arc = (sim_arc_t*)realloc(arcs->arc, sizeof(sim_arc_t) * (size_t)nmax))) {
             return sim_error("out of memory");
@@ -226,29 +234,155 @@ static int open_arcs(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, track_
         arcs->arc = arc;
         arcs->nmax = nmax;
     }
-    for (j = 0; j < cfg->nsig; j++) {
-        arc = arcs->arc + arcs->n;
-        arc->sat = sat;
-        arc->sig = j;
-        arc->id = ++trk->narc[j];
-        arc->kstart = arc->kend = k;
-        arc->n = sim_ambiguity(cfg, sta, sat, j, arc->id);
-        arc->sreason = k == 0 ? SIM_ARC_START : trk->state == LINK_NOTRUTH ? SIM_ARC_NO_ORBIT_CLOCK : SIM_ARC_RISE;
-        arc->ereason = SIM_ARC_END;
-        trk->arc[j] = arcs->n++;
-    }
-    trk->open = 1;
+    arc = arcs->arc + arcs->n;
+    arc->sat = sat;
+    arc->sig = sig;
+    arc->id = ++trk->narc[sig];
+    arc->kstart = arc->kend = k;
+    arc->n = n;
+    arc->sreason = reason;
+    arc->ereason = SIM_ARC_END;
+    trk->arc[sig] = arcs->n++;
+    trk->nopen++;
     return 1;
 }
-/* end the arcs of a satellite: kend is their last epoch ---------------------------*/
+/* start the arcs of every signal of a satellite, each with a new ambiguity ---------*/
+static int open_arcs(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, track_t* trk, arcs_t* arcs, int64_t k,
+                     int reason) {
+    int j;
+
+    for (j = 0; j < cfg->nsig; j++) {
+        if (!open_arc(trk, arcs, sat, j, k, sim_ambiguity(cfg, sta, sat, j, trk->narc[j] + 1), reason)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+/* end the arc of a signal: kend is its last epoch -------------------------------------*/
+static void close_arc(track_t* trk, arcs_t* arcs, int sig, int64_t kend, int reason) {
+    arcs->arc[trk->arc[sig]].kend = kend;
+    arcs->arc[trk->arc[sig]].ereason = reason;
+    trk->arc[sig] = NO_ARC;
+    trk->nopen--;
+}
+/* end the arcs of a satellite that are open --------------------------------------------*/
 static void close_arcs(const sim_cfg_t* cfg, track_t* trk, arcs_t* arcs, int64_t kend, int reason) {
     int j;
 
     for (j = 0; j < cfg->nsig; j++) {
-        arcs->arc[trk->arc[j]].kend = kend;
-        arcs->arc[trk->arc[j]].ereason = reason;
+        if (trk->arc[j] != NO_ARC) {
+            close_arc(trk, arcs, j, kend, reason);
+        }
     }
-    trk->open = 0;
+}
+/* reason of an arc that an outage ends, or that starts after one -----------------------*/
+static int outage_reason(int kind) { return kind == SIM_OUT_RECEIVER_RESET ? SIM_ARC_RECEIVER_RESET : SIM_ARC_OUTAGE; }
+/* slips and outages of a station at the epochs of the period, one after the other */
+typedef struct {
+    const sim_events_t* ev;
+    sim_slipstream_t stream; /* random stream of the slips of the station */
+    int iout, islip;         /* first outage not over, first row of slips not passed */
+    int out;                 /* kind of the outage that holds the epoch, -1: none */
+    int after;               /* kind of an outage that this epoch is the first one after, -1: none */
+    int nrow;                /* rows of the schedule at the epoch, from islip on */
+    int event;               /* 1: the builtin model has a slip of the whole station */
+    int nlost, nfirst;       /* slips of the schedule that found no tracked signal, or the first epoch of an arc */
+} station_t;
+
+static void station_epoch(const sim_cfg_t* cfg, station_t* st, int64_t k) {
+    const sim_events_t* ev = st->ev;
+
+    for (st->after = -1; st->iout < ev->nout && ev->out[st->iout].k1 <= k; st->iout++) {
+        if (ev->out[st->iout].k1 == k) {
+            st->after = ev->out[st->iout].kind;
+        }
+    }
+    st->out = st->iout < ev->nout && ev->out[st->iout].k0 <= k ? ev->out[st->iout].kind : -1;
+
+    for (st->islip += st->nrow, st->nrow = 0; st->islip + st->nrow < ev->nslip && ev->slip[st->islip + st->nrow].k == k;
+         st->nrow++) {
+    }
+    st->event = cfg->source[SIM_COMP_SLIPS] == SIM_SRC_BUILTIN && st->out < 0 &&
+                sim_slip_event(cfg, &st->stream, cfg->par.slip_sta, k);
+}
+/* slips of a satellite whose arcs continue at epoch k -------------------------------------
+ * args   : int    *lli      IO  loss-of-lock indicator per signal
+ *-----------------------------------------------------------------------------*/
+static int slip_arcs(const sim_cfg_t* cfg, const station_t* st, int ista, int sat, track_t* trk, arcs_t* arcs,
+                     slips_t* slips, int64_t k, int* lli) {
+    const int source = cfg->source[SIM_COMP_SLIPS];
+    sim_slip_t* p;
+    int64_t n, delta;
+    int j, flag, event;
+
+    if (source == SIM_SRC_NONE || (source == SIM_SRC_EXTERNAL && !st->nrow)) {
+        return 1;
+    }
+    event = st->event || (source == SIM_SRC_BUILTIN && sim_slip_event(cfg, &trk->slip, cfg->par.slip_sat, k));
+
+    for (j = 0; j < cfg->nsig; j++) {
+        if (trk->arc[j] == NO_ARC ||
+            !(source == SIM_SRC_BUILTIN
+                  ? sim_slip_builtin(cfg, &trk->slip, j, k, event, &delta, &flag)
+                  : sim_slip_schedule(st->ev->slip + st->islip, st->nrow, &trk->slip, sat, j, &delta, &flag))) {
+            continue;
+        }
+        n = arcs->arc[trk->arc[j]].n + delta;
+        close_arc(trk, arcs, j, k - 1, SIM_ARC_SLIP);
+        if (k >= cfg->k1) {
+            continue; /* the new arc is not part of the run */
+        }
+        if (!open_arc(trk, arcs, sat, j, k, n, SIM_ARC_SLIP)) {
+            return 0;
+        }
+        lli[j] |= flag;
+        if (k < cfg->k0) {
+            continue;
+        }
+        if (slips->n >= slips->nmax) {
+            int nmax = slips->nmax ? slips->nmax * 2 : 256;
+            if (!(p = (sim_slip_t*)realloc(slips->slip, sizeof(sim_slip_t) * (size_t)nmax))) {
+                return sim_error("out of memory");
+            }
+            slips->slip = p;
+            slips->nmax = nmax;
+        }
+        slips->slip[slips->n++] = (sim_slip_t){k, ista, sat, j, trk->narc[j], delta, flag};
+    }
+    return 1;
+}
+/* count the slips of the schedule that an epoch of the run did not take --------------------
+ * A slip is counted per signal: for a named satellite whether or not it is
+ * tracked, for `*` over the tracked ones, or once when there is none.
+ *-----------------------------------------------------------------------------*/
+static void count_ignored(const sim_cfg_t* cfg, station_t* st, const track_t* trk, const char* fresh) {
+    const sim_sliprow_t* row;
+    int i, j, nsig, ntrk;
+
+    for (j = 0; j < st->nrow; j++) {
+        row = st->ev->slip + st->islip + j;
+        nsig = row->sig < 0 ? cfg->nsig : 1;
+        for (i = ntrk = 0; i < cfg->nsat; i++) {
+            if (row->sat && row->sat != cfg->sat[i]) {
+                continue;
+            }
+            if (trk[i].nopen) {
+                ntrk++;
+                st->nfirst += fresh[i] ? nsig : 0;
+            }
+        }
+        st->nlost += ntrk ? 0 : row->sat ? nsig : 1;
+    }
+}
+static void warn_slips(const sim_sta_t* sta, const station_t* st) {
+    int n = st->nlost + st->nfirst;
+
+    if (n > 0) {
+        sim_warning(
+            "station %s: %d slip%s of the schedule not injected: %d where the signal was not tracked, %d at the "
+            "first epoch of an arc",
+            sta->name, n, n == 1 ? "" : "s", st->nlost, st->nfirst);
+    }
 }
 /* RINEX options of one station ---------------------------------------------------*/
 static void rinex_options(const sim_cfg_t* cfg, const sim_sta_t* sta, rnxopt_t* opt) {
@@ -389,8 +523,10 @@ static void warn_wet(const sim_cfg_t* cfg, const sim_sta_t* sta, const wet_t* we
  * Walks the epochs of the whole period from its start, and writes the ones of
  * the run. It stops after the run once no arc of the run is open any more.
  *-----------------------------------------------------------------------------*/
-static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb, const sim_sta_t* sta, FILE* fp,
-                        rnxopt_t* opt, obsd_t* data, track_t* trk, arcs_t* arcs, int64_t* nrec) {
+static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb, int ista, FILE* fp,
+                        rnxopt_t* opt, obsd_t* data, track_t* trk, arcs_t* arcs, slips_t* slips, int64_t* nrec) {
+    const sim_sta_t* sta = cfg->sta + cfg->sel[ista];
+    station_t st = {0};
     sim_clock_t clk;
     atmos_t atm;
     wet_t wet = {0};
@@ -400,15 +536,21 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
     double dtr, rho, dts, azel[2], range, ecode, ephase, scode, sphase;
     double rbias[2][SIM_MAXSIG], rcode[SIM_MAXSIG], rphase[SIM_MAXSIG], dcode[SIM_MAXSIG], dphase[SIM_MAXSIG];
     int64_t k, ms;
-    int i, j, n, sat, state, nopen, first = 1, multipath = cfg->source[SIM_COMP_MULTIPATH] != SIM_SRC_NONE;
+    char fresh[MAXSAT]; /* 1: the arcs of the satellite start at the epoch, and not after a slip */
+    int lli[SIM_MAXSIG];
+    int i, j, n, sat, state, reason, nopen, first = 1, multipath = cfg->source[SIM_COMP_MULTIPATH] != SIM_SRC_NONE;
 
     sim_clock_init(cfg, sta, &clk);
     sim_rcv_bias(cfg, sta, rbias[0], rbias[1]);
     sim_gmf_init(sta->pos, &atm.gmf);
     sim_tropo_init(cfg, sta, &atm.tropo);
+    st.ev = cfg->events + cfg->sel[ista];
+    sim_slip_streams(cfg, sta, 0, &st.stream);
     memset(trk, 0, sizeof(*trk) * (size_t)cfg->nsat);
     for (i = 0; i < cfg->nsat; i++) {
+        sim_slip_streams(cfg, sta, cfg->sat[i], &trk[i].slip);
         for (j = 0; j < cfg->nsig; j++) {
+            trk[i].arc[j] = NO_ARC;
             sim_noise_stream(cfg, sta, cfg->sat[i], j, &trk[i].noise[j]);
             if (multipath) {
                 sim_mp_init(cfg, sta, cfg->sat[i], j, &trk[i].mp[j]);
@@ -421,6 +563,7 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
         if (!comp_value(cfg, SIM_COMP_RCV_CLOCK, sta, 0, 0, ms, sim_clock_step(&clk), &dtr)) {
             return 0;
         }
+        station_epoch(cfg, &st, k);
         for (i = n = nopen = 0; i < cfg->nsat; i++) {
             sat = cfg->sat[i];
             /* the multipath of every satellite runs through the period, in view
@@ -428,19 +571,42 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
             for (j = 0; multipath && j < cfg->nsig; j++) {
                 sim_mp_step(k, &trk[i].mp[j]);
             }
+            fresh[i] = 0;
+            /* no observation in an outage. The state of the satellite before it
+               does not matter: the arcs after it start for the outage */
+            if (st.out >= 0) {
+                close_arcs(cfg, trk + i, arcs, k - 1, outage_reason(st.out));
+                continue;
+            }
             /* the epoch tag is the receiver clock reading: the observation is
                taken at the true time tag - dtr (sim-truth.md section 2) */
             state = link_geometry(cfg, nav, sta, timeadd(tag, -dtr), tag, sat, cfg->elmask, &rho, &dts, azel);
 
-            if (trk[i].open && state != LINK_OBS) {
+            if (state != LINK_OBS) {
                 close_arcs(cfg, trk + i, arcs, k - 1, state == LINK_NOTRUTH ? SIM_ARC_NO_ORBIT_CLOCK : SIM_ARC_SET);
+            } else if (st.after >= 0) { /* arcs are still open at a reset without a lost epoch */
+                close_arcs(cfg, trk + i, arcs, k - 1, outage_reason(st.after));
             }
-            /* an arc that starts after the run is not part of it */
-            if (!trk[i].open && state == LINK_OBS && k < cfg->k1 && !open_arcs(cfg, sta, sat, trk + i, arcs, k)) {
-                return 0;
+            memset(lli, 0, sizeof(lli));
+            if (state == LINK_OBS && trk[i].nopen) {
+                if (!slip_arcs(cfg, &st, ista, sat, trk + i, arcs, slips, k, lli)) {
+                    return 0;
+                }
+            } else if (state == LINK_OBS && k < cfg->k1) { /* an arc that starts after the run is not part of it */
+                reason = k == 0                         ? SIM_ARC_START
+                         : st.after >= 0                ? outage_reason(st.after)
+                         : trk[i].state == LINK_NOTRUTH ? SIM_ARC_NO_ORBIT_CLOCK
+                                                        : SIM_ARC_RISE;
+                if (!open_arcs(cfg, sta, sat, trk + i, arcs, k, reason)) {
+                    return 0;
+                }
+                fresh[i] = 1;
+                for (j = 0; j < cfg->nsig; j++) {
+                    lli[j] = k > 0 && st.after >= 0;
+                }
             }
             trk[i].state = state;
-            nopen += trk[i].open;
+            nopen += trk[i].nopen;
 
             if (state != LINK_OBS || k < cfg->k0 || k >= cfg->k1 || n >= MAXOBS) {
                 continue;
@@ -473,9 +639,13 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
                 ecode += dcode[j];
                 ephase += dphase[j];
                 obs->code[j] = cfg->sig[j].code;
+                obs->LLI[j] = lli[j] ? LLI_SLIP : 0;
                 obs->P[j] = range + rcode[j] - scode + ecode;
                 obs->L[j] = (range + ephase) / cfg->sig[j].lambda + (double)arc->n + rphase[j] - sphase;
             }
+        }
+        if (st.nrow > 0 && k >= cfg->k0 && k < cfg->k1) {
+            count_ignored(cfg, &st, trk, fresh);
         }
         if (n > 0) {
             if (!outrnxobsb(fp, opt, data, n, 0)) {
@@ -493,16 +663,16 @@ static int station_pass(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbia
         }
     }
     for (i = 0; i < cfg->nsat; i++) {
-        if (trk[i].open) {
-            close_arcs(cfg, trk + i, arcs, cfg->nepoch - 1, SIM_ARC_END);
-        }
+        close_arcs(cfg, trk + i, arcs, cfg->nepoch - 1, SIM_ARC_END);
     }
     warn_wet(cfg, sta, &wet);
+    warn_slips(sta, &st);
     return 1;
 }
 /* observation file and arcs of one station -----------------------------------------*/
-static int write_station(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb, const sim_sta_t* sta,
-                         FILE* farc, int64_t* nrec) {
+static int write_station(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb, int ista, FILE* farc,
+                         slips_t* slips, int64_t* nrec) {
+    const sim_sta_t* sta = cfg->sta + cfg->sel[ista];
     FILE* fp = NULL;
     rnxopt_t* opt;
     obsd_t* data;
@@ -535,7 +705,7 @@ static int write_station(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbi
         sim_error("%s: write error", path);
         goto done;
     }
-    if (!station_pass(cfg, nav, sb, sta, fp, opt, data, trk, &arcs, nrec)) {
+    if (!station_pass(cfg, nav, sb, ista, fp, opt, data, trk, &arcs, slips, nrec)) {
         goto done;
     }
     if (!write_header(fp, cfg, opt, nav) || ftell(fp) != body || fseek(fp, 0, SEEK_END)) {
@@ -556,6 +726,7 @@ done:
 }
 int sim_generate(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb) {
     FILE* farc;
+    slips_t slips = {0};
     int64_t nrec = 0, nepoch = cfg->k1 - cfg->k0;
     int i, stat = 1;
 
@@ -563,9 +734,11 @@ int sim_generate(const sim_cfg_t* cfg, const nav_t* nav, const sim_satbias_t* sb
         return 0;
     }
     for (i = 0; i < cfg->nsel && stat; i++) {
-        stat = write_station(cfg, nav, sb, cfg->sta + cfg->sel[i], farc, &nrec);
+        stat = write_station(cfg, nav, sb, i, farc, &slips, &nrec);
     }
-    if (!sim_close(farc, "arcs.csv") || !stat) {
+    stat = sim_close(farc, "arcs.csv") && stat && sim_write_slips(cfg, slips.slip, slips.n);
+    free(slips.slip);
+    if (!stat) {
         return 0;
     }
     printf("mrtk sim: %d station%s, %lld epoch%s, %lld satellite records -> %s\n", cfg->nsel, cfg->nsel == 1 ? "" : "s",
