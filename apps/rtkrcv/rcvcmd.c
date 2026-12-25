@@ -758,6 +758,52 @@ static void trace_start_error(const char* text) {
     }
 }
 
+/* With a signals list, the SBF decoder keeps only the listed code of a band
+ * (#189). A code SBF does not have leaves the band empty on every epoch, and
+ * the position stays plausible, so say it at start (#653). Only the streams
+ * whose observations reach the solver: an SBF stream that carries L6 or
+ * ephemerides for them is not affected. */
+static void warn_sbf_signals(const rcvcmd_settings_t* settings) {
+    static const int systems[MRTK_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS, SYS_SBS, SYS_CMP, SYS_IRN};
+    static const char sys_chars[] = "GREJSCI"; /* both in mrtk_sigcfg_t order */
+    static const char* const stream_names[] = {"rover", "base"};
+    const prcopt_t* opt = &settings->prcopt;
+    int use_base = (opt->mode >= PMODE_DGPS && opt->mode <= PMODE_FIXED) || opt->mode == PMODE_VRS_RTK;
+    int i, j, k, code;
+
+    if (!opt->sigcfg_set) {
+        return;
+    }
+    for (i = 0; i < (use_base ? 2 : 1); i++) {
+        if (settings->strtype[i] == STR_NONE || settings->strfmt[i] != STRFMT_SEPT) {
+            continue;
+        }
+        for (j = 0; j < MRTK_NSYS; j++) {
+            for (k = 0; (opt->navsys & systems[j]) && k < opt->sigcfg[j].nsig; k++) {
+                uint8_t listed = opt->sigcfg[j].sig[k].preferred_code;
+                /* by band, as the decoder: R4A and R1C are both G1 */
+                int band = mrtk_band_to_freq_num(systems[j], opt->sigcfg[j].sig[k].band);
+                char codes[128] = "";
+                size_t n = 0;
+
+                if (listed == CODE_NONE || sbf_has_code(systems[j], listed)) {
+                    continue;
+                }
+                for (code = 1; code <= MAXCODE; code++) {
+                    if (code2freq_num((uint8_t)code) == band && sbf_has_code(systems[j], (uint8_t)code)) {
+                        n += snprintf(codes + n, sizeof(codes) - n, " %c%s", sys_chars[j], code2obs((uint8_t)code));
+                    }
+                }
+                fprintf(stderr,
+                        "warning : [positioning] signals lists %c%s, which the SBF input of the %s stream never has: "
+                        "this band is not used.\n"
+                        "          SBF codes of this band:%s\n",
+                        sys_chars[j], code2obs(listed), stream_names[i], *codes ? codes : " none");
+            }
+        }
+    }
+}
+
 /* Readers copy server data under rtksvrlock, but rtksvrstart() reinitializes
  * rtk, formats and streams without it, and the thread that rtksvrstop() joins
  * closes the streams and frees the decoders on its way out. Refuse new readers,
@@ -840,6 +886,7 @@ static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io) {
     /* Build the signal plan on the run copy so its frequency adjustments
      * do not change the configuration used by save and later starts. */
     mrtk_apply_obsdef(&settings->prcopt, MRTK_OBSDEF_PPPSIG);
+    warn_sbf_signals(settings);
 
     /* read antenna file */
     readant(cmd, io, &settings->prcopt, &svr->nav);

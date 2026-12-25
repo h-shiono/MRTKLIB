@@ -1448,6 +1448,12 @@ add_test(NAME rtkrcv_console_stop
         $<TARGET_FILE:mrtk>)
 set_tests_properties(rtkrcv_console_stop PROPERTIES TIMEOUT 120 LABELS "utest")
 
+# mrtk run warns at start when signals lists a code that SBF input never has (#653).
+add_test(NAME rtkrcv_sbf_signals
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_sbf_signals.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_sbf_signals PROPERTIES TIMEOUT 120 LABELS "utest")
+
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
 add_test(NAME benchmark_reliability_metrics
