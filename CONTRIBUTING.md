@@ -189,7 +189,10 @@ Offline: download the `<name-vN>.tar.gz` assets listed in
 Adding or changing a dataset:
 
 - Do not commit files of 1 MB or more under `tests/`. Small fixtures (unit
-  tests) stay in the repository.
+  tests) stay in the repository. CI refuses a pull request whose commits bring
+  a file of that size anywhere into the repository, also when a later commit
+  of the same pull request deletes it (`repo-checks`,
+  `scripts/tools/check_blob_size.py`).
 - Build the asset with `scripts/tests/make_dataset_asset.py <name-vN> <outdir>
   <files...>`; it is reproducible and prints the `datasets.cmake` line.
 - Attach the files to your PR or link them; the maintainer publishes the
@@ -327,6 +330,8 @@ the 62-test CTest suite exercises PPP / PPP-AR / PPP-RTK / VRS-RTK / SPP /
 RTK / CLAS / MADOCA paths on canonical inputs. A green CTest run is
 necessary but not always sufficient — be explicit about what you verified.
 
+A pull request that changes an existing test (its command, a tolerance, a lowest fix rate, an expected output) states the old value, the new value and the measured one. The `repo-checks` job lists such changes in its summary and fails until a maintainer sets the label `gate-change`; do not set the label yourself. How gates are sized is in [`docs/dev/test-gates.md`](docs/dev/test-gates.md).
+
 ### 4. Respond to review
 
 Reviews are primarily GitHub-based. Address review comments by adding
@@ -374,6 +379,8 @@ one label from each relevant axis.
 | GNSS | `gnss:gps`, `gnss:galileo`, `gnss:qzss`, `gnss:glonass`, `gnss:beidou` | `gnss:` |
 | Priority | `priority:high`, `priority:medium`, `priority:low` | `priority:` |
 | Status | `status:needs-triage`, `status:confirmed`, `status:blocked`, `status:waiting-for-info` | `status:` |
+
+One label is outside the axes: `gate-change` is a sign-off that a maintainer sets on a pull request and that CI reads ([Positioning-regression guard](#3-positioning-regression-guard)).
 
 To propose a new label, open a PR that edits `labels.yml` and explain the
 rationale in the PR body.

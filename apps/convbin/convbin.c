@@ -56,6 +56,7 @@
 #include <sys/stat.h>
 
 #include "mrtklib/mrtk_cli.h"
+#include "mrtklib/mrtk_context.h"
 #include "mrtklib/rtklib.h"
 
 #define PRGNAME "CONVBIN"
@@ -623,6 +624,7 @@ static int cmdopts(int argc, char** argv, rnxopt_t* opt, char** ifile, char** of
 }
 /* main ----------------------------------------------------------------------*/
 int mrtk_convert(int argc, char** argv) {
+    mrtk_ctx_t* ctx = NULL;
     rnxopt_t opt = {{0}};
     int format, trace = 0, stat;
     char *ifile = "", *ofile[NOUTFILE] = {0}, *dir = "";
@@ -641,12 +643,17 @@ int mrtk_convert(int argc, char** argv) {
     sprintf(opt.prog, "%s %s", PRGNAME, MRTKLIB_VERSION_STRING);
 
     if (trace > 0) {
+        /* without a runtime context traceopen() no-ops (#827) */
+        ctx = mrtk_ctx_create();
+        g_mrtk_ctx = ctx;
         traceopen(NULL, TRACEFILE);
         tracelevel(NULL, trace);
     }
     stat = convbin(format, &opt, ifile, ofile, dir);
 
     traceclose(NULL);
+    g_mrtk_ctx = NULL;
+    mrtk_ctx_destroy(ctx);
 
     return stat;
 }
