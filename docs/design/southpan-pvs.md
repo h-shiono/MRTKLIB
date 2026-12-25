@@ -8,6 +8,7 @@ References (local only, see [`reference/icd/index.md`](../reference/icd/index.md
 - SBAS-STN-0001 Rev 04 (9 Apr 2026) — SDD for Signal-In-Space Open Services ("SDD-SIS")
 - SBAS-STN-0002 Rev 02 (9 Apr 2026) — SDD for Data Access Services ("SDD-DAS")
 - Reference implementation: cssrlib `cssr_pvs.py`, `sbas.py` (MIT) and samples in cssrlib-data (MIT)
+- Reference for the comparison (#764): [Ginan](https://github.com/GeoscienceAustralia/ginan) v4.1.4 of Geoscience Australia (Apache-2.0), `sbas/decodeL5.cpp` and `common/ephSBAS.cpp`; read only, no code taken
 
 ## 1. What PVS is
 

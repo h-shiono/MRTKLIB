@@ -47,6 +47,8 @@ Freely published exchange-format specifications held locally.
 | `rinex/rinex_4.00.pdf` | RINEX 4.00 (incl. CNAV / CNV2 navigation records) | IGS RINEX WG / RTCM-SC104 | <https://igs.org/wg/rinex/> | `src/data/mrtk_rinex.c` |
 | `rinex/rinex_4.01.pdf` | RINEX 4.01 | IGS RINEX WG / RTCM-SC104 | <https://igs.org/wg/rinex/> | `src/data/mrtk_rinex.c` |
 | `rinex/rinex_4.02.pdf` | RINEX 4.02 | IGS RINEX WG / RTCM-SC104 | <https://igs.org/wg/rinex/> | `src/data/mrtk_rinex.c` |
+| `egnos/EMS_UID_2_0.pdf` | E-RD-SYS-E31-011-ESA Issue 2.0 — EGNOS Message Server (EMS) User Interface Document (2004) | ESA | <https://gssc.esa.int/navipedia/images/0/0b/EMS_UID_2_0.pdf> | `src/data/mrtk_sbas.c` (`.ems` input) |
+| `egnos/EMS_UID_Multi-band.pdf` | ESA-EGN-EPO-ICD-0031 Issue 1.4 — Multi-Band EGNOS File Format Description Document (2020) | ESA | <https://gssc.esa.int/navipedia/images/3/32/EMS_UID_Multi-band.pdf> | `src/data/mrtk_sbas.c` (`.ems` input: only the records without the band flag are read) |
 
 ## Vendor firmware reference guides
 
@@ -89,6 +91,7 @@ holding a local copy). Documents already held above are cross-referenced.
 | Document | Issuer | Source | Cited by |
 |----------|--------|--------|----------|
 | RTCA/DO-229C — MOPS for GPS/WAAS Airborne Equipment (2001) | RTCA | <https://www.rtca.org/> | `ephemeris.c`, `rtkcmn.c`, `sbas.c` |
+| ED-259 — MOPS for Galileo / GPS / SBAS Airborne Equipment (2019; revised as ED-259A in 2023) | EUROCAE | <https://www.eurocae.net/> (paid) | not cited by RTKLIB; `src/data/mrtk_sbas.c` (SouthPAN PVS, MT32: layout from SBAS-STN-0001 and cssrlib) |
 
 ### RINEX family
 
@@ -136,7 +139,7 @@ holding a local copy). Documents already held above are cross-referenced.
 
 1. Download the official PDF and place it in the issuer subdirectory of
    `docs/reference/icd/` (`qzss/`, `gps/`, `galileo/`, `beidou/`, `southpan/`,
-   `rinex/`, `septentrio/`; create a new one for a new issuer).
+   `egnos/`, `rinex/`, `septentrio/`; create a new one for a new issuer).
 2. Add a row to the appropriate table above: path relative to `icd/`, full title + issue/version,
    issuer, official source URL, and which MRTKLIB modules cite it.
 3. Commit **only** `index.md` — the PDF is gitignored automatically.

@@ -48,7 +48,7 @@ corrections are computed only for the satellites SouthPAN monitors.
 |:-----|:--------|
 | RINEX observation (`.obs`) | observations |
 | RINEX navigation with GPS LNAV and **Galileo F/NAV** records | broadcast ephemeris the corrections refer to |
-| SBAS message file (`.sbs` or `.ems`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py`; an EMS file (EGNOS Message Service form, as Ginan uses) is read as it is |
+| SBAS message file (`.sbs` or `.ems`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py`; an EMS file (EGNOS Message Server form, as Ginan uses) is read as it is |
 
 The Galileo corrections refer to the **F/NAV** ephemeris. The IGS merged
 broadcast file `BRD400DLR_S_YYYYDDD0000_01D_MN.rnx` has F/NAV records, and so
