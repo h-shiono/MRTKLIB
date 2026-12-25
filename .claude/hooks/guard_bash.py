@@ -21,13 +21,31 @@ permission rules of .claude/settings.json refuse those commands outright in
 their plain spelling, and this hook keeps that for the spellings a prefix
 rule cannot match (`git -C <dir> ...`, `sh -c '...'`, `... | xargs git ...`).
 
-The hook reads the text of the command and nothing else. It follows wrapper
-words (env, sudo, timeout, xargs, a shell with -c), a program given by its
-path, a long option abbreviated to a prefix, and an option value written
-attached or as the next word. It does not see what runs behind `eval`,
-`env -S`, a variable, a git alias or a script, and `git checkout <commit>
-<path>` without `--` reads like a branch name. It guards against a mistake;
-it is not a sandbox.
+How far it reads. The hook has the text of the command and nothing else.
+
+- Commands. It takes every command the shell would run from that text: the
+  parts between `;`, `&&`, `|` and newlines, the body of a loop or a
+  conditional, command and process substitution (inside double quotes too),
+  the script of `sh -c` and the command of `xargs`. A newline inside quotes
+  and a line continued with a backslash stay in their command.
+- The program. In each command it is the word behind env assignments, shell
+  reserved words (`do`, `then`, `!`, `{`) and the wrapper words listed
+  below (env, sudo, timeout, ...), with or without a path.
+- A first word it does not know may be a launcher (`stdbuf`, `ssh host`,
+  `find -exec`) or the value of a wrapper option the tables do not list. The
+  hook cannot tell, so every later word that names git, gh or a shell is
+  read as a command of its own: a doubt stops the command. The price is
+  that `echo git reset --hard` is stopped as well. ctest has no such
+  fallback, because its name is an ordinary argument (`grep ctest`): behind
+  a launcher that is not in the list, a ctest passes.
+- Options. A long option counts by any prefix (`--har`), a value attached
+  or as the next word is not read as flags, and the `--no-` form of an
+  option that makes a command harmless takes that reading back.
+
+Outside its reach is what the text does not show: `eval`, `env -S`, a
+variable or an alias that expands to a command, a script or a program that
+runs git itself. And `git checkout <commit> <path>` without `--` reads like
+a branch name. The hook guards against a mistake; it is not a sandbox.
 
 Anything else exits 0 with no output, which leaves the normal permission
 flow untouched. An internal error also exits 0: a bug here must not block
@@ -59,7 +77,20 @@ PREFIX_WORDS = {
     "caffeinate",
     "timeout",
     "gtimeout",
+    # precommand modifiers of zsh
+    "builtin",
+    "nocorrect",
+    "noglob",
+    "-",
 }
+# Reserved words of the shell that stand in front of a command
+# (`for b in ...; do git branch -D $b; done`, `if ...; then ...`).
+SHELL_KEYWORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
+# Programs with a rule here, and the ones whose arguments are a command again.
+GUARDED = {"git", "gh", "ctest", "cd", "xargs", "sh", "bash", "zsh", "dash"}
+# Of those, the ones looked for behind a first word the hook does not know.
+# Not ctest: the name is an ordinary argument too (`grep ctest`, `pgrep ctest`).
+FALLBACK = {"git", "gh", "sh", "bash", "zsh", "dash"}
 # Short options of `git commit` that take a value, attached or as the next word.
 COMMIT_VALUE_FLAGS = set("mFCctuS")
 # Of those, the ones whose value may be the next word (-u and -S only take an
@@ -106,8 +137,8 @@ REASON_MERGE = (
 REASON_REWRITE = (
     "`git {what}` rewrites or deletes what cannot be brought back, and a branch or "
     "worktree that looks finished may hold another session's work (CLAUDE.md section 3). "
-    "It is refused in every spelling: say what you wanted to reach and leave the command "
-    "to the user."
+    "Another spelling of it is refused too: say what you wanted to reach and leave the "
+    "command to the user."
 )
 REASON_DISCARD = (
     "`git {what}` throws away uncommitted work, which cannot be undone (CLAUDE.md "
@@ -155,6 +186,8 @@ PREFIX_VALUE_FLAGS = {
     "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
     "nice": {"-n", "--adjustment"},
     "caffeinate": {"-t", "-w"},
+    "exec": {"-a"},
+    "time": {"-o", "--output", "-f", "--format"},
 }
 # Global options of git, in front of the subcommand.
 GIT_GLOBAL_VALUE_OPTS = {
@@ -202,21 +235,123 @@ def strip_heredocs(text):
     return "\n".join(out)
 
 
+def closing_paren(text, start):
+    """Index of the `)` that closes the `(` in front of `start`, or len(text)."""
+    depth = 1
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 1
+        elif ch in "'\"":
+            end = text.find(ch, i + 1)
+            if end < 0:
+                return len(text)
+            i = end
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def logical_lines(text):
+    """Split a script at the newlines that end a command.
+
+    Returns (line, substitutions) pairs. A newline inside quotes belongs to
+    the quoted word (a commit message, the script of `sh -c`), and a
+    backslash in front of a newline joins the two lines. Command and process
+    substitution outside quotes becomes a subshell in the line. Inside double
+    quotes the shell runs `$(...)` and backticks too: their text is returned
+    in `substitutions`, to be read as commands of their own. Inside single
+    quotes nothing runs.
+    """
+    lines = []
+    cur = []
+    subs = []
+    quote = None
+    word_start = True
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1 : i + 2]
+        if quote == "'":
+            cur.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+        elif ch == "\\" and nxt:
+            if nxt != "\n":
+                cur.append(ch + nxt)
+                word_start = False
+            i += 2
+        elif quote == '"':
+            if ch == "$" and nxt == "(":
+                end = closing_paren(text, i + 2)
+                subs.append(text[i + 2 : end])
+                cur.append("x")
+                i = end + 1
+            elif ch == "`":
+                end = text.find("`", i + 1)
+                end = len(text) if end < 0 else end
+                subs.append(text[i + 1 : end])
+                cur.append("x")
+                i = end + 1
+            else:
+                cur.append(ch)
+                if ch == '"':
+                    quote = None
+                i += 1
+        elif ch == "\n":
+            lines.append(("".join(cur), subs))
+            cur, subs, word_start = [], [], True
+            i += 1
+        elif ch == "#" and word_start:
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif ch in "$<>" and nxt == "(":
+            cur.append(" ( ")
+            word_start = True
+            i += 2
+        elif ch == "$" and nxt == "'":
+            # $'...': a backslash escapes the quote, which shlex does not know.
+            end = i + 2
+            while end < len(text) and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            body = text[i + 2 : end].replace("\\n", "\n").replace("'", " ")
+            cur.append("'" + body + "'")
+            word_start = False
+            i = end + 1
+        elif ch == "`":
+            cur.append(" ; ")
+            word_start = True
+            i += 1
+        else:
+            if ch in "'\"":
+                quote = ch
+            cur.append(ch)
+            word_start = ch in " \t;&|()"
+            i += 1
+    lines.append(("".join(cur), subs))
+    return lines
+
+
 def simple_commands(text):
     """Split a shell command line into simple commands (lists of words)."""
-    text = strip_heredocs(text)
-    # Command substitution starts a command of its own.
-    text = text.replace("$(", " ( ").replace("`", " ; ")
     commands = []
-    for line in text.split("\n"):
+    for line, substitutions in logical_lines(strip_heredocs(text)):
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        lexer.commenters = "#"
+        # logical_lines() has removed the comments; `#` inside a word is text.
+        lexer.commenters = ""
         try:
             tokens = list(lexer)
         except ValueError:
-            # Unbalanced quote: fall back to a plain split of this line.
-            tokens = line.split()
+            # Unbalanced quote: fall back to a plain split, a command per line.
+            tokens = [tok for part in line.split("\n") for tok in (*part.split(), ";")]
         current = []
         for tok in tokens:
             if tok in OPERATORS or (tok and set(tok) <= set("&|;()")):
@@ -230,6 +365,9 @@ def simple_commands(text):
                 current.append(tok)
         if current:
             commands.append(current)
+        for body in substitutions:
+            # It runs in its own process: scope it like a subshell.
+            commands.extend([["("], *simple_commands(body), [")"]])
     return commands
 
 
@@ -258,7 +396,7 @@ def strip_prefix(words):
     wrapper = None
     while i < len(words):
         w = words[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in SHELL_KEYWORDS:
             i += 1
         elif os.path.basename(w) in PREFIX_WORDS:
             wrapper = os.path.basename(w)
@@ -275,14 +413,38 @@ def strip_prefix(words):
     return words[i:]
 
 
+def candidates(words):
+    """The command lines to check in one simple command.
+
+    Normally one: the words from the program name on. When that name is not
+    one the hook knows, it may be a launcher that runs the rest (`stdbuf`,
+    `ssh host`, `find -exec`), or the value of a wrapper option the tables
+    above do not list (`exec -a name git ...`). The hook cannot tell, so
+    every later word that names git, gh or a shell starts a candidate too:
+    a doubt stops the command.
+    """
+    w = strip_prefix(words)
+    if not w:
+        return []
+    if os.path.basename(w[0]) in GUARDED:
+        return [w]
+    return [w] + [w[j:] for j in range(1, len(w)) if os.path.basename(w[j]) in FALLBACK]
+
+
 def expand_nested(commands):
     """Add the commands inside `sh -c '...'` and `xargs prog` to the list."""
     result = []
     for words in commands:
         result.append(words)
-        w = strip_prefix(words)
-        if not w:
-            continue
+        for w in candidates(words):
+            result.extend(nested_commands(w))
+    return result
+
+
+def nested_commands(w):
+    """The commands that the shell or xargs command line `w` runs."""
+    result = []
+    if w:
         prog = os.path.basename(w[0])
         if prog in SHELLS:
             # The script follows the first option group that contains `c`
@@ -446,14 +608,18 @@ def discards_work(sub, args):
         return sub, False
     if sub == "update-ref" and ("d" in shorts or has("--delete")):
         return "update-ref -d", False
-    if sub == "clean" and force and not ("n" in shorts or "--dry-run" in longs):
+    # The `--no-` form takes a harmless reading back, wherever it stands
+    # (`restore --staged --no-staged`): git lets the last one win, the hook
+    # does not weigh the order.
+    dry_run = ("n" in shorts or "--dry-run" in longs) and not has("--no-dry-run")
+    if sub == "clean" and force and not dry_run:
         return "clean --force", False
     if sub == "checkout" and (force or paths or "." in positional):
         return ("checkout --force" if force else "checkout -- <path>"), True
     if sub == "switch" and (force or has("--discard-changes")):
         return "switch --discard-changes", True
     if sub == "restore":
-        staged = "--staged" in longs or "S" in shorts
+        staged = ("--staged" in longs or "S" in shorts) and not has("--no-staged")
         worktree = has("--worktree") or "W" in shorts
         if worktree or not staged:
             return "restore", True
@@ -513,13 +679,37 @@ def git_rule_reason(sub, args, global_opts, cwd):
     return None
 
 
+def gh_runs(words, *names):
+    """True when the gh command line `words` may run the subcommand `names`.
+
+    Options may stand in front of and between the names (`gh pr -R o/r
+    merge`). The word after an option may be its value or the next name; the
+    hook has no table of gh options, so it reads it whichever way matches.
+    """
+    want = list(names)
+    after_option = False
+    for w in words[1:]:
+        if not want:
+            break
+        if w.startswith("-"):
+            after_option = "=" not in w
+        elif w == want[0]:
+            want.pop(0)
+            after_option = False
+        elif after_option:
+            after_option = False
+        else:
+            return False
+    return not want
+
+
 def gh_merges(words):
     """True when a gh command line merges a pull request or a branch."""
-    if words[1:3] == ["pr", "merge"]:
+    if gh_runs(words, "pr", "merge"):
         return True
-    if words[1:2] != ["api"]:
+    if not gh_runs(words, "api"):
         return False
-    args = words[2:]
+    args = words[1:]
     if any(name in a for a in args for name in GH_MERGE_MUTATIONS):
         return True
     method = ""
@@ -554,20 +744,17 @@ def check_command(command, cwd=""):
             if saved:
                 cwd = saved.pop()
             continue
-        w = strip_prefix(words)
-        if not w:
-            continue
-        prog = os.path.basename(w[0])
-        if prog == "cd" and len(w) > 1:
-            # Later commands of the line run there (`cd other && git push`).
-            cwd = os.path.join(cwd or ".", os.path.expanduser(w[1]))
-            continue
-        if prog == "ctest" and not (set(w[1:]) & CTEST_READ_ONLY):
-            findings.append((REASON_CTEST, True))
-        elif prog == "git":
-            findings.extend(check_git(w, cwd))
-        elif prog == "gh" and gh_merges(w):
-            findings.append((REASON_MERGE, True))
+        for w in candidates(words):
+            prog = os.path.basename(w[0])
+            if prog == "cd" and len(w) > 1:
+                # Later commands of the line run there (`cd other && git push`).
+                cwd = os.path.join(cwd or ".", os.path.expanduser(w[1]))
+            elif prog == "ctest" and not any(a.split("=", 1)[0] in CTEST_READ_ONLY for a in w[1:]):
+                findings.append((REASON_CTEST, True))
+            elif prog == "git":
+                findings.extend(check_git(w, cwd))
+            elif prog == "gh" and gh_merges(w):
+                findings.append((REASON_MERGE, True))
     if not findings:
         return None
     reason = " ".join(dict.fromkeys(r for r, _ in findings))
@@ -621,7 +808,7 @@ SELFTEST = [
         "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
         "deny",
     ),
-    # history and untracked files: refused in every spelling, marker or not
+    # history and untracked files: refused with or without the marker
     ("git reset --hard", "deny"),
     ("git -C ../MRTKLIB-sim reset --hard HEAD~1", "deny"),
     ("cd ../MRTKLIB-sim && git reset --hard origin/develop", "deny"),
@@ -690,6 +877,59 @@ SELFTEST = [
     ("/opt/homebrew/bin/gh pr merge 831", "deny"),
     ("/usr/bin/env git reset --hard", "deny"),
     ("/usr/bin/env ctest -j4", "deny"),
+    # the body of a loop or a conditional, and a line continued with `\`
+    ("for b in a b; do git branch -D $b; done", "deny"),
+    ("if true; then git reset --hard; fi", "deny"),
+    ('while read b; do git branch -D "$b"; done < list.txt', "deny"),
+    ("if git diff --quiet; then :; else git checkout -- .; fi", "deny"),
+    ("! git reset --hard", "deny"),
+    ("{ git reset --hard; }", "deny"),
+    ("f() { git reset --hard; }; f", "deny"),
+    ("for t in a b; do ctest -R $t; done", "deny"),
+    ("if [ -d build ]; then ctest --test-dir build; fi", "deny"),
+    ("if pgrep -x ctest; then echo BUSY; else ctest -j16; fi", "deny"),
+    ("for w in a b; do git worktree remove ../MRTKLIB-$w; done", "deny"),
+    ("git push \\\n  --force origin feat/x", "deny"),
+    ("git push --for\\\nce origin feat/x", "deny"),
+    ("git commit \\\n  --no-verify -m x", "deny"),
+    # what the shell runs inside double quotes and in process substitution
+    ('echo "$(git reset --hard)"', "deny"),
+    ('out="$(ctest --test-dir build -R t_matrix 2>&1)"', "deny"),
+    ('echo "status: `git stash drop`"', "deny"),
+    ("cat <(git stash drop)", "deny"),
+    ("tee >(git clean -fd) < list.txt", "deny"),
+    ("echo $'it\\'s'; git reset --hard", "deny"),
+    ("bash -c $'cd build\\nctest -j4'", "deny"),
+    ('gh pr comment 1 --body "Fixed: `git clean -fd` is refused"', "deny"),
+    ("echo 'unbalanced\ngit status\nctest -j4", "deny"),
+    # a newline inside quotes does not end the command
+    ('bash -c "cd build\ngit reset --hard"', "deny"),
+    ("bash -c 'cd build\nctest -j4'", "deny"),
+    ("git commit -m 'a\nb' --no-verify", "deny"),
+    ("git status # don't\ngit reset --hard", "deny"),
+    # a first word the hook does not know: git, gh and shells behind it count
+    ("exec -a session git reset --hard", "deny"),
+    ("/usr/bin/time -o /tmp/timing git reset --hard", "deny"),
+    ("exec -a session ctest -j4", "deny"),
+    ("stdbuf -oL git reset --hard", "deny"),
+    ("stdbuf -oL bash -c 'git reset --hard'", "deny"),
+    ("find . -name git -exec git clean -fd \\;", "deny"),
+    ("noglob git reset --hard", "deny"),
+    ("builtin command git reset --hard", "deny"),
+    ("env -P /usr/bin git reset --hard", "deny"),
+    ("ssh host git reset --hard", "deny"),
+    ("setsid gh pr merge 831", "deny"),
+    ("git branch --merged | xargs --some-option 1 git branch -D", "deny"),
+    # the --no- form takes the harmless reading back
+    ("git restore --staged --no-staged .", "deny"),
+    ("git restore -S --no-stag .", "deny"),
+    ("git clean -fd -n --no-dry-run", "deny"),
+    ("git clean -fd --dry-run --no-dry", "deny"),
+    # options between gh, pr and merge
+    ("gh pr -R o/r merge 831", "deny"),
+    ("gh -R o/r pr merge 831", "deny"),
+    ("gh pr --repo o/r merge 831 --squash", "deny"),
+    ("gh api repos/o/r/pulls/3/merge -X PUT", "deny"),
     # uncommitted work: stopped, and the marker asks the user
     ("git checkout -- src/pos/mrtk_ppp.c", "deny"),
     ("git checkout .", "deny"),
@@ -805,6 +1045,40 @@ SELFTEST = [
     ("caffeinate -i -s scripts/tools/run_exclusive.sh ctest --test-dir build -j16", None),
     ("env -u FOO scripts/tools/run_exclusive.sh ctest -j16", None),
     ("timeout -k 5 600 scripts/tools/run_exclusive.sh ctest -j16", None),
+    ("scripts/tools/run_exclusive.sh \\\n  ctest --test-dir build -j16", None),
+    ("for t in a b; do scripts/tools/run_exclusive.sh ctest -R $t; done", None),
+    ('for t in a b; do ctest -R "^$t\\$" --show-only=json-v1; done', None),
+    ("ctest --test-dir build --show-only=json-v1", None),
+    ("if git diff --quiet; then echo clean; fi", None),
+    ("for b in a b; do git branch -d $b; done", None),
+    (
+        "git commit -m 'fix: hook\n\nso that git reset --hard is refused\nand git push -f too'",
+        None,
+    ),
+    ('git commit -m "fix: hook\n\ngit reset --hard is refused"', None),
+    ("gh pr comment 1 --body 'Fixed.\ngit clean -fd is refused now.'", None),
+    ("claude -p 'do this:\n1. Bash: ctest -j4\n2. Bash: git push --no-verify'", None),
+    ("echo '$(git reset --hard)'", None),
+    ('gh pr comment 1 --body "Fixed: \\`git clean -fd\\` is refused"', None),
+    (
+        "git commit -m \"$(cat <<'EOF'\nfix: x\n\ngit reset --hard is refused\nEOF\n)\"",
+        None,
+    ),
+    ("echo $'it\\'s fine'; git status", None),
+    ("echo 'use `git reset --hard` with care'", None),
+    ('echo "status: [$(git -C "$W" status --short)]"', None),
+    ("git log --format='%h %s' # see git reset --hard", None),
+    ("git log origin/develop#x", None),
+    ("timeout 30 grep -n ctest CLAUDE.md", None),
+    ("caffeinate -i grep -c ctest build.log", None),
+    ("time git log --oneline -- ctest", None),
+    ("sudo -u git ls", None),
+    ("which git gh ctest", None),
+    ("ssh host git status", None),
+    ("gh pr list --search merge", None),
+    ("gh pr view 831 --json mergeable", None),
+    ("gh search prs merge --repo o/r", None),
+    ("gh api -X PUT repos/o/r/pulls/3/merge -X GET", None),
     # incomplete command lines: no rule applies, and none may raise (an
     # exception lets every command pass)
     ("git", None),
@@ -818,6 +1092,15 @@ SELFTEST = [
     ("gh api -X", None),
     ("xargs", None),
     ("xargs -n", None),
+    ("if", None),
+    ("then", None),
+    ("exec -a", None),
+    ('echo "$(', None),
+    ('echo "`', None),
+    ("echo 'a", None),
+    ("git push \\", None),
+    ("gh pr", None),
+    ("gh -R", None),
     ("git ls-files -z '*.c' | xargs -0 -r clang-format --dry-run --Werror", None),
 ]
 
