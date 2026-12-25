@@ -180,6 +180,36 @@ def short(arg, width=70):
     return arg if len(arg) <= width else arg[: width - 1] + "…"
 
 
+def common(a, b):
+    """Length of the common start of two strings."""
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+def pair(old, new, width=70, context=20):
+    """Two values as one-line texts that show where they differ.
+
+    Cutting each value after `width` characters hides a difference further
+    on: two long values would be printed alike.  Long values are cut around
+    the span that differs instead.
+    """
+    old, new = " ".join(old.split()), " ".join(new.split())
+    if len(old) <= width and len(new) <= width:
+        return old, new
+    head = common(old, new)
+    tail = common(old[head:][::-1], new[head:][::-1])
+    start = max(0, head - context)
+
+    def cut(text):
+        end = min(len(text), max(len(text) - tail + context, start + width))
+        end = min(end, start + 2 * width)
+        return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+    return cut(old), cut(new)
+
+
 def inside(old, new, context=24, limit=3):
     """Differences inside one long argument, as `before → after` word spans.
 
@@ -192,9 +222,8 @@ def inside(old, new, context=24, limit=3):
     spans = [op for op in opcodes if op[0] != "equal"]
     for _tag, i1, i2, j1, j2 in spans[:limit]:
         lead = " ".join(a[max(0, i1 - 3) : i1])[-context:]
-        was = " ".join(a[i1:i2]) or "(nothing)"
-        now = " ".join(b[j1:j2]) or "(nothing)"
-        out.append((f"after `{lead}`: " if lead else "") + f"`{short(was)}` → `{short(now)}`")
+        was, now = pair(" ".join(a[i1:i2]) or "(nothing)", " ".join(b[j1:j2]) or "(nothing)")
+        out.append((f"after `{lead}`: " if lead else "") + f"`{was}` → `{now}`")
     if len(spans) > limit:
         out.append(f"and {len(spans) - limit} more in the same argument")
     return out or ["white space only"]
@@ -222,7 +251,8 @@ def describe(old, new):
             for a, b in zip(old[i1:i2], new[j1:j2]):
                 out += inside(a, b) if a != b else []
         elif tag == "replace":
-            out.append(f"`{lead}{before}` → `{lead}{after}`")
+            was, now = pair(" ".join(old[i1:i2]), " ".join(new[j1:j2]))
+            out.append(f"`{lead}{was}` → `{lead}{now}`")
         elif tag == "delete":
             out.append(f"removed `{lead}{before}`")
         else:
@@ -240,8 +270,7 @@ def compare(base, head):
         diffs = describe(old_cmd, new_cmd)
         for key in sorted(set(old_props) | set(new_props)):
             if old_props.get(key) != new_props.get(key):
-                was = short(old_props.get(key, "(not set)"))
-                now = short(new_props.get(key, "(not set)"))
+                was, now = pair(old_props.get(key, "(not set)"), new_props.get(key, "(not set)"))
                 diffs.append(f"{key}: `{was}` → `{now}`")
         if diffs:
             changed.append((name, diffs))
@@ -297,6 +326,14 @@ def selftest():
         'set_tests_properties(expect PROPERTIES  PASS_REGULAR_EXPRESSION "all 12 passed")\n'
         'add_test(gone "@B@/t_gone" "--max-gap" "5")\n'
         'add_test(same "@B@/t_same" "a b" "c")\n'
+        'add_test(long "@B@/t_long" "--list" "'
+        + ",".join(f"G{n:02d}" for n in range(1, 33))
+        + ',E11"'
+        ' "--ref" "@S@/tests/data/a/very/long/directory/name/for/the/reference'
+        '/solution/of/run_021.pos")\n'
+        "set_tests_properties(long PROPERTIES  PASS_REGULAR_EXPRESSION"
+        ' "generated: 12 stations, 2880 epochs, 96 satellites, 0 skipped;'
+        ' wrote obs, nav, sp3 and clk; 31 arcs")\n'
         'add_test(near "@B@/t_near" "@N@/data")\n'
     )
     head = (
@@ -306,6 +343,9 @@ def selftest():
         .replace('add_test(gone "@B@/t_gone" "--max-gap" "5")\n', "")
         .replace('"--min-fix-rate" "95"', "")
         .replace('TIMEOUT "60"', 'TIMEOUT "600"')
+        .replace(",E11", ",E12")
+        .replace("run_021.pos", "run_022.pos")
+        .replace("; 31 arcs", "; 29 arcs")
         .replace('(slow PROPERTIES  LABELS "regression"', '(slow PROPERTIES  LABELS "realtime"')
         + 'add_test(new "@B@/t_new" "--tolerance" "9")\n'
     )
@@ -342,7 +382,7 @@ def selftest():
     text = report(old, new, removed, changed, added)
     got = dict(changed)
     checks = [
-        ("eight tests read", len(old) == 8),
+        ("nine tests read", len(old) == 9),
         (
             "paths normalised",
             old["run"][0][0] == "<build>/mrtk" and old["check"][0][0] == "<python>",
@@ -358,11 +398,20 @@ def selftest():
         ("exit status", status == [1, 0, 0, 2]),
         ("removed test", removed == ["gone"]),
         ("added test", added == ["new"]),
-        ("changed tests", sorted(got) == ["check", "expect", "inline", "slow"]),
+        ("changed tests", sorted(got) == ["check", "expect", "inline", "long", "slow"]),
         ("option named", "`--tolerance 0.020` → `--tolerance 0.050`" in got.get("check", [])),
         ("dropped option", "removed `--min-fix-rate 95`" in got.get("check", [])),
         ("property", any(d.startswith("PASS_REGULAR_EXPRESSION") for d in got.get("expect", []))),
         ("timeout is not a gate", "run" not in got),
+        ("end of a long argument", any("E11`" in d and "E12`" in d for d in got.get("long", []))),
+        (
+            "end of a long path",
+            any("run_021.pos`" in d and "run_022.pos`" in d for d in got.get("long", [])),
+        ),
+        (
+            "end of a long property",
+            any("31 arcs`" in d and "29 arcs`" in d for d in got.get("long", [])),
+        ),
         ("label", got.get("slow") == ["LABELS: `regression` → `realtime`"]),
         ("table row", "| `check` |" in text),
     ]
