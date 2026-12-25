@@ -117,6 +117,13 @@
   description: "Nice to have; no deadline"
 
 # -----------------------------------------------------------------------------
+# Sign-off — set on a pull request by a maintainer, read by CI
+# -----------------------------------------------------------------------------
+- name: "gate-change"
+  color: "d93f0b"
+  description: "A maintainer has read the changed test gates of this PR (repo-checks)"
+
+# -----------------------------------------------------------------------------
 # status:* — current state of the issue
 # -----------------------------------------------------------------------------
 - name: "status:needs-triage"

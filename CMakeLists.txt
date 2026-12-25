@@ -1389,6 +1389,15 @@ if(Python3_Interpreter_FOUND)
             $<TARGET_FILE:mrtk> ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
     set_tests_properties(rtkrcv_console PROPERTIES
         LABELS "utest" TIMEOUT 60 FIXTURES_REQUIRED regression_data)
+    # The two checks CI runs on a pull request without a build
+    # (.github/workflows/repo-checks.yaml) test themselves here.
+    add_test(NAME gate_diff_selftest
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tools/gate_diff.py --selftest)
+    add_test(NAME check_blob_size_selftest
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tools/check_blob_size.py
+            --selftest)
+    set_tests_properties(gate_diff_selftest check_blob_size_selftest
+        PROPERTIES LABELS "utest" TIMEOUT 60)
 endif()
 
 set(_COMPARE_POS      ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos.py)
