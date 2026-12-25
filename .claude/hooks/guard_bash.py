@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for the Bash tool: stop eight mistakes before they run.
+"""PreToolUse hook for the Bash tool: stop nine mistakes before they run.
 
 Reads the hook JSON on stdin and, when the command would
 
@@ -18,7 +18,11 @@ Reads the hook JSON on stdin and, when the command would
    request, edit, archive or delete a project item; or delete a release,
    delete or replace one of its files, or
 8. set the label `gate-change`, the maintainer's sign-off on changed test
-   gates,
+   gates, or
+9. publish, with a commit, a push or a gh command, text that matches the
+   local list of terms that stay out of public text
+   (`.claude/private-terms.local`, one regular expression a line; a clone
+   without that file has no item 9),
 
 answers with a "deny" decision and the reason, which the model sees. A
 command that carries the marker ``MRTK_GUARD_ASK=1`` gets "ask" instead: the
@@ -49,6 +53,20 @@ How far it reads. The hook has the text of the command and nothing else.
   or as the next word is not read as flags, and the `--no-` form of an
   option that makes a command harmless takes that reading back.
 
+Item 9 reads more than the command. For a commit: the message, the tracked
+files against HEAD and the files a `git add` of the same line brings in. For
+a push: the branch names and the commits the remote does not have yet. For
+gh: the words of the command and the files it takes a body from. It looks at
+added lines only, and it leaves alone a gh command that only reads (`gh pr
+view`, a GET) or that names another repository. A file name may hold a
+variable assigned on the same line (`S=/tmp/x; gh pr comment 1 -F $S/b.md`).
+What it cannot read stops the command, with the reason: a file named through
+a loop variable, a body from a pipe, text from `$(...)` other than a
+here-document of the line, more commits or files than it reads in its time
+(6 of the hook's 10 seconds). The index and the files are read before the
+command runs: what an earlier part of the same line changes (`sed -i ... &&
+git commit -a`) is seen at the push, not at the commit.
+
 Outside its reach is what the text does not show: `eval`, `env -S`, a
 variable or an alias that expands to a command, a script or a program that
 runs git itself, and a `gh api` request whose body or query is in a file
@@ -68,8 +86,11 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 ASK_MARKER = "MRTK_GUARD_ASK=1"
 SIGNOFF_LABEL = "gate-change"
@@ -174,6 +195,35 @@ REASON_GH_SIGNOFF = (
     "leave the label to the maintainer. Another label is added with `gh pr edit "
     "--add-label <name>`, where the hook can read the name."
 )
+# Item 9. The list is a local file: `.claude/*` is ignored, and so is this name.
+TERMS_FILE = os.path.join(".claude", "private-terms.local")
+# The hook has 10 seconds (.claude/settings.json); past them it is killed and
+# the command runs unchecked, so the scan gives up earlier and says so.
+SCAN_SECONDS = 6
+SCAN_FILE_BYTES = 1_000_000
+SCAN_MAX_FILES = 200
+SCAN_MAX_COMMITS = 200
+SCAN_BYTES = 20_000_000
+REASON_TERMS = (
+    "This would publish text that matches the local list of terms that stay out of public "
+    "text (" + TERMS_FILE + "): {hits}. Reword it and leave the term out."
+)
+REASON_TERMS_SCAN = (
+    "The check against the local list of terms that stay out of public text ("
+    + TERMS_FILE
+    + ") could not be done: {why}. Nothing says this command is free of them."
+)
+# Options of gh subcommands other than `api` that name a file with the text.
+GH_FILE_OPTS = {"-F", "--body-file", "--notes-file"}
+# gh commands that send no text of ours: whole groups, and the verbs that read.
+GH_READ_GROUPS = {"auth", "browse", "search", "status", "config", "completion", "help", "event"}
+GH_READ_VERBS = {"view", "list", "checks", "status", "diff", "download", "watch", "checkout"}
+# Stands in a word for the output of `$(...)` inside double quotes: one
+# character that no command line holds, so that item 9 can tell that part of
+# the word is not in the text. For every other rule it is a letter like any.
+SUBSTITUTED = "\ue000"
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 ESCAPE_HINT = (
     f" If this is a false positive, or the user has agreed to this command, prefix it "
     f"with `{ASK_MARKER}`: the user is then asked instead."
@@ -188,6 +238,8 @@ GH_REPO = (
     r"^(?:(?:https?://[^/]+(?:/api/v3)?)?/?(?:repos/[^/]+/[^/]+|repositories/[^/]+)"
     r"|[^?]*\$[^?]*)/"
 )
+# The repository an endpoint names, when it is written out.
+GH_REPO_NAMED = re.compile(r"^(?:https?://[^/]+(?:/api/v3)?)?/?repos/([^/]+/[^/]+)(?:/|$)")
 GH_MERGE_ENDPOINT = re.compile(GH_REPO + r"(?:pulls/[^/]+/merge|merges)$")
 GH_MERGE_MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "mergeBranch")
 # Options of `gh api` that take their value as the next word.
@@ -323,6 +375,46 @@ def strip_heredocs(text):
     return "\n".join(out)
 
 
+def heredoc_bodies(text):
+    """The here-document bodies of a command line: the data `strip_heredocs` removes."""
+    out = []
+    terminator = None
+    strip_tabs = False
+    for line in text.split("\n"):
+        if terminator is not None:
+            body = line.lstrip("\t") if strip_tabs else line
+            if body == terminator:
+                terminator = None
+            else:
+                out.append(line)
+            continue
+        m = re.search(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line)
+        if m:
+            strip_tabs = m.group(1) == "-"
+            terminator = m.group(3)
+    return "\n".join(out)
+
+
+def without_redirections(words):
+    """The words of a command without its redirections (`2>&1`, `> file`, `<< EOF`).
+
+    The words come apart at the operator (`2`, `>&`, `1`), so the operator
+    goes with the word after it and with a file descriptor number before it.
+    """
+    out = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif re.fullmatch(r"[<>&|-]*[<>][<>&|-]*", w):
+            if out and out[-1].isdigit() and len(out[-1]) < 3:
+                out.pop()
+            skip = True
+        else:
+            out.append(w)
+    return out
+
+
 def closing_paren(text, start):
     """Index of the `)` that closes the `(` in front of `start`, or len(text)."""
     depth = 1
@@ -380,13 +472,13 @@ def logical_lines(text):
             if ch == "$" and nxt == "(":
                 end = closing_paren(text, i + 2)
                 subs.append(text[i + 2 : end])
-                cur.append("x")
+                cur.append(SUBSTITUTED)
                 i = end + 1
             elif ch == "`":
                 end = text.find("`", i + 1)
                 end = len(text) if end < 0 else end
                 subs.append(text[i + 1 : end])
-                cur.append("x")
+                cur.append(SUBSTITUTED)
                 i = end + 1
             else:
                 cur.append(ch)
@@ -454,8 +546,10 @@ def simple_commands(text):
         if current:
             commands.append(current)
         for body in substitutions:
-            # It runs in its own process: scope it like a subshell.
-            commands.extend([["("], *simple_commands(body), [")"]])
+            # It runs in its own process: scope it like a subshell. The no-op
+            # in front keeps it apart from the last command of the line, which
+            # a `(` directly behind it would mark as holding a substitution.
+            commands.extend([[":"], ["("], *simple_commands(body), [")"]])
     return commands
 
 
@@ -936,11 +1030,435 @@ def check_gh(words):
     return findings
 
 
-def check_command(command, cwd=""):
-    """Return (decision, reason) for a Bash command, or None to let it pass."""
+class ScanError(Exception):
+    """The check against the local list of terms could not be done."""
+
+
+class TermScan:
+    """Item 9: look for the terms of the local list in what a command publishes.
+
+    A commit, a push and a gh command carry text to a public place. The text
+    is in the command, in a file the command names, in the changes about to
+    be committed or in the commits about to be pushed; the hook collects it
+    and searches it for the regular expressions of `TERMS_FILE`. Without that
+    file there is nothing to do. A list that cannot be read, or a scan that
+    fails, stops the command: silence there would read as "nothing found".
+    """
+
+    def __init__(self, command, fixed=None):
+        """Start a scan for one command line; `fixed` is a list that replaces the file."""
+        self.command = command
+        self.fixed = fixed
+        self.lists = {}
+        self.added = []
+        self.variables = {}
+        # True while the command looked at is followed by `$(...)` outside quotes.
+        self.follows = False
+        self.deadline = time.monotonic() + SCAN_SECONDS
+
+    def note(self, words):
+        """Remember the variables a simple command assigns (`S=/tmp/x`, `export S=...`)."""
+        for w in words:
+            found = ASSIGNMENT.match(w)
+            if found:
+                self.variables[found.group(1)] = self.expand(found.group(2))
+            elif w not in ("export", "local", "declare", "typeset", "readonly"):
+                break
+
+    def expand(self, text):
+        """`text` with the variables assigned earlier on the line filled in; others stay."""
+
+        def value(found):
+            return self.variables.get(found.group(1) or found.group(2), found.group(0))
+
+        return VARIABLE.sub(value, text)
+
+    def unseen(self, words, texts):
+        """Add what stands for a command substitution in `words`, or say it cannot be read.
+
+        `git commit -m "$(cat <<'EOF' ... EOF)"` takes its message from a
+        here-document of the line, which the hook can read. Any other
+        substitution (`--body "$(cat notes.md)"`) is text it does not have.
+        """
+        if not self.follows and not any(SUBSTITUTED in w for w in words):
+            return texts
+        bodies = heredoc_bodies(self.command)
+        if not bodies:
+            raise ScanError("part of the command comes from a command substitution")
+        return texts + [("a here-document of the command line", bodies)]
+
+    def must_exist(self, cwd):
+        """Refuse to guess when the directory of the command is not known."""
+        if cwd and not os.path.isdir(cwd):
+            # `cd "$dir" && git push`: the hook cannot tell which checkout.
+            raise ScanError(f"the directory {cwd} is not there to look at")
+
+    def tick(self):
+        """Stop the scan when its time is up."""
+        if time.monotonic() > self.deadline:
+            raise ScanError("the scan took too long")
+
+    def git_out(self, cwd, *args, may_fail=False):
+        """Standard output of `git <args>` run in cwd; None for a failure that `may_fail` allows."""
+        self.tick()
+        left = self.deadline - time.monotonic()
+        try:
+            done = subprocess.run(
+                ["git", *args], cwd=cwd or None, capture_output=True, timeout=left, check=False
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ScanError("the scan took too long") from exc
+        except OSError as exc:
+            raise ScanError(f"git {args[0]} did not run") from exc
+        if done.returncode != 0:
+            if may_fail:
+                return None
+            raise ScanError(f"git {args[0]} failed")
+        if len(done.stdout) > SCAN_BYTES:
+            raise ScanError(f"git {args[0]} gives more than {SCAN_BYTES // 1_000_000} MB to read")
+        return done.stdout.decode("utf-8", "replace")
+
+    def repo_dirs(self, cwd):
+        """The checkout cwd is in and the main checkout of its repository, or None."""
+        if cwd and not os.path.isdir(cwd):
+            return None
+        out = self.git_out(cwd, "rev-parse", "--show-toplevel", "--git-common-dir", may_fail=True)
+        if out is None:
+            return None
+        top, common = out.split("\n")[:2]
+        common = os.path.abspath(os.path.join(cwd or ".", common))
+        return top, os.path.dirname(common)
+
+    def terms(self, cwd):
+        """The compiled list for the repository of cwd: [(line number, pattern)]."""
+        if self.fixed is not None:
+            return self.fixed
+        # A command outside any repository (`cd /tmp && gh issue comment ...`)
+        # is checked with the list of the project the session runs in. Inside
+        # another repository its own list counts, and it may have none.
+        dirs = self.repo_dirs(cwd) or self.repo_dirs(os.environ.get("CLAUDE_PROJECT_DIR") or "")
+        if not dirs:
+            return []
+        # A worktree has no local files: the list lives in the main checkout.
+        path = next(
+            (p for p in (os.path.join(d, TERMS_FILE) for d in dirs) if os.path.isfile(p)), ""
+        )
+        if path not in self.lists:
+            self.lists[path] = load_terms(path) if path else []
+        return self.lists[path]
+
+    def read(self, cwd, name):
+        """Text of a file the command names, or None when it is not there (yet)."""
+        if name in ("", "-"):
+            return None
+        name = self.expand(name)
+        if "$" in name or "`" in name:
+            # A loop variable, a command substitution: which file is not known.
+            raise ScanError(f"the file name {name} holds a variable the hook cannot resolve")
+        self.tick()
+        try:
+            with open(os.path.join(cwd or ".", os.path.expanduser(name)), "rb") as fh:
+                return fh.read(SCAN_FILE_BYTES).decode("utf-8", "replace")
+        except OSError:
+            return None
+
+    def named_files(self, cwd, names):
+        """Texts of the files a command reads its message or body from.
+
+        A file that is not there is written by the same command line
+        (`cat > f <<EOF ...; gh pr create -F f`), and `-` is its standard
+        input: then the here-documents of the line are the text to look at.
+        Without one the text is not in the command (`... | gh pr comment -F -`)
+        and the hook says so; the rest of the line (`cd /home/me/...`) is not
+        what goes out, and is not searched in its place.
+        """
+        texts = []
+        for name in names:
+            text = self.read(cwd, name)
+            if text is not None:
+                texts.append((f"file {name}", text))
+            elif heredoc_bodies(self.command):
+                texts.append(("a here-document of the command line", heredoc_bodies(self.command)))
+            else:
+                source = "standard input" if name in ("", "-") else f"the file {name}"
+                raise ScanError(f"{source} is not there to read")
+        return texts
+
+    def commit_texts(self, args, cwd):
+        """What `git commit <args>` would record: message, changes, new files."""
+        self.must_exist(cwd)
+        texts = [("the commit command", " ".join(args))]
+        texts += self.named_files(cwd, commit_message_files(args))
+        # The index is not final when the hook runs (`git add f && git commit`),
+        # so the changes are the tracked files against HEAD, staged or not.
+        opts = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv")
+        diff = self.git_out(cwd, "diff", "HEAD", *opts, may_fail=True)
+        if diff is None:  # no commit yet
+            diff = self.git_out(cwd, "diff", "--cached", *opts)
+        texts.append(("the uncommitted changes", added_lines(diff)))
+        # Files that `git add` of the same command line brings in for the first time.
+        for where, add_args in self.added:
+            longs, shorts, positional, paths = option_sets(add_args)
+            specs = positional + (paths or [])
+            if "u" in shorts or "--update" in longs:
+                continue
+            if not specs and "A" not in shorts and not any(abbrev(o, "--all") for o in longs):
+                continue
+            listed = self.git_out(where, "ls-files", "-o", "--exclude-standard", "-z", "--", *specs)
+            names = [n for n in listed.split("\0") if n]
+            if len(names) > SCAN_MAX_FILES:
+                raise ScanError(f"{len(names)} untracked files would be added")
+            for name in names:
+                texts.append((f"new file {name}", name + "\n" + (self.read(where, name) or "")))
+        return self.unseen(args, texts)
+
+    def push_texts(self, args, cwd):
+        """What `git push <args>` would publish: ref names and the new commits."""
+        longs, shorts, positional, paths = option_sets(args, *GIT_VALUE_OPTS["push"])
+        if "n" in shorts or any(abbrev(o, "--dry-run") for o in longs):
+            return []
+        self.must_exist(cwd)
+        words = positional + (paths or [])
+        # Without a refspec the current branch goes out, under its own name.
+        names = words if len(words) > 1 else [current_branch(cwd)]
+        texts = [("the push command", " ".join(names))]
+        if "d" in shorts or any(abbrev(o, "--delete") for o in longs):
+            return texts
+        revs = []
+        for ref in words[1:]:
+            source = ref.lstrip("+").split(":")[0]
+            if source and source != "tag":
+                name = source + "^{commit}"
+                if self.git_out(cwd, "rev-parse", "--quiet", "--verify", name, may_fail=True):
+                    revs.append(source)
+        if any(abbrev(o, "--all", "--branches", "--mirror") for o in longs):
+            revs.append("--branches")
+        if any(abbrev(o, "--tags", "--mirror", "--follow-tags") for o in longs):
+            revs.append("--tags")
+        revs = revs or ["HEAD"]
+        # New is what the remote does not have: not reachable from its branches
+        # as this checkout last saw them. Commits merged in from there are old.
+        # A URL in place of a remote name counts against every remote.
+        remotes = self.git_out(cwd, "remote").split()
+        seen = f"--remotes={words[0]}" if words and words[0] in remotes else "--remotes"
+        count = int(self.git_out(cwd, "rev-list", "--count", *revs, "--not", seen) or 0)
+        if count > SCAN_MAX_COMMITS:
+            raise ScanError(f"{count} commits would be pushed, too many to read")
+        log = self.git_out(
+            cwd,
+            "log",
+            "--format=%x00%h%n%B%x01",
+            "-p",
+            "-U0",
+            "--cc",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            *revs,
+            "--not",
+            seen,
+        )
+        for chunk in log.split("\0")[1:]:
+            head, _, patch = chunk.partition("\x01")
+            commit, _, message = head.partition("\n")
+            texts.append((f"commit {commit}", message + "\n" + added_lines(patch)))
+        return texts
+
+    def gh_texts(self, words, cwd):
+        """What a gh command sends: its words, and the files it reads a body from."""
+        self.must_exist(cwd)
+        args = words[1:]
+        here = origin_slug(self, cwd)
+        named = [repo_slug(v) for v in option_values(args, "--repo", "-R")]
+        files = []
+        inline = []
+        if gh_runs(words, "api"):
+            _, paths, fields = gh_api_request(words)
+            named += [m.group(1).lower() for m in map(GH_REPO_NAMED.match, paths) if m]
+            for field in fields:
+                key, _, value = field.partition("=")
+                if value.startswith("@"):
+                    # The value is read from that file; its name is not sent.
+                    files.append(value[1:])
+                    inline.append(key)
+                else:
+                    inline.append(field)
+            inline += paths
+            files += [a for a in raw_option_values(args, "--input")]
+        else:
+            value_of = ""
+            for a in args:
+                if value_of:
+                    (files if value_of in GH_FILE_OPTS else inline).append(a)
+                    value_of = ""
+                elif a in GH_FILE_OPTS or a in ("-R", "--repo"):
+                    value_of = a
+                elif a.startswith(("--body-file=", "--notes-file=")):
+                    files.append(a.split("=", 1)[1])
+                elif a.startswith("-F") and len(a) > 2:
+                    files.append(a[2:])
+                else:
+                    inline.append(a)
+        # Another repository has its own rules. When every repository the
+        # command names is written out (no placeholder, no variable) and none
+        # is this one, the text does not go here.
+        written = [n for n in named if not re.search(r"[{$:]", n)]
+        if here and named and len(written) == len(named) and here not in written:
+            return []
+        texts = [("the gh command", " ".join(inline))] + self.named_files(cwd, files)
+        return self.unseen(words, texts)
+
+    def findings(self, cwd, collect):
+        """Findings for the texts `collect()` returns: a list of (reason, escapable)."""
+        try:
+            terms = self.terms(cwd)
+            if not terms:
+                return []
+            hits = []
+            for label, text in collect():
+                for line, pattern in terms:
+                    self.tick()
+                    found = pattern.search(text)
+                    if found:
+                        hits.append(f"{label}: '{found.group(0)}' (line {line} of the list)")
+        except ScanError as exc:
+            return [(REASON_TERMS_SCAN.format(why=exc), True)]
+        if not hits:
+            return []
+        shown = "; ".join(hits[:5]) + (f"; and {len(hits) - 5} more" if len(hits) > 5 else "")
+        return [(REASON_TERMS.format(hits=shown), True)]
+
+    def git(self, words, cwd):
+        """Findings of a git command line."""
+        words = [self.expand(w) for w in without_redirections(words)]
+        sub, args, _, where = git_subcommand(words, cwd)
+        if sub == "add":
+            self.added.append((where, args))
+        if sub == "commit":
+            return self.findings(where, lambda: self.commit_texts(args, where))
+        if sub == "push":
+            return self.findings(where, lambda: self.push_texts(args, where))
+        return []
+
+    def gh(self, words, cwd):
+        """Findings of a gh command line."""
+        words = [self.expand(w) for w in without_redirections(words)]
+        if not gh_sends_text(words):
+            return []
+        return self.findings(cwd, lambda: self.gh_texts(words, cwd))
+
+
+def raw_option_values(args, flag):
+    """Values of the option `flag` as written: attached with `=` or the next word."""
+    values = []
+    for i, a in enumerate(args):
+        if a == flag and i + 1 < len(args):
+            values.append(args[i + 1])
+        elif a.startswith(flag + "="):
+            values.append(a[len(flag) + 1 :])
+    return values
+
+
+def gh_sends_text(words):
+    """False for a gh command line that only reads (`gh pr view`, a GET through `gh api`).
+
+    The hook has no table of what every gh command sends, so the ones that
+    read are listed and every other one is searched.
+    """
+    if gh_runs(words, "api"):
+        return gh_api_request(words)[0] != "GET"
+    names = []
+    value_of = False
+    for w in words[1:]:
+        if value_of:
+            value_of = False
+        elif w in ("-R", "--repo"):
+            value_of = True
+        elif not w.startswith("-"):
+            names.append(w)
+    return not (
+        names[:1] and names[0] in GH_READ_GROUPS or names[1:2] and names[1] in GH_READ_VERBS
+    )
+
+
+def load_terms(path):
+    """Read the list: one regular expression a line, case ignored, `#` starts a comment line."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except (OSError, UnicodeError) as exc:
+        raise ScanError(f"{path} cannot be read") from exc
+    terms = []
+    for number, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            pattern = re.compile(line, re.IGNORECASE)
+        except re.error as exc:
+            raise ScanError(f"line {number} of {path} is not a regular expression") from exc
+        if pattern.search(""):
+            raise ScanError(f"line {number} of {path} matches the empty text")
+        terms.append((number, pattern))
+    return terms
+
+
+def added_lines(diff):
+    """The lines a diff adds, file names included; ` +` is a merge's combined diff."""
+    return "\n".join(ln for ln in diff.split("\n") if ln[:1] == "+" or ln[:2] == " +")
+
+
+def commit_message_files(args):
+    """Files `git commit` reads its message from (-F, --file, in a cluster too)."""
+    files = []
+    skip = False
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if skip:
+            skip = False
+        elif a == "--":
+            break
+        elif abbrev(a, "--file"):
+            files.append(a.split("=", 1)[1] if "=" in a else nxt)
+            skip = "=" not in a
+        elif takes_next_word(a, COMMIT_LONG_VALUE_OPTS):
+            skip = True
+        elif a.startswith("-") and not a.startswith("--"):
+            for pos, letter in enumerate(a[1:], start=1):
+                if letter in COMMIT_VALUE_FLAGS:
+                    last = pos == len(a) - 1
+                    if letter == "F":
+                        files.append(nxt if last else a[pos + 1 :])
+                    skip = last and letter in COMMIT_NEXT_WORD_FLAGS
+                    break
+    return files
+
+
+def repo_slug(text):
+    """`owner/repo` in lower case from a repository name, a host path or a URL."""
+    parts = [p for p in re.split(r"[/:]", text.strip().lower()) if p]
+    if len(parts) < 2:
+        return text.strip().lower()
+    return parts[-2] + "/" + (parts[-1][:-4] if parts[-1].endswith(".git") else parts[-1])
+
+
+def origin_slug(scan, cwd):
+    """`owner/repo` of the remote origin, or '' when it cannot be told."""
+    url = scan.git_out(cwd, "remote", "get-url", "origin", may_fail=True)
+    return repo_slug(url) if url else ""
+
+
+def check_command(command, cwd="", terms=None):
+    """Return (decision, reason) for a Bash command, or None to let it pass.
+
+    `terms` replaces the local list of terms (item 9): the self-test gives its own.
+    """
     findings = []
+    scan = TermScan(command, terms)
     saved = []
-    for words in expand_nested(simple_commands(command)):
+    commands = list(expand_nested(simple_commands(command)))
+    for index, words in enumerate(commands):
+        scan.follows = commands[index + 1 : index + 2] == [["("]]
         if words == ["("]:
             saved.append(cwd)
             continue
@@ -948,17 +1466,20 @@ def check_command(command, cwd=""):
             if saved:
                 cwd = saved.pop()
             continue
+        scan.note(words)
         for w in candidates(words):
             prog = os.path.basename(w[0])
             if prog == "cd" and len(w) > 1:
                 # Later commands of the line run there (`cd other && git push`).
-                cwd = os.path.join(cwd or ".", os.path.expanduser(w[1]))
+                cwd = os.path.join(cwd or ".", os.path.expanduser(scan.expand(w[1])))
             elif prog == "ctest" and not any(a.split("=", 1)[0] in CTEST_READ_ONLY for a in w[1:]):
                 findings.append((REASON_CTEST, True))
             elif prog == "git":
                 findings.extend(check_git(w, cwd))
+                findings.extend(scan.git(w, cwd))
             elif prog == "gh":
                 findings.extend(check_gh(w))
+                findings.extend(scan.gh(w, cwd))
     if not findings:
         return None
     reason = " ".join(dict.fromkeys(r for r, _ in findings))
@@ -1556,16 +2077,291 @@ SELFTEST = [
 ]
 
 
+def selftest_terms():
+    """Check item 9 in repositories built for the purpose; return (rows, failed).
+
+    The list holds made-up terms, and the real one is never read: the rows
+    give the same result on every machine.
+    """
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@example.invalid",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@example.invalid",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+    results = []
+
+    def git(where, *args):
+        subprocess.run(["git", "-C", where, *args], env=env, check=True, capture_output=True)
+
+    def write(where, name, text):
+        path = os.path.join(where, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def commit(where, name, text, message):
+        write(where, name, text)
+        git(where, "add", name)
+        git(where, "commit", "-q", "-m", message)
+
+    def expect(want, command, where, has=""):
+        got = check_command(command, where)
+        decision = got[0] if got else None
+        ok = decision == want and (not has or has in got[1])
+        results.append(ok)
+        shown = command.replace(tmp, "<tmp>")
+        print(
+            f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(want):5})  [terms] {shown!r}"
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        main, tree, other = (os.path.join(tmp, d) for d in ("main", "tree", "other"))
+        listed = os.path.join(".claude", "private-terms.local")
+        for repo in (main, other):
+            os.makedirs(repo)
+            git(repo, "init", "-q")
+            git(repo, "symbolic-ref", "HEAD", "refs/heads/develop")
+            write(repo, ".git/info/exclude", ".claude/\n")
+            commit(repo, "a.txt", "plain\n", "base")
+        write(main, listed, "# made-up terms\n\\bzebrafinch\\b\nQ-[0-9]{2}\\b\n")
+        commit(main, "old.txt", "the zebrafinch was here before\nkept\n", "published earlier")
+        git(tmp, "init", "-q", "--bare", "remote.git")
+        git(main, "remote", "add", "origin", os.path.join(tmp, "remote.git"))
+        git(main, "push", "-q", "origin", "develop")
+        git(main, "remote", "set-url", "origin", "https://github.com/o/r.git")
+        os.environ["CLAUDE_PROJECT_DIR"] = main
+
+        # the commit message
+        expect(None, "git commit -m 'fix the parser'", main)
+        expect(
+            "deny",
+            "git commit -m 'port from zebrafinch'",
+            main,
+            "'zebrafinch' (line 2 of the list)",
+        )
+        expect("ask", "MRTK_GUARD_ASK=1 git commit -m 'port from zebrafinch'", main)
+        expect("deny", "git commit -m 'Port from ZebraFinch'", main)
+        expect("deny", "git commit -am'as decided in Q-12'", main, "'Q-12' (line 3 of the list)")
+        expect(None, "git commit -m 'zebrafinches, Q-1 and Q-x'", main)
+        write(main, "msg.txt", "subject\n\nabout zebrafinch\n")
+        write(main, "clean.txt", "subject\n\nabout the parser\n")
+        expect("deny", "git commit -F msg.txt", main, "file msg.txt")
+        expect("deny", "git commit -aF msg.txt", main)
+        expect("deny", "git commit --file=msg.txt", main)
+        expect("deny", "git commit -q --file msg.txt", main)
+        expect(None, "git commit -F clean.txt", main)
+        expect(
+            "deny", "cat > later.txt <<'EOF'\nabout zebrafinch\nEOF\ngit commit -F later.txt", main
+        )
+        expect("deny", "git commit -F - <<'EOF'\nabout zebrafinch\nEOF", main, "a here-document")
+        expect(None, f"cd {tmp}/main && git commit -q -F - <<'EOF' 2>&1 | tail -1\nclean\nEOF", tmp)
+        expect(
+            "deny", "echo 'about the parser' | git commit -F -", main, "standard input is not there"
+        )
+        expect(
+            "deny",
+            "python3 gen.py > made.txt && git commit -F made.txt",
+            main,
+            "made.txt is not there",
+        )
+        expect(
+            None, "cat > later.txt <<'EOF'\nabout the parser\nEOF\ngit commit -F later.txt", main
+        )
+        # the changes: tracked files against HEAD, and files `git add` brings in
+        write(main, "a.txt", "plain\nzebrafinch\n")
+        expect("deny", "git add a.txt && git commit -m ok", main, "the uncommitted changes")
+        expect("deny", "git commit -am ok", main)
+        write(main, "a.txt", "plain\n")
+        write(main, "old.txt", "kept\n")
+        expect(None, "git commit -am 'a line with the term goes away'", main)
+        write(main, "old.txt", "the zebrafinch was here before\nkept\n")
+        write(main, "new.txt", "zebrafinch\n")
+        expect(None, "git commit -m ok", main)
+        expect(None, "git add a.txt && git commit -m ok", main)
+        expect("deny", "git add new.txt && git commit -m ok", main, "new file new.txt")
+        expect("deny", "git add -A && git commit -m ok", main)
+        expect("deny", "git add . && git commit -m ok", main)
+        expect(None, "git add -u && git commit -m ok", main)
+        os.remove(os.path.join(main, "new.txt"))
+        write(main, "zebrafinch/notes.txt", "plain\n")
+        expect(
+            "deny", "git add zebrafinch && git commit -m ok", main, "new file zebrafinch/notes.txt"
+        )
+        os.remove(os.path.join(main, "zebrafinch/notes.txt"))
+        # where the command runs
+        git(main, "worktree", "add", "-q", tree, "-b", "feat/tree")
+        expect("deny", f"git -C {main} commit -m zebrafinch", tmp)
+        expect("deny", f"cd {main} && git commit -m zebrafinch", tmp)
+        expect("deny", "git commit -m zebrafinch", tree)
+        expect(None, "git commit -m zebrafinch", other)
+        expect(None, f"cd {other} && git commit -m zebrafinch", main)
+        expect("deny", "gh issue comment 1 --body zebrafinch", tmp)
+        expect("deny", f'W={main}; cd "$W" && git commit -m zebrafinch', tmp, "the commit command")
+        expect(None, f'W={main}; cd "$W" && git commit -m ok', tmp)
+        expect("deny", 'cd "$elsewhere" && git commit -m ok', main, "could not be done")
+        expect(None, 'cd "$elsewhere" && gh pr view 1', main)
+        expect("ask", 'MRTK_GUARD_ASK=1 cd "$elsewhere" && git commit -m ok', main)
+        expect(None, 'cd "$elsewhere" && git status', main)
+        # a push: the commits the remote does not have
+        for branch, name, text, message in (
+            ("b-clean", "c.txt", "plain\n", "a clean commit"),
+            ("b-message", "c.txt", "plain\n", "ported from zebrafinch"),
+            ("b-content", "d.txt", "zebrafinch\n", "a clean message"),
+            ("b-name", "zebrafinch.txt", "plain\n", "a clean message"),
+            ("zebrafinch-b", "c.txt", "plain\n", "a clean commit"),
+        ):
+            git(main, "checkout", "-q", "-b", branch, "develop")
+            commit(main, name, text, message)
+        expect(None, "git push -u origin b-clean", main)
+        expect("deny", "git push -u origin b-message", main, "commit ")
+        expect("ask", "MRTK_GUARD_ASK=1 git push -u origin b-message", main)
+        expect("deny", "git push origin b-content", main)
+        expect("deny", "git push origin b-name", main)
+        expect("deny", "git push origin zebrafinch-b", main, "the push command")
+        expect("deny", "git push origin b-clean:refs/heads/zebrafinch", main)
+        expect("deny", "git push origin b-clean b-content", main)
+        expect("deny", "git push --all origin", main)
+        expect(None, "git push --dry-run origin b-message", main)
+        expect(None, "git push origin develop", main)
+        expect("deny", "git push", main)  # HEAD is zebrafinch-b
+        expect("deny", "git push 2>&1 | tail -1", main)
+        git(main, "checkout", "-q", "b-message")
+        expect("deny", "git push", main)
+        expect("deny", "git push origin HEAD", main)
+        git(main, "checkout", "-q", "b-clean")
+        expect(None, "git push", main)
+        expect(None, "git push 2>&1 | tail -1", main)
+        expect(None, "git push -u origin b-clean > push.log 2>&1", main)
+        expect(None, f"git push {tmp}/remote.git b-clean", main)
+        expect("deny", f"git push {tmp}/remote.git b-message", main)
+        expect(None, "git push origin HEAD:refs/heads/b-clean", main)
+        # a commit with the term that the remote has already is not new
+        git(main, "update-ref", "refs/remotes/origin/b-content", "b-content")
+        git(main, "merge", "-q", "--no-ff", "-m", "merge the other branch", "b-content")
+        expect(None, "git push origin b-clean", main)
+        commit(main, "e.txt", "plain\n", "a clean commit on top")
+        expect(None, "git push origin b-clean", main)
+        # gh: the words of the command and the files it reads
+        write(main, "body.md", "about zebrafinch\n")
+        write(main, "zebrafinch/clean.md", "about the parser\n")
+        expect("deny", "gh pr create --title T --body 'about zebrafinch'", main, "the gh command")
+        expect("deny", "gh pr create --title 'zebrafinch support' --body-file clean.txt", main)
+        expect("deny", "gh pr create --title T --body-file body.md", main, "file body.md")
+        expect("deny", "gh pr comment 1 -F body.md", main)
+        expect("deny", "gh pr comment 1 -Fbody.md", main)
+        expect("deny", "gh release create v1 --notes-file=body.md", main)
+        expect(None, "gh pr comment 1 -F clean.txt", main)
+        expect(None, "gh pr comment 1 -F zebrafinch/clean.md", main)
+        expect("deny", "gh pr comment 1 -F - <<'EOF'\nabout zebrafinch\nEOF", main)
+        expect("deny", "gh issue comment 1 -R o/r --body zebrafinch", main)
+        expect("deny", "gh issue comment 1 --repo github.com/O/R --body zebrafinch", main)
+        expect(None, "gh issue comment 1 -R o/private --body zebrafinch", main)
+        expect("deny", "gh api repos/o/r/issues/1/comments -f body='about zebrafinch'", main)
+        expect("deny", "gh api repos/{owner}/{repo}/issues/1/comments -F body=@body.md", main)
+        expect("deny", "gh api repos/o/r/issues/1/comments --input body.md", main)
+        expect(None, "gh api repos/o/private/issues/1/comments -f body='about zebrafinch'", main)
+        expect(None, "gh api repos/o/r/issues/1/comments -F body=@clean.txt", main)
+        expect(None, "gh pr view 1 --json body", main)
+        # a file named through a variable of the same line
+        expect("deny", f"S={main}; gh pr comment 1 -F $S/body.md", tmp, "file ")
+        expect("deny", f"export S={main}\ngit -C $S commit -F ${{S}}/msg.txt", tmp, "file ")
+        expect(None, f'cd {main} && S={main} && gh pr comment 1 -F "$S/clean.txt"', tmp)
+        expect("deny", f"S={main}; T=$S/zebrafinch; gh pr comment 1 -F $T/clean.md --body $T", tmp)
+        expect(None, f"S={main}; T=$S/zebrafinch; gh pr comment 1 -F $T/clean.md", tmp)
+        expect("deny", "MSG='about zebrafinch'; gh pr comment 1 --body \"$MSG\"", main)
+        loop = "for f in body clean; do gh pr comment 1 -F $f.md; done"
+        expect("deny", loop, main, "cannot resolve")
+        expect("ask", "MRTK_GUARD_ASK=1 " + loop, main)
+        # text that a command substitution brings in
+        expect("deny", "gh pr comment 1 -F $(mktemp)", main, "command substitution")
+        expect("deny", 'gh pr comment 1 --body "$(cat body.md)"', main, "command substitution")
+        expect("deny", 'git commit -m "$(cat msg.txt)"', main, "command substitution")
+        expect("ask", 'MRTK_GUARD_ASK=1 git commit -m "$(cat msg.txt)"', main)
+        expect(
+            "deny",
+            "git commit -m \"$(cat <<'EOF'\nabout zebrafinch\nEOF\n)\"",
+            main,
+            "here-document",
+        )
+        expect(None, "git commit -m \"$(cat <<'EOF'\nfix the parser\nEOF\n)\"", main)
+        expect(None, 'git commit -m ok && echo "$(git log -1 --format=%s)"', main)
+        expect(None, 'echo "$(date)"; gh pr comment 1 --body ok', main)
+        expect(None, 'gh pr view "$(cat number.txt)"', main)
+        # the path of a field's file is not sent, the file is read
+        expect(None, "gh api repos/o/r/issues/1/comments -F body=@zebrafinch/clean.md", main)
+        expect("deny", "gh api repos/o/r/issues/1/comments -F zebrafinch=@clean.txt", main)
+        expect("deny", "gh api repos/o/r/issues/1/comments --input=body.md", main)
+        # commands that only read are not searched
+        expect(None, "gh pr list --search zebrafinch", main)
+        expect(None, "gh search issues zebrafinch", main)
+        expect(None, "gh -R o/r issue view 12 --comments | grep zebrafinch", main)
+        expect(None, "gh api repos/o/r/contents/zebrafinch.txt", main)
+        expect(None, "gh api -X GET search/issues -f q=zebrafinch", main)
+        expect(
+            "deny",
+            "gh api graphql -f query='mutation { addComment(input: {body: \"zebrafinch\"}) }'",
+            main,
+        )
+        expect("deny", "gh label create zebrafinch", main)
+        expect("deny", "gh issue edit 1 --title 'zebrafinch support'", main)
+        expect("ask", "MRTK_GUARD_ASK=1 gh pr create --title T --body 'about zebrafinch'", main)
+        # with another finding: the refused one still decides
+        expect("deny", "MRTK_GUARD_ASK=1 git push --force origin b-message", main)
+        # the limits of the scan: past them the command is stopped, not waved through
+        limits = {
+            name: globals()[name] for name in ("SCAN_SECONDS", "SCAN_MAX_COMMITS", "SCAN_BYTES")
+        }
+        globals()["SCAN_SECONDS"] = -1
+        expect("deny", "git commit -m ok", main, "took too long")
+        expect("ask", "MRTK_GUARD_ASK=1 gh pr comment 1 --body ok", main)
+        expect(None, "gh pr view 1", main)
+        globals().update(limits, SCAN_MAX_COMMITS=0)
+        expect("deny", "git push origin b-message", main, "too many to read")
+        expect(None, "git push origin develop", main)
+        globals().update(limits, SCAN_BYTES=10)
+        expect("deny", "git push origin b-message", main, "MB to read")
+        globals().update(limits)
+        for number in range(SCAN_MAX_FILES + 1):
+            write(main, f"many/{number}.txt", "plain\n")
+        expect("deny", "git add many && git commit -m ok", main, "untracked files would be added")
+        expect(None, "git add many/1.txt && git commit -m ok", main)
+        shutil.rmtree(os.path.join(main, "many"))
+        # a list that cannot be used stops what it would have checked, and nothing else
+        write(main, listed, "zebrafinch\n(unclosed\n")
+        expect("deny", "git commit -m ok", main, "line 2 of")
+        expect("ask", "MRTK_GUARD_ASK=1 git commit -m ok", main)
+        expect("deny", "gh pr comment 1 --body ok", tree)
+        expect(None, "git status", main)
+        expect(None, "git commit -m ok", other)
+        write(main, listed, "x*\n")
+        expect("deny", "git push origin b-clean", main, "matches the empty text")
+        write(main, listed, "# nothing listed\n\n")
+        expect(None, "git commit -m zebrafinch", main)
+        os.remove(os.path.join(main, listed))
+        expect(None, "git commit -m zebrafinch", main)
+        expect(None, "git push origin b-message", main)
+        expect(None, "gh pr create --title T --body 'about zebrafinch'", main)
+    return len(results), results.count(False)
+
+
 def selftest():
-    """Check every SELFTEST row; return the process exit status."""
+    """Check every SELFTEST row and the rows of item 9; return the process exit status."""
     failed = 0
     for command, expected in SELFTEST:
-        got = check_command(command)
+        got = check_command(command, terms=())
         decision = got[0] if got else None
         ok = decision == expected
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {command!r}")
-    print(f"{len(SELFTEST) - failed}/{len(SELFTEST)} passed")
+    rows, bad = selftest_terms()
+    total = len(SELFTEST) + rows
+    failed += bad
+    print(f"{total - failed}/{total} passed")
     return 1 if failed else 0
 
 
