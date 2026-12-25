@@ -25,6 +25,8 @@ Contributions that materially change the mathematics of positioning
 algorithms are welcome but require regression evidence — see
 [Positioning-regression guard](#positioning-regression-guard) below.
 
+The observation simulator `mrtk sim` gets no further builtin error models: a new error is given to it as an external input ([Simulation Input §1.5](docs/reference/sim-input.md#15-components-and-builtin-models)).
+
 ---
 
 ## Reporting issues
@@ -133,6 +135,10 @@ scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16
 A new `git worktree` has no Python environment for the test scripts.
 `scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
 checks the pinned formatter versions.
+
+#### Tests of the simulator
+
+The tests of `mrtk sim` are in `tests/cmake/sim_tests.cmake` and have the label `sim`: `ctest -L sim` runs them alone, `ctest -LE sim` everything else. `-DMRTK_BUILD_SIM=OFF` leaves the simulator and its tests out of the build. No other test may need the simulator (CI job `test-no-sim`).
 
 #### Sanitizer and coverage builds
 

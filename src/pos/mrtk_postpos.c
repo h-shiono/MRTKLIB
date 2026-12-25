@@ -1927,7 +1927,9 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
         reppath(fopt->dcb, path, ts, "", "");
         readdcb(path, &navs, stas);
     }
-    /* set antenna paramters */
+    /* set antenna paramters. Single mode loads no antenna file: satant is set all
+     * the same, so that rtkpos() reports the satellites used without an offset. */
+    navs.satant = *fopt->satantp != '\0';
     if (popt_.mode != PMODE_SINGLE) {
         setpcv(obss.n > 0 ? obss.data[0].time : timeget(), &popt_, &navs, &pcvss, &pcvsr, stas);
     }

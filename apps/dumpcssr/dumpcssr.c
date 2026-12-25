@@ -43,6 +43,7 @@
 #include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_coords.h"
 #include "mrtklib/mrtk_foundation.h"
+#include "mrtklib/mrtk_has.h"
 #include "mrtklib/mrtk_mat.h"
 #include "mrtklib/mrtk_nav.h"
 #include "mrtklib/mrtk_obs.h"
@@ -120,24 +121,33 @@ static FILE* open_l6(char** infile, int n) {
 
 /* long-option aliases */
 static const mrtk_optmap_t opt_aliases[] = {
-    {"--output", "-o"},  {"--start", "-ts"},    {"--end", "-te"}, {"--trace", "-x"},
-    {"--grid", "-grid"}, {"--parse", "-parse"}, {NULL, NULL},
+    {"--output", "-o"},  {"--start", "-ts"},    {"--end", "-te"},          {"--trace", "-x"},
+    {"--grid", "-grid"}, {"--parse", "-parse"}, {"--has-bnc", "-has-bnc"}, {"--mountpoint", "-mountpoint"},
+    {NULL, NULL},
 };
 
 /* print usage ---------------------------------------------------------------*/
 static const char* usage_lines[] = {
-    "mrtk dump: dump CSSR (CLAS L6D) to CSV (dumpcssr)",
+    "mrtk dump: dump CSSR (CLAS L6D) to CSV (dumpcssr), or Galileo HAS to BNC SSR text",
     "",
     "Usage: mrtk dump [OPTIONS] L6FILE [NAVFILE...]",
+    "       mrtk dump --has-bnc [OPTIONS] HASFILE",
     "",
     "  Decodes a QZSS CSSR (CLAS L6D) archive file and dumps human-readable",
     "  correction records (per epoch / per satellite) to CSV.",
+    "",
+    "  With --has-bnc, decodes a Galileo HAS page file (.has, from mrtk l6extract)",
+    "  and writes each message once as BNC broadcast-correction text (ORBIT, CLOCK,",
+    "  CODE_BIAS, PHASE_BIAS blocks), with the HAS validity interval index in the",
+    "  update-interval field.",
     "",
     "Options:",
     "  -ts, --start Y/M/D H:M:S   Start time (GPST)",
     "  -te, --end   Y/M/D H:M:S   End time   (GPST)",
     "  -grid, --grid FILE         CLAS grid definition file",
     "  -parse, --parse            Dump upstream-format per-subtype CSVs (parse_cssr_*.csv)",
+    "  --has-bnc                  Input is a .has file; output BNC SSR text",
+    "  --mountpoint NAME          Source indicator of --has-bnc output  [HASIS]",
     "  -o,  --output FILE         Output CSV                            [stdout]",
     "  -ch  N                     L6 channel (0 or 1)                   [0]",
     "  -x,  --trace LEVEL         Trace level                           [0]",
@@ -145,6 +155,7 @@ static const char* usage_lines[] = {
     "",
     "Examples:",
     "  mrtk dump --output dump.csv 2019239Q.l6 brdc.nav",
+    "  mrtk dump --has-bnc --output G5P3296u.ssr G5P3296u_has.has",
     NULL,
 };
 
@@ -153,6 +164,58 @@ static void printusage(void) {
     for (i = 0; usage_lines[i]; i++) {
         fprintf(stderr, "%s\n", usage_lines[i]);
     }
+}
+
+/* Galileo HAS .has -> BNC broadcast-correction text --------------------------*/
+static int dump_has_bnc(const char* infile, const char* outfile, gtime_t ts, gtime_t te, const char* mountpoint) {
+    has_bnc_stat_t stat;
+    FILE *fp_in, *fp_out;
+    const char* p;
+    int ret;
+
+    for (p = mountpoint; *p; p++) {
+        if (*p == ' ' || *p == '\t') {
+            break;
+        }
+    }
+    if (!*mountpoint || *p) {
+        fprintf(stderr, "error: --mountpoint must be one word: \"%s\"\n", mountpoint);
+        return -1;
+    }
+    /* the HAS reference user algorithm takes the update-interval field as a
+     * HAS validity interval index only for such a mountpoint */
+    if (!strstr(mountpoint, "E6") && !strstr(mountpoint, "HASIS") && !strstr(mountpoint, "HASJRC")) {
+        fprintf(stderr, "warning: mountpoint %s has no E6, HASIS or HASJRC: HAS-UA reads it as IDD\n", mountpoint);
+    }
+    if (!(fp_in = fopen(infile, "rb"))) {
+        fprintf(stderr, "HAS file open error: %s\n", infile);
+        return -1;
+    }
+    fp_out = outfile ? fopen(outfile, "w") : stdout;
+    if (!fp_out) {
+        fprintf(stderr, "Output file open error: %s\n", outfile);
+        fclose(fp_in);
+        return -1;
+    }
+    ret = has_conv_bnc(fp_in, fp_out, ts, te, mountpoint, &stat);
+    /* a full disk shows up in the stream error or only at the final flush */
+    if ((fp_out != stdout ? fclose(fp_out) : fflush(stdout)) != 0 && ret == 0) {
+        ret = -2;
+    }
+    fclose(fp_in);
+    if (ret == -1) {
+        fprintf(stderr, "Memory allocation error.\n");
+        return -1;
+    }
+    if (ret < 0) {
+        fprintf(stderr, "Output write error: %s\n", outfile ? outfile : "stdout");
+        return -1;
+    }
+    fprintf(stderr,
+            "%d messages decoded, %d repeats skipped, %d messages written (%d blocks); %d blocks out of epoch order; "
+            "clocks left out: %d without IODref, %d not to be used\n",
+            stat.nmsg, stat.ndup, stat.nout, stat.nblk, stat.nback, stat.nclkiod, stat.nclknu);
+    return 0;
 }
 
 /* upstream-format per-subtype CSV dump (cssr_parse.c) */
@@ -166,9 +229,10 @@ int mrtk_dump(int argc, char** argv) {
     gtime_t ts = {0}, te = {0}, t;
     double es[6] = {0}, ee[6] = {0};
     char *infile[MAXFILE], *outfile = NULL, *gridfile = NULL;
+    const char* mountpoint = "HASIS";
     FILE *fp_in, *fp_out;
     char path[1024];
-    int i, n = 0, ret, net, ch = 0, trace_level = 0, parse_mode = 0;
+    int i, n = 0, ret, net, ch = 0, trace_level = 0, parse_mode = 0, has_bnc = 0;
 
     /* translate --long flags to their -short aliases before parsing */
     mrtk_normalize_args(argc, argv, opt_aliases);
@@ -192,6 +256,10 @@ int mrtk_dump(int argc, char** argv) {
             gridfile = argv[++i];
         } else if (!strcmp(argv[i], "-parse")) {
             parse_mode = 1;
+        } else if (!strcmp(argv[i], "-has-bnc")) {
+            has_bnc = 1;
+        } else if (!strcmp(argv[i], "-mountpoint") && i + 1 < argc) {
+            mountpoint = argv[++i];
         } else if (!strcmp(argv[i], "-ch") && i + 1 < argc) {
             ch = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-x") && i + 1 < argc) {
@@ -206,6 +274,19 @@ int mrtk_dump(int argc, char** argv) {
     if (n <= 0) {
         fprintf(stderr, "error: no input file\n");
         return -1;
+    }
+    if (has_bnc) {
+        if (n != 1) {
+            fprintf(stderr, "error: --has-bnc takes one .has file\n");
+            return -1;
+        }
+        if (trace_level > 0) {
+            traceopen(NULL, "dumpcssr.trace");
+            tracelevel(NULL, trace_level);
+        }
+        ret = dump_has_bnc(infile[0], outfile, ts, te, mountpoint);
+        traceclose(NULL);
+        return ret;
     }
     if (ch < 0 || ch >= CSSR_CH_MAX) {
         fprintf(stderr, "error: invalid channel %d (0 or 1)\n", ch);

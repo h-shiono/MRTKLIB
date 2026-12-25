@@ -10,11 +10,13 @@
  *               from. Configuration and inputs: docs/reference/sim-input.md.
  *               Conventions and outputs: docs/reference/sim-truth.md.
  *
- *               This version generates GPS L1C and L2W with the builtin
- *               receiver clock, code and phase biases, integer ambiguities and
- *               noise, and writes RINEX 3.05 with the truth tables and the
- *               manifest. Every other component of the specification is
- *               rejected until it is implemented.
+ *               This version generates GPS L1C and L2W with the receiver
+ *               clock, code and phase biases, ionosphere, troposphere,
+ *               multipath, noise, cycle slips and outages, each from a builtin
+ *               model or from an external file, and integer ambiguities, and
+ *               writes RINEX 3.05 with the truth tables and the manifest. What
+ *               else the specification defines is rejected until it is
+ *               implemented.
  *
  *-----------------------------------------------------------------------------*/
 #include "sim.h"
@@ -44,10 +46,12 @@ static const char* const usage[] = {
     "error.",
     "",
     "This version generates GPS L1C and L2W from a final orbit and clock",
-    "product or from the broadcast ephemeris, with the builtin models of the",
-    "receiver clock, the satellite and receiver code and phase biases and the",
-    "noise, and an integer ambiguity per arc. It writes RINEX 3.05, one file",
-    "per station (obs/<station>.rnx), the truth tables and manifest.json.",
+    "product or from the broadcast ephemeris, with the receiver clock, the",
+    "satellite and receiver code and phase biases, the ionosphere, the",
+    "troposphere, the multipath, the noise, the cycle slips and the outages,",
+    "each from a builtin model or from an external file, and an integer",
+    "ambiguity per arc. It writes RINEX 3.05, one file per station",
+    "(obs/<station>.rnx), the truth tables and manifest.json.",
     "",
     "Options:",
     "  --stations <a>[,<b>...]  Generate only these stations",
@@ -130,8 +134,8 @@ static int records_before(const nav_t* nav, gtime_t time) {
     }
     return i;
 }
-/* warn when the orbit interpolation cannot centre its window --------------------
- * Near the first and the last record of the product the 11 points lie on one
+/* warn of a period at the ends of the products -----------------------------------
+ * Near the first and the last record of the orbit product the 11 points lie on one
  * side of the epoch. The truth is still what the positioning engines
  * interpolate, but less accurate as an orbit; files of the day before and
  * after avoid it.
@@ -147,11 +151,98 @@ static void check_window(const sim_cfg_t* cfg, const nav_t* nav) {
             "the orbit interpolation is one-sided there",
             SP3_HALF);
     }
+    /* the light time to a GPS satellite is less than 0.1 s */
+    if (timediff(sim_epoch(cfg, 0), nav->peph[0].time) < 0.1 || timediff(sim_epoch(cfg, 0), nav->pclk[0].time) < 0.1) {
+        sim_warning(
+            "the period starts at the first record of a product: an observation whose transmit time is before that "
+            "record has no truth and is not generated");
+    }
     if (last + SP3_HALF >= nav->ne) {
         sim_warning(
             "the period ends within %d records of the last one of the orbit product: "
             "the orbit interpolation is one-sided there",
             SP3_HALF);
+    }
+}
+/* 1 = the product misses epochs between two times that follow each other in it ---
+ * Asked of peph2pos_ex() halfway between them, for the first satellite that has
+ * a value there: the warning and the truth then follow one rule. A clock gap can
+ * reach far beyond the orbit product, where no satellite has a value: only its
+ * part inside that product is asked for.
+ *-----------------------------------------------------------------------------*/
+static int is_gap(const sim_cfg_t* cfg, const nav_t* nav, gtime_t t1, gtime_t t2, int flag) {
+    double rs[6], dts[2];
+    int i, status;
+
+    if (timediff(t1, nav->peph[0].time) < 0.0) {
+        t1 = nav->peph[0].time;
+    }
+    if (timediff(t2, nav->peph[nav->ne - 1].time) > 0.0) {
+        t2 = nav->peph[nav->ne - 1].time;
+    }
+    if (timediff(t2, t1) <= 0.0) {
+        return 0;
+    }
+    for (i = 0; i < cfg->nsat; i++) {
+        if (peph2pos_ex(timeadd(t1, timediff(t2, t1) / 2.0), cfg->sat[i], nav, 0, rs, dts, NULL, &status)) {
+            return (status & flag) != 0;
+        }
+    }
+    return 0;
+}
+static void warn_gaps(const char* what, gtime_t t1, gtime_t t2, int n, const char* note) {
+    char s1[40], s2[40], more[48] = "";
+
+    time2str(t1, s1, 0);
+    time2str(t2, s2, 0);
+    if (n > 1) {
+        snprintf(more, sizeof(more), " (the first of %d gaps)", n);
+    }
+    sim_warning("the %s product has no epoch between %s and %s%s: no satellite has a truth there%s", what, s1, s2, more,
+                note);
+}
+/* first of the 11 records that pephpos() takes for a time ------------------------*/
+static int window_start(const nav_t* nav, gtime_t time) {
+    int i = records_before(nav, time) - 1 - SP3_HALF, imax = nav->ne - 2 * SP3_HALF - 1;
+
+    return i < 0 ? 0 : (i > imax ? imax : i);
+}
+/* warn of missing epochs in the products ------------------------------------------
+ * From the first row that a table can have to the last one. In the orbit
+ * product also of those that only the interpolation window reaches: the truth
+ * near them is a less accurate orbit.
+ *-----------------------------------------------------------------------------*/
+static void check_gaps(const sim_cfg_t* cfg, const nav_t* nav) {
+    const int64_t* r = cfg->rate_ms;
+    int64_t rate =
+        r[SIM_RATE_SAT_ORBIT_CLOCK] > r[SIM_RATE_SAT_BIAS] ? r[SIM_RATE_SAT_ORBIT_CLOCK] : r[SIM_RATE_SAT_BIAS];
+    gtime_t start, end;
+    int i, n, first, last;
+
+    if (cfg->source[SIM_COMP_IONOSPHERE] == SIM_SRC_BUILTIN && rate < r[SIM_RATE_IONO]) {
+        rate = r[SIM_RATE_IONO];
+    }
+    start = timeadd(sim_epoch(cfg, 0), -(double)rate * 1E-3 - 0.1);
+    end = timeadd(sim_epoch(cfg, cfg->nepoch - 1), (double)rate * 1E-3);
+    last = window_start(nav, end) + 2 * SP3_HALF;
+
+    for (i = window_start(nav, start), n = first = 0; i < last; i++) {
+        if (is_gap(cfg, nav, nav->peph[i].time, nav->peph[i + 1].time, PEPH_ORB_GAP) && n++ == 0) {
+            first = i;
+        }
+    }
+    if (n > 0) {
+        warn_gaps("orbit", nav->peph[first].time, nav->peph[first + 1].time, n,
+                  ", and the orbit is less accurate near it");
+    }
+    for (i = n = first = 0; i + 1 < nav->nc; i++) {
+        if (timediff(nav->pclk[i + 1].time, start) > 0.0 && timediff(nav->pclk[i].time, end) < 0.0 &&
+            is_gap(cfg, nav, nav->pclk[i].time, nav->pclk[i + 1].time, PEPH_CLK_GAP) && n++ == 0) {
+            first = i;
+        }
+    }
+    if (n > 0) {
+        warn_gaps("clock", nav->pclk[first].time, nav->pclk[first + 1].time, n, "");
     }
 }
 /* number of records that a product file holds by itself: -1 = error (reported) ---*/
@@ -239,6 +330,7 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav) {
         return 0;
     }
     check_window(cfg, nav);
+    check_gaps(cfg, nav);
     return 1;
 }
 /* mrtk sim -------------------------------------------------------------------*/
@@ -308,8 +400,8 @@ int mrtk_sim(int argc, char** argv) {
        is written first, with the status incomplete and the files of the run,
        and again when they are all written: a run that stops leaves a directory
        that says so, which --overwrite can replace */
-    stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_products(cfg, nav) &&
-           sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
+    stat = stat && sim_select(cfg, stations, span[0], span[1]) && sim_load_series(cfg) && sim_load_products(cfg, nav) &&
+           sim_load_events(cfg) && sim_prepare_output(cfg) && sim_write_manifest(cfg, 0);
     if (stat) {
         sim_satbias_init(cfg, sb);
         stat = sim_write_tables(cfg, nav, sb) && sim_generate(cfg, nav, sb) && sim_write_manifest(cfg, 1);

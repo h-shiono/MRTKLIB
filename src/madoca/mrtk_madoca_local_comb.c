@@ -356,7 +356,7 @@ extern int initgridsta(const char* setfile, lclblock_t* lclblk, int btype) {
             } else if (gp == 64) {
                 bi->gpitch = 1;
             } else {
-                trace(NULL, 2, "initgrid : grid setting file grid pitch error :%d\n", gp);
+                trace(NULL, 2, "initgrid : grid setting file grid pitch error :%.0f\n", gp);
                 continue;
             }
             token = strtok(NULL, ",");

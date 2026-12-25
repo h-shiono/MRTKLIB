@@ -71,8 +71,46 @@ void utest2(void) {
     }
     printf("%s utest2 : OK\n", __FILE__);
 }
+/* Heap fallback paths past MRTK_LAMBDA_STACK_N (32) and MRTK_LAMBDA_STACK_M (8). */
+void utest3(void) {
+    const int n = 33, m = 2, m_big = 9;
+    double *a = zeros(n, 1), *Q = zeros(n, n), *F = mat(n, m), s[2];
+    double Fbig[6 * 9], sbig[9];
+    int i, j;
+
+    assert(a && Q && F);
+    for (i = 0; i < 6; i++) {
+        a[i] = a1[i];
+        for (j = 0; j < 6; j++) Q[i + j * n] = Q1[i + j * 6];
+    }
+    for (i = 6; i < n; i++) {
+        a[i] = (double)(i + 10);
+        Q[i + i * n] = 0.5;
+    }
+    assert(lambda(n, m, a, Q, F, s) == 0);
+    for (j = 0; j < m; j++) {
+        for (i = 0; i < 6; i++) assert(fabs(F[i + j * n] - F1[j + i * m]) < 1E-4);
+        for (i = 6; i < n; i++) assert(fabs(F[i + j * n] - a[i]) < 1E-9);
+        assert(fabs(s[j] - s1[j]) < 1E-4);
+    }
+    free(a);
+    free(Q);
+    free(F);
+
+    assert(lambda(6, m_big, a1, Q1, Fbig, sbig) == 0);
+    for (j = 0; j < 2; j++) {
+        for (i = 0; i < 6; i++) assert(fabs(Fbig[i + j * 6] - F1[j + i * 2]) < 1E-4);
+        assert(fabs(sbig[j] - s1[j]) < 1E-4);
+    }
+    for (j = 1; j < m_big; j++) assert(sbig[j] >= sbig[j - 1] - 1E-12);
+    for (j = 0; j < m_big; j++) {
+        for (i = 0; i < 6; i++) assert(fabs(Fbig[i + j * 6] - floor(Fbig[i + j * 6] + 0.5)) < 1E-9);
+    }
+    printf("%s utest3 : OK\n", __FILE__);
+}
 int main(void) {
     utest1();
     utest2();
+    utest3();
     return 0;
 }

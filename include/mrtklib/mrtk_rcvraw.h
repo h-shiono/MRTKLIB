@@ -375,6 +375,18 @@ int input_bnx(raw_t* raw, uint8_t data);
 int input_rt17(raw_t* raw, uint8_t data);
 int input_sbf(raw_t* raw, rtcm_t* rtcm, uint8_t data);
 
+/**
+ * @brief Whether the SBF decoder can output an observation code (#653).
+ *
+ * Tells what the SBF format and the decoder can deliver, not what a receiver
+ * model tracks: GPS L2W is in the table for a unit without L2P as well.
+ *
+ * @param[in] sys   Satellite system (SYS_???)
+ * @param[in] code  Observation code (CODE_???)
+ * @return 1: a signal of the SBF signal table has this code, 0: none has
+ */
+int sbf_has_code(int sys, uint8_t code);
+
 /*============================================================================
  * Receiver-Specific Decoder Functions (file input)
  *===========================================================================*/

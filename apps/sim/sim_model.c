@@ -6,19 +6,26 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * description : The builtin models of docs/reference/sim-input.md section 1.5:
- *               receiver clock, satellite and receiver biases, thermal noise
- *               and the integer ambiguity of an arc. Every value is a function
- *               of the seed and of the names it belongs to (station, satellite,
- *               signal, arc, epoch), so that it does not depend on which
- *               stations or which part of the period a run generates.
+ *               receiver clock, satellite and receiver biases, ionosphere,
+ *               troposphere, multipath, thermal noise and the integer ambiguity
+ *               of an arc. Every value is a function of the seed and of the
+ *               names it belongs to (station, satellite, signal, arc, epoch), so
+ *               that it does not depend on which stations or which part of the
+ *               period a run generates.
  *
  *-----------------------------------------------------------------------------*/
 #include <math.h>
 #include <string.h>
 
+#include "mrtklib/mrtk_atmos.h"
 #include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_obs.h"
 #include "sim.h"
+
+#define TROPO_NODE 30000    /* spacing of the nodes of the zenith wet delay (ms) */
+#define TROPO_HUMIDITY 0.7  /* relative humidity of the mean zenith wet delay */
+#define IONO_SHELL_KM 350.0 /* height of the ionospheric shell */
+#define IONO_PEAK_H 14.0    /* local time of the largest vertical TEC */
 
 /* signals of the clock datum IF(C1W,C2W) */
 static const char* const datum_signal[2] = {"L1W", "L2W"};
@@ -122,16 +129,104 @@ int64_t sim_ambiguity(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int s
 void sim_noise_stream(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int sig, sim_stream_t* stream) {
     comp_stream(cfg, SIM_COMP_NOISE, sta->name, sat, cfg->sig[sig].name, stream);
 }
-void sim_noise(const sim_cfg_t* cfg, const sim_stream_t* stream, int64_t k, double el, double* code, double* phase) {
-    double scale = 1.0;
+/* factor of a standard deviation at an elevation -------------------------------*/
+static double err_scale(const sim_err_t* err, double el) { return err->cosecant ? 1.0 / sin(el) : 1.0; }
+
+void sim_noise(const sim_cfg_t* cfg, const sim_sta_t* sta, const sim_stream_t* stream, int64_t k, double el,
+               double* code, double* phase) {
+    double scale;
 
     *code = *phase = 0.0;
-    if (cfg->source[SIM_COMP_NOISE] != SIM_SRC_BUILTIN) {
+    if (cfg->source[SIM_COMP_NOISE] == SIM_SRC_NONE) {
         return;
     }
-    if (cfg->par.noise_cosecant) {
-        scale = 1.0 / sin(el);
+    scale = err_scale(&sta->noise, el);
+    *code = sta->noise.code * scale * sim_normal(stream, (uint64_t)k, 0);
+    *phase = sta->noise.phase * scale * sim_normal(stream, (uint64_t)k, 1);
+}
+void sim_mp_init(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int sig, sim_mp_t* mp) {
+    memset(mp, 0, sizeof(*mp));
+    comp_stream(cfg, SIM_COMP_MULTIPATH, sta->name, sat, cfg->sig[sig].name, &mp->stream);
+    mp->phi = exp(-(double)cfg->interval_ms * 1E-3 / sta->mp.tau);
+    mp->q = sqrt(1.0 - mp->phi * mp->phi);
+}
+void sim_mp_step(int64_t k, sim_mp_t* mp) {
+    double phi = k ? mp->phi : 0.0, q = k ? mp->q : 1.0;
+
+    mp->code = phi * mp->code + q * sim_normal(&mp->stream, (uint64_t)k, 0);
+    mp->phase = phi * mp->phase + q * sim_normal(&mp->stream, (uint64_t)k, 1);
+}
+void sim_mp_value(const sim_sta_t* sta, const sim_mp_t* mp, double el, double* code, double* phase) {
+    double scale = err_scale(&sta->mp, el);
+
+    *code = sta->mp.code * scale * mp->code;
+    *phase = sta->mp.phase * scale * mp->phase;
+}
+void sim_tropo_init(const sim_cfg_t* cfg, const sim_sta_t* sta, sim_tropo_t* trp) {
+    memset(trp, 0, sizeof(*trp));
+    comp_stream(cfg, SIM_COMP_TROPOSPHERE, sta->name, 0, "", &trp->stream);
+    trp->sigma = cfg->par.zwd_sigma;
+    trp->phi = exp(-TROPO_NODE * 1E-3 / cfg->par.zwd_tau);
+    trp->q = trp->sigma * sqrt(1.0 - trp->phi * trp->phi);
+    trp->x[0] = trp->x[1] = trp->sigma * sim_normal(&trp->stream, 0, 0);
+}
+/* Saastamoinen in the standard atmosphere, as the positioning engines take it ---*/
+static double saastamoinen(const sim_sta_t* sta, double humidity) {
+    static const gtime_t time = {0}; /* the model does not depend on it */
+    static const double zenith[2] = {0.0, PI / 2.0};
+
+    return tropmodel(time, sta->pos, zenith, humidity);
+}
+double sim_zhd(const sim_sta_t* sta) { return saastamoinen(sta, 0.0); }
+
+int sim_zenith(const sim_cfg_t* cfg, const sim_sta_t* sta, int64_t ms, sim_tropo_t* trp, sim_zenith_t* zen) {
+    double val[SIM_MAXVAL], w;
+
+    memset(zen, 0, sizeof(*zen));
+    if (cfg->source[SIM_COMP_TROPOSPHERE] == SIM_SRC_NONE) {
+        return 1;
     }
-    *code = cfg->par.noise_code * scale * sim_normal(stream, (uint64_t)k, 0);
-    *phase = cfg->par.noise_phase * scale * sim_normal(stream, (uint64_t)k, 1);
+    zen->zhd = sim_zhd(sta);
+
+    if (cfg->source[SIM_COMP_TROPOSPHERE] == SIM_SRC_EXTERNAL) {
+        if (!sim_series_eval(cfg, SIM_COMP_TROPOSPHERE, sta, 0, 0, ms, val)) {
+            return 0;
+        }
+        zen->zwd = val[0];
+        zen->grad_n = val[1];
+        zen->grad_e = val[2];
+        return 1;
+    }
+    while (trp->k * TROPO_NODE < ms) {
+        trp->k++;
+        trp->x[0] = trp->x[1];
+        trp->x[1] = trp->phi * trp->x[0] + trp->q * sim_normal(&trp->stream, (uint64_t)trp->k, 0);
+    }
+    w = trp->k == 0 ? 1.0 : (double)(ms - (trp->k - 1) * TROPO_NODE) / TROPO_NODE;
+    zen->zwd = saastamoinen(sta, TROPO_HUMIDITY) - zen->zhd + trp->x[0] + (trp->x[1] - trp->x[0]) * w;
+    zen->grad_n = cfg->par.grad_n;
+    zen->grad_e = cfg->par.grad_e;
+    return 1;
+}
+double sim_slant(const sim_cfg_t* cfg, const sim_sta_t* sta, const sim_gmf_t* gmf, gtime_t time, const double* azel,
+                 const sim_zenith_t* zen) {
+    double maph, mapw, mjd;
+
+    if (cfg->mapf == SIM_MAPF_NMF) {
+        maph = tropmapf(time, sta->pos, azel, &mapw);
+    } else {
+        mjd = 40587.0 + ((double)time.time + time.sec) / 86400.0;
+        maph = sim_gmf(gmf, mjd, azel[1], &mapw);
+    }
+    return maph * zen->zhd + mapw * zen->zwd +
+           mapw / tan(azel[1]) * (zen->grad_n * cos(azel[0]) + zen->grad_e * sin(azel[0]));
+}
+double sim_stec(const sim_cfg_t* cfg, const double* pos, gtime_t time, const double* azel) {
+    double posp[3] = {0}, slant, hour, vtec;
+
+    slant = ionppp(pos, azel, RE_WGS84 / 1E3, IONO_SHELL_KM, posp);
+    hour = ((double)(time.time % 86400) + time.sec) / 3600.0 + posp[1] * R2D / 15.0;
+    vtec = cos(2.0 * PI * (hour - IONO_PEAK_H) / 24.0);
+    vtec = cfg->par.vtec_min + cfg->par.vtec_amp * (vtec > 0.0 ? vtec : 0.0);
+    return slant * vtec;
 }

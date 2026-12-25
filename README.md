@@ -141,6 +141,8 @@ cmake --build build -j
 
 The unified `mrtk` binary will be located in the `build/` directory.
 
+To use MRTKLIB as a static library in another CMake project (`add_subdirectory`, `FetchContent`, or an installed package with `find_package(mrtklib)` from `cmake --preset library`; target `mrtklib::mrtklib`), see [Using MRTKLIB as a Library](docs/guide/library.md).
+
 ### Running Applications
 Configuration files (TOML) are stored in the `conf/` directory. The repository includes a one-hour CLAS sample (2019-08-27, a station in Japan), which the commands below use:
 
@@ -229,6 +231,8 @@ This project stands on the shoulders of giants:
 | **Lighthouse Technology & Consulting** | MADOCALIB — system integration and L6E/L6D decoder |
 
 For detailed licensing information, please refer to [LICENSE](LICENSE).
+
+The Global Mapping Function of `mrtk sim` ([apps/sim/sim_gmf.c](apps/sim/sim_gmf.c)) is a derived work of the subroutine `GMF` of the IERS Conventions software collection (J. Boehm, B. E. Stetzler). It is not IERS Conventions software and is not endorsed by the IERS Conventions Center. Its licence, reproduced in the source file, applies to that file: include its source code when you distribute it, and acknowledge the software in published work that uses its results.
 
 ## Benchmark Datasets
 

@@ -2202,7 +2202,7 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
 extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav) {
     prcopt_t* opt = &rtk->opt;
     gtime_t time = obs[0].time;
-    double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
+    double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM] = {0};
     int i, j, k = 0, f, l, n, ns[SSR_CH_NUM] = {0}, ny, nv = 0, sat[SSR_CH_NUM][MAXSAT], iu[SSR_CH_NUM][MAXSAT],
               ir[SSR_CH_NUM][MAXSAT], sati;
     int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 3]; /* rover + two VRS bases */

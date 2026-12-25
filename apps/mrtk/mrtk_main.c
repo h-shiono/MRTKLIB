@@ -29,7 +29,9 @@ extern int mrtk_bias(int argc, char** argv);
 extern int mrtk_dump(int argc, char** argv);
 extern int mrtk_cssr2rtcm3(int argc, char** argv);
 extern int mrtk_l6extract(int argc, char** argv);
+#ifdef MRTK_BUILD_SIM
 extern int mrtk_sim(int argc, char** argv);
+#endif
 
 /* showmsg / settspan / settime — shared callback stubs required by mrtklib --*/
 extern int showmsg(const char* format, ...) {
@@ -63,7 +65,9 @@ static const subcmd_t subcmds[] = {
     {"dump", mrtk_dump},
     {"cssr2rtcm3", mrtk_cssr2rtcm3},
     {"l6extract", mrtk_l6extract},
+#ifdef MRTK_BUILD_SIM
     {"sim", mrtk_sim},
+#endif
 };
 #define NSUBCMD (int)(sizeof(subcmds) / sizeof(subcmds[0]))
 
@@ -90,9 +94,11 @@ static void print_help(void) {
             "Utilities:\n"
             "  bias        Estimate receiver fractional biases\n"
             "  dump        Dump stream data to human-readable format\n"
-            "  l6extract   Extract L6 frames from SBF/UBX to per-PRN files\n"
-            "  sim         Simulate the observations of a network of stations\n",
+            "  l6extract   Extract L6 frames from SBF/UBX to per-PRN files\n",
             MRTKLIB_SOFTNAME, MRTKLIB_VERSION_STRING, mrtklib_git_hash_str);
+#ifdef MRTK_BUILD_SIM
+    fprintf(stderr, "  sim         Simulate the observations of a network of stations\n");
+#endif
 }
 
 /* main ----------------------------------------------------------------------*/

@@ -87,18 +87,20 @@ jobs:
       # native jobs: utest_nf_reject starts mrtk with fork(), utest_sta_limit
       # forks, utest_bias_incoherent and utest_gzip_zlib start mrtk with fork(), the stream tests
       # open a serial port or a TCP server, rtkrcv_console, rtkrcv_console_slots,
-      # rtkrcv_status_rtcm, rtkrcv_console_reset and rtkrcv_console_stop
+      # rtkrcv_status_rtcm, rtkrcv_console_reset, rtkrcv_console_stop and
+      # rtkrcv_sbf_signals
       # need the consoles of mrtk run, utest_geoid_threads,
       # utest_rtksvr_lifecycle_*, utest_rcvcmd_events, utest_rcvcmd_events_errbuf,
-      # utest_rcvcmd_events_holds and three utest_trace_sink cases need threads
-      # (ftp_secret: the download thread), and utest_t_misc expands a relative
+      # utest_rcvcmd_events_holds, utest_vt_stop and three utest_trace_sink cases need threads
+      # (ftp_secret: the download thread), utest_t_misc expands a relative
       # path of about 1 KB of "./", which the Node file-system layer does not
-      # resolve as the C library does.
+      # resolve as the C library does, and has_bnc_write_error closes stdout,
+      # which Node reopens as /dev/null, so that no write fails.
       - name: Test
         run: ctest --test-dir build-wasm --output-on-failure -j"$(nproc)" -LE realtime -E "$MRTK_WASM_SKIP"
         timeout-minutes: 60
         env:
-          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_bias_incoherent|utest_gzip_zlib|utest_stream_serial|stream_tcpsvr_rebind|rtkrcv_console|rtkrcv_console_slots|rtkrcv_status_rtcm|rtkrcv_console_reset|rtkrcv_console_stop|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_rcvcmd_events(_errbuf|_holds)?|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc)$"
+          MRTK_WASM_SKIP: "^(utest_nf_reject|utest_sta_limit|utest_bias_incoherent|utest_gzip_zlib|utest_stream_serial|stream_tcpsvr_rebind|rtkrcv_console|rtkrcv_console_slots|rtkrcv_status_rtcm|rtkrcv_console_reset|rtkrcv_console_stop|rtkrcv_sbf_signals|utest_geoid_threads|utest_rtksvr_lifecycle_.*|utest_rcvcmd_events(_errbuf|_holds)?|utest_vt_stop|utest_trace_sink_(threads|file_threads|ftp_secret)|utest_t_misc|has_bnc_write_error)$"
 
       - name: Package
         run: |
@@ -109,6 +111,8 @@ jobs:
           cp build-wasm/web/mrtk.js build-wasm/web/mrtk.wasm "dist/$name/"
           cp packaging/wasm/worker.js packaging/wasm/index.html packaging/wasm/README.txt "dist/$name/"
           cp LICENSE "dist/$name/LICENSE"
+          # the licence of this routine asks for its source with every distribution
+          cp apps/sim/sim_gmf.c "dist/$name/sim_gmf.c"
           em="$EMSDK/upstream/emscripten"
           {
             cat packaging/wasm/THIRD_PARTY_NOTICES.txt
@@ -119,6 +123,22 @@ jobs:
           } > "dist/$name/THIRD_PARTY_NOTICES.txt"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
+
+      # Unpack what was packed: the program is there, and the source of
+      # sim_gmf.c and its notice are in it, as the licence of that routine asks.
+      - name: Check the archive
+        run: |
+          set -eu
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf dist/*.tar.gz
+          cd "$dir"/mrtk-*
+          ls -l
+          test -s mrtk.js
+          test -s mrtk.wasm
+          cmp sim_gmf.c "$GITHUB_WORKSPACE/apps/sim/sim_gmf.c"
+          grep -n "IERS Conventions Software License" sim_gmf.c
+          grep -n "IERS Conventions Software License" THIRD_PARTY_NOTICES.txt
+          grep -n "(sim_gmf.c)" THIRD_PARTY_NOTICES.txt
 
       - uses: actions/upload-artifact@v4
         with:

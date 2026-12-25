@@ -10,13 +10,19 @@ Checks, for every part
 ----------------------
   tables    each table is the table of the whole dataset reduced to the
             stations and the span of the part: rows with a station only of
-            those stations, and the arcs with an epoch in the span, with the
-            bounds they have in the whole dataset. A table with a rate has the
-            rows from the last grid point before the first observation epoch
-            of the part to the first one at or after its last epoch,
-            iode_changes.csv the changes within the rows of
-            sat_orbit_clock.csv, and any other table with an epoch the rows
+            those stations, and the arcs and the outages with an epoch in the
+            span, with the bounds they have in the whole dataset. A table with
+            a rate has the rows from the last grid point at least 0.1 s before
+            the first observation epoch of the part to the first one at or
+            after its last epoch, iode_changes.csv the changes within the rows
+            of sat_orbit_clock.csv, and any other table with an epoch the rows
             inside the span
+  rows      every observation of the part, and of the whole dataset, lies
+            between two rows of each table with a rate (or on one): at its
+            transmit time, from the pseudorange, in sat_orbit_clock.csv, and
+            at its epoch in the others. This does not use the rule above.
+            --expect-open says how many observations of the whole dataset do
+            not, which happens next to a gap of the truth
   rinex     the observation records of each station are those of the whole
             dataset inside the span, byte for byte; the header is the same
             except for the first and the last observation time
@@ -26,15 +32,20 @@ Checks, for every part
 Check with --union, for the parts together
 ------------------------------------------
   union     the rows of the parts, without duplicates, are the rows of the
-            whole dataset, and so are the observation records
+            whole dataset, and so are the observation records. A table with a
+            rate shorter than half the observation interval can have rows that
+            no part holds: --expect-absent says at how many epochs
 """
 
 import argparse
 import csv
 import datetime
 import json
+import math
 import os
 import sys
+
+C_LIGHT = 299792458.0
 
 errors = []
 
@@ -43,6 +54,16 @@ GRID_TABLES = {
     "sat_orbit_clock.csv": "sat_orbit_clock",
     "sat_bias.csv": "sat_bias",
     "rcv_bias.csv": "rcv_bias",
+    "tropo.csv": "tropo",
+    "iono.csv": "iono",
+}
+# columns that name what a row of these tables belongs to, next to the epoch
+GRID_KEYS = {
+    "sat_orbit_clock.csv": ("sat",),
+    "sat_bias.csv": ("sat",),
+    "rcv_bias.csv": ("station",),
+    "tropo.csv": ("station",),
+    "iono.csv": ("station", "sat"),
 }
 
 
@@ -100,7 +121,66 @@ def grid_range(man, subset, table):
     rate = round(man["table_rates_s"][GRID_TABLES[table]] * 1e3)
     first = -(-offset_ms(man, subset["start"]) // interval) * interval
     last = (-(-offset_ms(man, subset["end"]) // interval) - 1) * interval
-    return -(-first // rate) * rate - rate, -(-last // rate) * rate
+    return (first - 100) // rate * rate, -(-last // rate) * rate
+
+
+def grid_index(man, table, header, rows):
+    """Return {(station or sat, ...): {grid point (ms)}} of a table with a rate."""
+    cols = [header.index(c) for c in GRID_KEYS[table]]
+    epoch, index, ms = header.index("epoch"), {}, {}
+    for row in rows:
+        t = row[epoch]
+        if t not in ms:
+            ms[t] = offset_ms(man, t)
+        index.setdefault(tuple(row[c] for c in cols), set()).add(ms[t])
+    return index
+
+
+def observations(man, obs, sat_clk):
+    """Return (station, sat, epoch, transmit time) of the records of a dataset, times in ms."""
+    out = []
+    for name, (header, blocks) in obs.items():
+        sta = os.path.basename(name)[:-4]
+        types = next(x for x in header if "OBS TYPES" in x)[6:60].split()
+        col = 3 + 16 * next(i for i, t in enumerate(types) if t[0] == "C")
+        for epoch, text in blocks.items():
+            t = offset_ms(man, epoch)
+            for line in text.splitlines()[1:]:
+                # the pseudorange is c times the epoch tag minus the time of
+                # the satellite clock at the transmission
+                sat = line[:3]
+                tau = float(line[col : col + 14]) / C_LIGHT + sat_clk[sat]
+                out.append((sta, sat, t, t - 1e3 * tau))
+    return out
+
+
+def check_enclosed(man, path, obs, part, whole):
+    """Check that the rows around every observation are in the tables of a dataset.
+
+    part and whole hold the grid_index() of the tables. Return the number of
+    observations without a row on both sides in the whole dataset either: next
+    to a gap of the truth, or at the horizon for iono.csv.
+    """
+    total = 0
+    for table, index in part.items():
+        rate = round(man["table_rates_s"][GRID_TABLES[table]] * 1e3)
+        lost, open_ = 0, 0
+        for sta, sat, t, tx in obs:
+            key = tuple({"station": sta, "sat": sat}[c] for c in GRID_KEYS[table])
+            tq = tx if table == "sat_orbit_clock.csv" else t
+            need = {math.floor(tq / rate) * rate, math.ceil(tq / rate) * rate}
+            if not need <= index.get(key, set()):
+                if need <= whole[table].get(key, set()):
+                    lost += 1
+                else:
+                    open_ += 1
+        if lost:
+            fail(
+                "{}: {} misses a row next to {} of {} observations that the whole dataset "
+                "has".format(path, table, lost, len(obs))
+            )
+        total += open_
+    return total
 
 
 def in_part(man, table, header, row, subset):
@@ -119,6 +199,13 @@ def in_part(man, table, header, row, subset):
         return first // interval < offset_ms(man, val["epoch"]) / interval <= -(-last // interval)
     if "epoch" in val:
         return subset["start"] <= val["epoch"] < subset["end"]
+    if table == "outages.csv":
+        # the end is not included, and a reset without a lost epoch acts on the
+        # first observation epoch at or after it
+        interval = round(man["period"]["interval_s"] * 1e3)
+        first, last = (-(-offset_ms(man, subset[x]) // interval) for x in ("start", "end"))
+        begin, end = (-(-offset_ms(man, val[x]) // interval) for x in ("start", "end"))
+        return begin < last and max(begin, end - 1) >= first
     if "start" in val:  # arcs.csv: an arc with an epoch in the span, bounds inclusive
         return val["start"] < subset["end"] and val["end"] >= subset["start"]
     return True
@@ -130,7 +217,22 @@ def main():
     ap.add_argument("whole", help="dataset of a run of the whole configuration")
     ap.add_argument("parts", nargs="+", help="datasets of partial runs")
     ap.add_argument("--union", action="store_true", help="the parts together are the whole dataset")
+    ap.add_argument(
+        "--expect-absent",
+        action="append",
+        default=[],
+        metavar="TABLE=N",
+        help="with --union: number of grid epochs of a table whose rows no part holds",
+    )
+    ap.add_argument(
+        "--expect-open",
+        type=int,
+        default=0,
+        metavar="N",
+        help="number of observations of the whole dataset that are not between two rows",
+    )
     args = ap.parse_args()
+    absent = {k: int(v) for k, v in (x.split("=") for x in args.expect_absent)}
 
     man = read_manifest(args.whole)
     if man.get("status") != "complete" or man["subset"]["partial"]:
@@ -139,6 +241,18 @@ def main():
     whole_obs = {
         f: read_rinex(os.path.join(args.whole, f)) for f in man["observation_outputs"][0]["files"]
     }
+    whole_idx = {t: grid_index(man, t, *whole_tab[t]) for t in GRID_TABLES if t in whole_tab}
+    header, rows = whole_tab["sat_orbit_clock.csv"]
+    sat_clk = {r[header.index("sat")]: float(r[header.index("clk_s")]) for r in rows}
+    nopen = check_enclosed(
+        man, args.whole, observations(man, whole_obs, sat_clk), whole_idx, whole_idx
+    )
+    if nopen != args.expect_open:
+        fail(
+            "{}: {} observations are not between two rows of a table, {} expected".format(
+                args.whole, nopen, args.expect_open
+            )
+        )
     union_tab = {t: set() for t in man["tables"]}
     union_obs = {f: set() for f in whole_obs}
 
@@ -160,6 +274,7 @@ def main():
         ):
             fail("{}: the observation files are not those of the subset".format(part))
 
+        part_idx, part_obs = {}, {}
         for name, (header, rows) in whole_tab.items():
             ph, pr = read_table(os.path.join(part, name))
             want = [r for r in rows if in_part(man, name, header, r, sub)]
@@ -170,11 +285,13 @@ def main():
                     )
                 )
             union_tab[name] |= set(pr)
+            if name in GRID_TABLES:
+                part_idx[name] = grid_index(man, name, ph, pr)
         for name in files:
             if name not in whole_obs:
                 fail("{}: {} is not a file of the whole dataset".format(part, name))
                 continue
-            header, blocks = read_rinex(os.path.join(part, name))
+            header, blocks = part_obs[name] = read_rinex(os.path.join(part, name))
             want = {e: b for e, b in whole_obs[name][1].items() if sub["start"] <= e < sub["end"]}
             if header != whole_obs[name][0]:
                 fail("{}: the header of {} differs".format(part, name))
@@ -185,14 +302,20 @@ def main():
                     )
                 )
             union_obs[name] |= set(blocks.items())
+        check_enclosed(man, part, observations(man, part_obs, sat_clk), part_idx, whole_idx)
         print(
             "{}: {} stations, {} to {}".format(part, len(sub["stations"]), sub["start"], sub["end"])
         )
 
-    for name, (_, rows) in whole_tab.items():
-        if args.union and union_tab[name] != set(rows):
+    for name, (header, rows) in whole_tab.items():
+        if not args.union:
+            break
+        left = set(rows) - union_tab[name]
+        nleft = len({r[header.index("epoch")] for r in left}) if name in GRID_TABLES else len(left)
+        if union_tab[name] - set(rows) or nleft != absent.get(name, 0):
             fail(
-                "{}: the rows of the parts together are not those of the whole dataset".format(name)
+                "{}: the rows of the parts together are not those of the whole dataset: {} epochs "
+                "or rows in no part, {} expected".format(name, nleft, absent.get(name, 0))
             )
     for name, (_, blocks) in whole_obs.items():
         if args.union and union_obs[name] != set(blocks.items()):

@@ -123,7 +123,11 @@ previously received mask with the same Mask ID (keep a cache of up to 32
 masks keyed by Mask ID; in practice the current + previous suffice but the
 cache is cheap). The same applies to IOD Set ID for orbit-less messages
 (§7.6: corrections link to Reference IODs of a prior orbit block with the
-same Mask ID + IOD Set ID pair).
+same Mask ID + IOD Set ID pair). A cached mask is used for 30 minutes after
+the message that last carried it: a pair has no more than one definition
+within any 30-minute window, after which a Mask ID or IOD Set ID may roll
+over (§7.6.1), so an older mask may have been redefined by a message that was
+not received (#805).
 
 **Orbit block**: VI(4); per masked satellite (all GNSS, mask order):
 IODref(10 for GAL, 8 for GPS) | DR(13, 0.0025 m) | DIT(12, 0.0080 m) |
@@ -160,7 +164,11 @@ d̃t = dt + δC/c (Eq. 23). Therefore:
 - `deph[0] = −DR`, `deph[1] = −DIT`, `deph[2] = −DCT` (**negated**), `ddeph = 0`.
 - `dclk[0] = +DCC × DCM_multiplier`, `dclk[1] = dclk[2] = 0`, `hrclk = 0`.
 - `iode = IODref` (IODnav for GAL, IODE for GPS).
-- `iod[0..5] = IOD Set ID` (satpos_ssr requires iod[0]==iod[1]).
+- `iod[0]` (orbit) and `iod[1]` (clock) `= Mask ID × 32 + IOD Set ID`
+  (satpos_ssr requires iod[0]==iod[1]; `iod[2..5]` stay 0). Messages
+  relate only when both IDs coincide (§7.6.1); the broadcast restarts the IOD
+  Set ID at 0 under each new Mask ID, so the IOD Set ID alone would relate a
+  late clock of the previous mask to the new orbit (#805).
 - `t0[0..5] = t_MT1` of the providing message; `udi[*] = 0` (HAS reference time
   is t_MT1 directly; no RTCM-style udi/2 shift).
 - `cbias[code−1] = +CB` [m], `vcbias=1`. HAS code biases are **added** to the
@@ -219,6 +227,11 @@ int    has_input_page(has_t* has, int prn, const uint8_t* page56, gtime_t time);
 /* read .has records from fp up to time limit; same return convention */
 int    has_input_file(has_t* has, FILE* fp, gtime_t tmax);
 /* decoded corrections live in has->ssr[MAXSAT]; caller copies to nav->ssr_ch[0] */
+/* the last decoded MT1 as broadcast (raw ICD values, VI per block): has->msg */
+int    has_read_record(FILE* fp, int* prn, uint8_t* page56, gtime_t* time);
+int    has_write_bnc(const has_msg_t* msg, FILE* fp, const char* mountpoint, has_bnc_stat_t* stat);
+int    has_conv_bnc(FILE* fpin, FILE* fpout, gtime_t ts, gtime_t te, const char* mountpoint,
+                    has_bnc_stat_t* stat);
 ```
 
 The struct keeps its own `ssr_t ssr[MAXSAT]` (like `rtcm_t`) so callers copy to
@@ -379,3 +392,69 @@ with the 0x1ACFFC1D preamble**, and one extracted file (J204) drives a
   rtkrcv headless RT replay path is known env-flaky on the maintainer's machine
   (cf. `rtkrcv_rt`). To be added once the RT HAS decoder lands and the replay
   harness is stabilised.
+
+## 12. BNC broadcast-correction text (`mrtk dump --has-bnc`, #763)
+
+The EUSPA HAS reference user algorithm (HAS-UA) reads HAS corrections only as
+the broadcast-correction text of BNC. `mrtk dump --has-bnc` writes the
+corrections of a `.has` file in that format, so that HAS-UA can process our
+E6-B captures (#215). The decoder keeps the last decoded MT1 in `has->msg`: the
+raw ICD values of each mask slot, the validity interval (VI) index of each
+block, and the IODref of each slot, from the orbit block or, for a clock-only
+message, from the IOD-set cache. The IOD-set cache is used only when it was
+read with a mask of the same satellite list (`has_mask_t.crc`): a Mask ID
+reused for another list would map the slots to other satellites. The check
+is on the list only: after a HAS "do not use" flush, a new mask with the same
+list uses the IOD sets received before the flush. The cache is also used only
+within 30 minutes of the orbit block that defined the pair: the ICD allows one
+definition of a Mask ID and IOD Set ID pair within any 30-minute window ([1]
+7.6.1), so after that the pair may have been redefined by an orbit message
+that was not received. A message without a mask 30 minutes or more after the
+mask is dropped by the decoder before it is recorded (#805), so this check
+matters when the mask is re-sent without the orbit block. `has->msg` is filled
+next to the `ssr[]` updates and changes none of them.
+
+Each completed message is written once: the collector restarts on the next
+page of a completed message, so the same message is usually decoded several
+times (G5P3162a_15m: 874 decodes, 109 messages). A repeat is the same
+reference time and the same CRC-24Q of the recovered message. One repeat is
+written: a clock-only message decoded before the orbit block of its IOD set
+has its clocks left out (no IODref), and a repeat decoded after that orbit
+block writes the CLOCK blocks of the message again, with the IODref, unless a
+CLOCK block of a later epoch has been written since (the later clock
+supersedes it; the clocks stay counted as left out). Messages are written in
+decode order. `nback` counts the blocks written with an epoch before the
+previous block of the same text type (a full-set and a subset clock are both
+CLOCK); on has-v2 no block goes back in time and no clock lacks an IODref.
+`mrtk dump --has-bnc` exits with an error when the output stream reports a
+write error or the final close fails.
+
+Choices, provisional until they are checked against HAS-UA and its test
+data (the HAS-UA code is not available to the project yet):
+
+| Item | Choice |
+|------|--------|
+| Layout | BNC before 2026-08: 11-field epoch record, no ORBIT source-format record, PHASE_BIAS indicator record ` 0   0`; column widths of BNC's writer |
+| Epoch | Reference time: TOH resolved to the hour ([1] 7.7), GPST |
+| Update-interval field | HAS VI index of the block ([1] Table 23), as HAS-UA reads a mountpoint with `E6`, `HASIS` or `HASJRC` (user manual 3.1.1) |
+| Mountpoint | `HASIS` (`--mountpoint`); other names get a warning, because HAS-UA would read them as IDD |
+| Orbit sign | RTCM-SSR sense, as stored in `ssr_t`: subtracted from the broadcast position. The HAS ICD adds. Clock and biases have the same sense in both |
+| Velocity, clock rate terms | 0 |
+| GPS L2 P | `2W` (the obs code of the HAS signal table) |
+| Clock "shall not be used" | Left out. A text reader keeps the previous clock, the `.has` path drops it |
+| Clock without known IODref | Left out (counted): IOD set not received, read with another satellite list, or defined 30 minutes or more before the clock |
+| Clock of an older IOD set after the orbit of a newer one | Written with the IODE of its own set ([1] 7.6); the `.has` path rejects it through its `iod[0] == iod[1]` gate |
+| Clock full set and subset in one message | Two CLOCK blocks, each with the interval of its MT1 block; a clock in both is written once, in the subset block (the decoder applies it last) |
+| Code bias | Every masked satellite, with a count of 0 when none is provided |
+| Phase bias | Metres with 4 decimals, yaw 0, integer and wide-lane indicators 0, jump counter = PDI |
+| Empty block | Not written |
+
+The text has no reception time and no IOD set for orbits and clocks, so a
+reader cannot reproduce the `.has` solution exactly (#763; measured on has-v2
+with a probe, horizontal p95 1-6 cm). Reading the text in `mrtk post` is the
+second part of #763.
+
+Tests: `utest_has_bnc` (golden text from synthetic messages, derived from the
+ICD fields; repeats; IODref of clock-only messages), `utest_has_bnc_data` (the
+record of every message of G5P3162a_15m against `ssr[]`), `has_bnc` (message
+and block counts, layout checked by `scripts/tests/check_has_bnc.py`).
