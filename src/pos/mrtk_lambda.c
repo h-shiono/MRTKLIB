@@ -26,6 +26,10 @@
 
 #define LOOPMAX 10000 /* maximum count of search loop */
 
+#define MRTK_LAMBDA_STACK_N 32
+#define MRTK_LAMBDA_STACK_NN (MRTK_LAMBDA_STACK_N * MRTK_LAMBDA_STACK_N)
+#define MRTK_LAMBDA_STACK_M 8
+
 #define SGN(x) ((x) <= 0.0 ? -1.0 : 1.0)
 #define ROUND(x) (floor((x) + 0.5))
 #define SWAP(x, y)   \
@@ -36,31 +40,65 @@
         y = tmp_;    \
     } while (0)
 
-/* LD factorization (Q=L'*diag(D)*L) -----------------------------------------*/
+/* non-overlapping column update dst[k] -= mu * src[k] -----------------------*/
+static void axpy_sub(double* restrict dst, const double* restrict src, double mu, int len) {
+    int k;
+    for (k = 0; k < len; k++) {
+        dst[k] -= mu * src[k];
+    }
+}
+/* non-overlapping row update dst[i] = s_prev[i] + dz * l_prev[i] ------------*/
+static void search_update_row(double* restrict dst, const double* restrict s_prev, const double* restrict l_prev,
+                              double dz, int len) {
+    int i;
+    for (i = 0; i < len; i++) {
+        dst[i] = s_prev[i] + dz * l_prev[i];
+    }
+}
+/* LD factorization (Q=L'*diag(D)*L) with row-major transposed scratch -------*/
 static int LD(int n, const double* Q, double* L, double* D) {
-    int i, j, k, info = 0;
-    double a, *A = mat(n, n);
+    double At_stack[MRTK_LAMBDA_STACK_NN], rowL_stack[MRTK_LAMBDA_STACK_N];
+    double *At, *rowL;
+    int i, j, info = 0;
+    int use_stack = (n <= MRTK_LAMBDA_STACK_N);
 
-    memcpy(A, Q, sizeof(double) * n * n);
+    if (use_stack) {
+        At = At_stack;
+        rowL = rowL_stack;
+    } else {
+        At = mat(n, n);
+        rowL = mat(n, 1);
+    }
+
+    for (i = 0; i < n; i++) {
+        double* row = At + i * n;
+        for (j = 0; j <= i; j++) {
+            row[j] = Q[i + j * n];
+        }
+    }
     for (i = n - 1; i >= 0; i--) {
-        if ((D[i] = A[i + i * n]) <= 0.0) {
+        const double* a_row = At + i * n;
+        double a, diag;
+        if ((D[i] = a_row[i]) <= 0.0) {
             info = -1;
             break;
         }
         a = sqrt(D[i]);
         for (j = 0; j <= i; j++) {
-            L[i + j * n] = A[i + j * n] / a;
+            rowL[j] = a_row[j] / a;
         }
         for (j = 0; j <= i - 1; j++) {
-            for (k = 0; k <= j; k++) {
-                A[j + k * n] -= L[i + k * n] * L[i + j * n];
-            }
+            axpy_sub(At + j * n, rowL, rowL[j], j + 1);
         }
+        diag = rowL[i];
         for (j = 0; j <= i; j++) {
-            L[i + j * n] /= L[i + i * n];
+            L[i + j * n] = rowL[j] / diag;
         }
     }
-    free(A);
+    if (!use_stack) {
+        free(At);
+        free(rowL);
+    }
     if (info) {
         fprintf(stderr, "%s : LD factorization error\n", __FILE__);
     }
@@ -68,30 +106,28 @@ static int LD(int n, const double* Q, double* L, double* D) {
 }
 /* integer gauss transformation ----------------------------------------------*/
 static void gauss(int n, double* L, double* Z, int i, int j) {
-    int k, mu;
+    int mu;
 
     if ((mu = (int)ROUND(L[i + j * n])) != 0) {
-        for (k = i; k < n; k++) {
-            L[k + n * j] -= (double)mu * L[k + i * n];
-        }
-        for (k = 0; k < n; k++) {
-            Z[k + n * j] -= (double)mu * Z[k + i * n];
-        }
+        double mu_d = (double)mu;
+        axpy_sub(L + j * n + i, L + i * n + i, mu_d, n - i);
+        axpy_sub(Z + j * n, Z + i * n, mu_d, n);
     }
 }
 /* permutations --------------------------------------------------------------*/
 static void perm(int n, double* L, double* D, int j, double del, double* Z) {
     int k;
-    double eta, lam, a0, a1;
+    double eta, lam, lji, a0, a1;
 
     eta = D[j] / del;
-    lam = D[j + 1] * L[j + 1 + j * n] / del;
+    lji = L[j + 1 + j * n];
+    lam = D[j + 1] * lji / del;
     D[j] = eta * D[j + 1];
     D[j + 1] = del;
     for (k = 0; k <= j - 1; k++) {
         a0 = L[j + k * n];
         a1 = L[j + 1 + k * n];
-        L[j + k * n] = -L[j + 1 + j * n] * a0 + a1;
+        L[j + k * n] = -lji * a0 + a1;
         L[j + 1 + k * n] = eta * a0 + lam * a1;
     }
     L[j + 1 + j * n] = lam;
@@ -127,9 +163,37 @@ static void reduction(int n, double* L, double* D, double* Z) {
 }
 /* modified lambda (mlambda) search (ref. [2]) -------------------------------*/
 static int search(int n, int m, const double* L, const double* D, const double* zs, double* zn, double* s) {
+    double Lt_stack[MRTK_LAMBDA_STACK_NN], St_stack[MRTK_LAMBDA_STACK_NN];
+    double dist_stack[MRTK_LAMBDA_STACK_N], zb_stack[MRTK_LAMBDA_STACK_N];
+    double z_stack[MRTK_LAMBDA_STACK_N], step_stack[MRTK_LAMBDA_STACK_N];
+    double *Lt, *St, *dist, *zb, *z, *step;
     int i, j, k, c, nn = 0, imax = 0;
+    int use_stack = (n <= MRTK_LAMBDA_STACK_N);
     double newdist, maxdist = 1E99, y;
-    double *S = zeros(n, n), *dist = mat(n, 1), *zb = mat(n, 1), *z = mat(n, 1), *step = mat(n, 1);
+
+    if (use_stack) {
+        Lt = Lt_stack;
+        St = St_stack;
+        dist = dist_stack;
+        zb = zb_stack;
+        z = z_stack;
+        step = step_stack;
+        memset(St, 0, sizeof(double) * (size_t)(n * n));
+    } else {
+        Lt = mat(n, n);
+        St = zeros(n, n);
+        dist = mat(n, 1);
+        zb = mat(n, 1);
+        z = mat(n, 1);
+        step = mat(n, 1);
+    }
+
+    for (i = 0; i < n; i++) {
+        double* lrow = Lt + i * n;
+        for (j = 0; j <= i; j++) {
+            lrow[j] = L[i + j * n];
+        }
+    }
 
     k = n - 1;
     dist[k] = 0.0;
@@ -141,11 +205,13 @@ static int search(int n, int m, const double* L, const double* D, const double* 
         newdist = dist[k] + y * y / D[k];
         if (newdist < maxdist) {
             if (k != 0) {
+                double dz;
+                double* s_cur;
                 dist[--k] = newdist;
-                for (i = 0; i <= k; i++) {
-                    S[k + i * n] = S[k + 1 + i * n] + (z[k + 1] - zb[k + 1]) * L[k + 1 + i * n];
-                }
-                zb[k] = zs[k] + S[k + k * n];
+                dz = z[k + 1] - zb[k + 1];
+                s_cur = St + k * n;
+                search_update_row(s_cur, St + (k + 1) * n, Lt + (k + 1) * n, dz, k + 1);
+                zb[k] = zs[k] + s_cur[k];
                 z[k] = ROUND(zb[k]);
                 y = zb[k] - z[k];
                 step[k] = SGN(y);
@@ -154,15 +220,11 @@ static int search(int n, int m, const double* L, const double* D, const double* 
                     if (nn == 0 || newdist > s[imax]) {
                         imax = nn;
                     }
-                    for (i = 0; i < n; i++) {
-                        zn[i + nn * n] = z[i];
-                    }
+                    memcpy(zn + nn * n, z, sizeof(double) * (size_t)n);
                     s[nn++] = newdist;
                 } else {
                     if (newdist < s[imax]) {
-                        for (i = 0; i < n; i++) {
-                            zn[i + imax * n] = z[i];
-                        }
+                        memcpy(zn + imax * n, z, sizeof(double) * (size_t)n);
                         s[imax] = newdist;
                         for (i = imax = 0; i < m; i++) {
                             if (s[imax] < s[i]) {
@@ -198,11 +260,14 @@ static int search(int n, int m, const double* L, const double* D, const double* 
             }
         }
     }
-    free(S);
-    free(dist);
-    free(zb);
-    free(z);
-    free(step);
+    if (!use_stack) {
+        free(Lt);
+        free(St);
+        free(dist);
+        free(zb);
+        free(z);
+        free(step);
+    }
 
     if (c >= LOOPMAX) {
         fprintf(stderr, "%s : search loop count overflow\n", __FILE__);
@@ -223,17 +288,35 @@ static int search(int n, int m, const double* L, const double* D, const double* 
  * notes  : matrix stored by column-major order (fortran convension)
  *-----------------------------------------------------------------------------*/
 extern int lambda(int n, int m, const double* a, const double* Q, double* F, double* s) {
-    int info;
+    double L_stack[MRTK_LAMBDA_STACK_NN], D_stack[MRTK_LAMBDA_STACK_N];
+    double Z_stack[MRTK_LAMBDA_STACK_NN], z_stack[MRTK_LAMBDA_STACK_N];
+    double E_stack[MRTK_LAMBDA_STACK_N * MRTK_LAMBDA_STACK_M];
     double *L, *D, *Z, *z, *E;
+    int i, info;
+    int use_stack;
 
     if (n <= 0 || m <= 0) {
         return -1;
     }
-    L = zeros(n, n);
-    D = mat(n, 1);
-    Z = eye(n);
-    z = mat(n, 1);
-    E = mat(n, m);
+    use_stack = (n <= MRTK_LAMBDA_STACK_N && m <= MRTK_LAMBDA_STACK_M);
+    if (use_stack) {
+        L = L_stack;
+        D = D_stack;
+        Z = Z_stack;
+        z = z_stack;
+        E = E_stack;
+        memset(L, 0, sizeof(double) * (size_t)(n * n));
+        memset(Z, 0, sizeof(double) * (size_t)(n * n));
+        for (i = 0; i < n; i++) {
+            Z[i + i * n] = 1.0;
+        }
+    } else {
+        L = zeros(n, n);
+        D = mat(n, 1);
+        Z = eye(n);
+        z = mat(n, 1);
+        E = mat(n, m);
+    }
 
     /* LD factorization */
     if (!(info = LD(n, Q, L, D))) {
@@ -246,11 +329,13 @@ extern int lambda(int n, int m, const double* a, const double* Q, double* F, dou
             info = solve("T", Z, E, n, m, F); /* F=Z'\E */
         }
     }
-    free(L);
-    free(D);
-    free(Z);
-    free(z);
-    free(E);
+    if (!use_stack) {
+        free(L);
+        free(D);
+        free(Z);
+        free(z);
+        free(E);
+    }
     return info;
 }
 /* lambda reduction ------------------------------------------------------------
@@ -261,15 +346,23 @@ extern int lambda(int n, int m, const double* a, const double* Q, double* F, dou
  * return : status (0:ok,other:error)
  *-----------------------------------------------------------------------------*/
 extern int lambda_reduction(int n, const double* Q, double* Z) {
+    double L_stack[MRTK_LAMBDA_STACK_NN], D_stack[MRTK_LAMBDA_STACK_N];
     double *L, *D;
     int i, j, info;
+    int use_stack;
 
     if (n <= 0) {
         return -1;
     }
-
-    L = zeros(n, n);
-    D = mat(n, 1);
+    use_stack = (n <= MRTK_LAMBDA_STACK_N);
+    if (use_stack) {
+        L = L_stack;
+        D = D_stack;
+        memset(L, 0, sizeof(double) * (size_t)(n * n));
+    } else {
+        L = zeros(n, n);
+        D = mat(n, 1);
+    }
 
     for (i = 0; i < n; i++) {
         for (j = 0; j < n; j++) {
@@ -278,15 +371,19 @@ extern int lambda_reduction(int n, const double* Q, double* Z) {
     }
     /* LD factorization */
     if ((info = LD(n, Q, L, D))) {
-        free(L);
-        free(D);
+        if (!use_stack) {
+            free(L);
+            free(D);
+        }
         return info;
     }
     /* lambda reduction */
     reduction(n, L, D, Z);
 
-    free(L);
-    free(D);
+    if (!use_stack) {
+        free(L);
+        free(D);
+    }
     return 0;
 }
 /* mlambda search --------------------------------------------------------------
@@ -300,27 +397,39 @@ extern int lambda_reduction(int n, const double* Q, double* Z) {
  * return : status (0:ok,other:error)
  *-----------------------------------------------------------------------------*/
 extern int lambda_search(int n, int m, const double* a, const double* Q, double* F, double* s) {
+    double L_stack[MRTK_LAMBDA_STACK_NN], D_stack[MRTK_LAMBDA_STACK_N];
     double *L, *D;
     int info;
+    int use_stack;
 
     if (n <= 0 || m <= 0) {
         return -1;
     }
-
-    L = zeros(n, n);
-    D = mat(n, 1);
+    use_stack = (n <= MRTK_LAMBDA_STACK_N);
+    if (use_stack) {
+        L = L_stack;
+        D = D_stack;
+        memset(L, 0, sizeof(double) * (size_t)(n * n));
+    } else {
+        L = zeros(n, n);
+        D = mat(n, 1);
+    }
 
     /* LD factorization */
     if ((info = LD(n, Q, L, D))) {
-        free(L);
-        free(D);
+        if (!use_stack) {
+            free(L);
+            free(D);
+        }
         return info;
     }
     /* mlambda search */
     info = search(n, m, L, D, a, F, s);
 
-    free(L);
-    free(D);
+    if (!use_stack) {
+        free(L);
+        free(D);
+    }
     return info;
 }
 /* ratio test threshold tables -----------------------------------------------*/

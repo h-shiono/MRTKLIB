@@ -286,6 +286,20 @@ static uint8_t sig_tbl[SBF_MAXSIG + 1][2] = {
     {SYS_QZS, CODE_L1E}, /* 38: QZS L1E(L1CB) */
     {SYS_QZS, CODE_L5Z}  /* 39: QZS L5S */
 };
+/* the SBF decoder can output an observation code (#653) ---------------------*/
+extern int sbf_has_code(int sys, uint8_t code) {
+    int i;
+
+    if (code == CODE_NONE) {
+        return 0; /* reserved rows of sig_tbl */
+    }
+    for (i = 0; i <= SBF_MAXSIG; i++) {
+        if (sig_tbl[i][0] == sys && sig_tbl[i][1] == code) {
+            return 1;
+        }
+    }
+    return 0;
+}
 /* signal number to freq-index and code --------------------------------------*/
 static int sig2idx(int sat, int sig, const raw_t* raw, uint8_t* code) {
     const char* opt = raw->opt;

@@ -17,8 +17,10 @@ Checks
             from nothing of MRTKLIB; a real parameter is a real number in the
             JSON text
   tables    rows are sorted; a table with a rate has the rows from the last
-            grid epoch before the first observation epoch to the first one at
-            or after the last; the satellite code biases satisfy the clock
+            grid epoch at least 0.1 s before the first observation epoch to the
+            first one at or after the last, except that the satellite tables have none
+            between the two times of a --no-truth; the satellite code biases
+            satisfy the clock
             datum; d_clk_m and d_radial, d_along, d_cross are truth minus
             broadcast as defined, computed from the other columns
   arcs      the epochs with an observation in each RINEX file are the arcs of
@@ -36,6 +38,14 @@ Checks
             have its transmit time outside the rows of `sat_orbit_clock.csv`,
             unless --max-outside allows a share of them (next to a gap of the
             truth); those are left to the next check
+  atmosphere
+            tropo.csv and iono.csv are the builtin models of
+            docs/reference/sim-input.md section 1.5, computed in
+            sim_model.py, and iono.csv has the satellites above the horizon
+  events    outages.csv, slips.csv, the reasons and the ambiguities of the arcs
+            and the loss-of-lock indicators of the RINEX files are those that
+            sim_model.py computes from the configuration: the schedule or the
+            random numbers of the builtin models
   dd        double differences of the phase minus the modelled range are the
             double differences of `n_cyc`: integers that the biases and the
             clocks cancel out of, whatever the bias tables say
@@ -55,6 +65,7 @@ import tomllib
 from datetime import datetime
 
 import numpy as np
+import sim_model as model
 
 C_LIGHT = 299792458.0
 OMGE = 7.2921151467e-5
@@ -67,14 +78,47 @@ DEFAULTS = {
     "rcv_clock": {"sigma_s": 3.0e-8, "tau_s": 3600.0},
     "sat_code_bias": {"sigma_m": 1.0, "intra_freq_sigma_m": 0.3},
     "rcv_code_bias": {"sigma_m": 1.0},
+    "ionosphere": {"vtec_min_tecu": 5.0, "vtec_amplitude_tecu": 15.0},
+    "troposphere": {"sigma_m": 0.02, "tau_s": 21600.0, "grad_n_m": 0.0, "grad_e_m": 0.0},
+    "multipath": {
+        "code_sigma_m": 0.3,
+        "phase_sigma_m": 0.003,
+        "tau_s": 100.0,
+        "elevation_dependence": "none",
+    },
     "noise": {"code_sigma_m": 0.3, "phase_sigma_m": 0.003, "elevation_dependence": "cosecant"},
+    "slips": {
+        "signal_rate_per_h": 0.02,
+        "satellite_rate_per_h": 0.05,
+        "station_rate_per_h": 0.01,
+        "max_delta_cyc": 100,
+        "lli_fraction": 1.0,
+    },
+    "outages": {"rate_per_day": 1.0, "mean_length_s": 300.0, "reset_rate_per_day": 0.0},
 }
 
-# the keys of the configuration that name input files, and the one integer
+# components in the order of the manifest, and those whose external file is
+# not a time series: parameters per station, or a schedule
+COMPONENTS = (
+    "sat_code_bias",
+    "sat_phase_bias",
+    "rcv_clock",
+    "rcv_code_bias",
+    "rcv_phase_bias",
+    "ionosphere",
+    "troposphere",
+    "multipath",
+    "noise",
+    "slips",
+    "outages",
+)
+NOT_SERIES = ("multipath", "noise", "slips", "outages")
+
+# the keys of the configuration that name input files, and the integers
 # (docs/reference/sim-input.md section 1.6)
 FILE_KEYS = ("stations.file", "orbit_clock.nav", "orbit_clock.sp3", "orbit_clock.clk")
-INTEGER_KEYS = ("seed",)
-SPEC_VERSION = "0.2"
+INTEGER_KEYS = ("seed", "components.slips.max_delta_cyc")
+SPEC_VERSION = "0.5"
 
 # Elevations within this of the mask are not judged (rad). The simulator takes
 # the line of sight of geodist(), to the satellite position without the Earth
@@ -117,7 +161,7 @@ def config_sha256(config, base):
                 walk(val, name + ".")
             elif name == "output.dir":
                 continue
-            elif name in FILE_KEYS:
+            elif name in FILE_KEYS or (name.startswith("components.") and key == "file"):
                 files = val if isinstance(val, list) else [val]
                 lines[name] = ",".join(sha256_file(os.path.join(base, f)) for f in files)
             elif isinstance(val, list):
@@ -162,8 +206,12 @@ class Epochs:
 
 
 def read_rinex(path, epochs):
-    """Return {sat: {ms: {type: value}}} and the observation types of a RINEX 3 file."""
-    types, obs = [], {}
+    """Return a RINEX 3 file: observations, types and loss-of-lock indicators.
+
+    {sat: {ms: {type: value}}}, the observation types, and
+    {(sat, ms, type): character after the value} where that is not blank.
+    """
+    types, obs, lli = [], {}, {}
     with open(path) as fp:
         for line in fp:
             if line[60:].startswith("SYS / # / OBS TYPES") and line[0] == "G":
@@ -185,8 +233,10 @@ def read_rinex(path, epochs):
                 field = line[3 + 16 * i : 17 + 16 * i].strip()
                 if field:
                     val[t] = float(field)
+                if line[17 + 16 * i : 18 + 16 * i].strip():
+                    lli[line[:3], ms, t] = line[17 + 16 * i]
             obs.setdefault(line[:3], {})[ms] = val
-    return obs, types
+    return obs, types, lli
 
 
 def geodetic_up(rr):
@@ -261,7 +311,14 @@ class SatTable:
 
 
 def model_range(table, rr, t):
-    """Return (rho, dts, elevation, clock interpolated) for the receive times t (s)."""
+    """Return (rho, dts, elevation, clock interpolated, line of sight) for the receive times t (s).
+
+    The line of sight is the unit vector to the satellite position at the
+    transmit time, without the Earth rotation of the light time: the direction
+    whose azimuth and elevation the atmosphere is mapped with
+    (docs/reference/sim-truth.md section 2). `elevation` is that of the rotated
+    position.
+    """
     up = geodetic_up(rr)
     tau = np.full(len(t), 0.075)
     for _ in range(4):
@@ -283,7 +340,8 @@ def model_range(table, rr, t):
     vel = (table.eval(t - tau + half)[0] - table.eval(t - tau - half)[0]) / (2.0 * half)
     dts = clk - 2.0 * np.einsum("ij,ij->i", rs, vel) / C_LIGHT**2
     el = np.arcsin(np.einsum("ij,j->i", los, up) / rho)
-    return rho, dts, el, inside
+    los = rs - rr[None, :]
+    return rho, dts, el, inside, los / np.linalg.norm(los, axis=1)[:, None]
 
 
 def expected_params(config):
@@ -294,10 +352,15 @@ def expected_params(config):
             continue
         par = dict(DEFAULTS[comp])
         par.update({k: v for k, v in tab.items() if k != "source"})
-        # every number of a builtin model is a real one, also when the file writes an integer
-        par = {k: v if isinstance(v, str) else float(v) for k, v in par.items()}
+        # a number is a real one, also when the file writes an integer, except for the integers
+        par = {
+            k: v
+            if isinstance(v, str) or "components.{}.{}".format(comp, k) in INTEGER_KEYS
+            else float(v)
+            for k, v in par.items()
+        }
         text = "".join(
-            "{}={}\n".format(k, v if isinstance(v, str) else real_str(v))
+            "{}={}\n".format(k, real_str(v) if isinstance(v, float) else v)
             for k, v in sorted(par.items())
         )
         out[comp] = (par, hashlib.sha256(text.encode()).hexdigest())
@@ -329,8 +392,15 @@ def check_manifest(man, config, config_path, dataset):
     want = [("stations", config["stations"]["file"])]
     for role in ("nav", "sp3", "clk"):
         want += [(role, f) for f in oc.get(role, [])]
-    got = [(i["role"], i["file"], i["path"], i["sha256"]) for i in man["inputs"]]
-    exp = [(r, os.path.basename(f), f, sha256_file(os.path.join(base, f))) for r, f in want]
+    want = [(r, f, None) for r, f in want]
+    comps = config.get("components", {})
+    for comp in COMPONENTS:
+        if comps.get(comp, {}).get("source") == "external":
+            want.append(("external", comps[comp]["file"], comp))
+    got = [
+        (i["role"], i["file"], i["path"], i["sha256"], i.get("component")) for i in man["inputs"]
+    ]
+    exp = [(r, os.path.basename(f), f, sha256_file(os.path.join(base, f)), c) for r, f, c in want]
     if got != exp:
         fail("manifest: inputs differ from the paths of the configuration and their SHA-256")
     files = man["tables"] + [f for o in man["observation_outputs"] for f in o["files"]]
@@ -340,6 +410,12 @@ def check_manifest(man, config, config_path, dataset):
         path = os.path.join(dataset, out["file"])
         if not os.path.isfile(path) or out["sha256"] != sha256_file(path):
             fail("manifest: the SHA-256 of {} is not that of the file".format(out["file"]))
+    if man["conventions"]["tropo_mapping"] != config.get("conventions", {}).get(
+        "tropo_mapping", "GMF"
+    ):
+        fail("manifest: tropo_mapping is not that of the configuration")
+    if list(man["components"]) != list(COMPONENTS):
+        fail("manifest: components are not those of the specification")
     params = expected_params(config)
     for comp, entry in man["components"].items():
         source = config.get("components", {}).get(comp, {}).get("source", "none")
@@ -349,9 +425,11 @@ def check_manifest(man, config, config_path, dataset):
                     comp, entry["source"], source
                 )
             )
+        if entry.get("interp") != comps.get(comp, {}).get("interp"):
+            fail("manifest: interp of {} is not that of the configuration".format(comp))
         par, digest = params.get(comp, ({}, ""))
         if any(type(v) is not type(par.get(k)) for k, v in entry["params"].items()):
-            fail("manifest: a real parameter of {} is not written as a real number".format(comp))
+            fail("manifest: a parameter of {} is not written with its type".format(comp))
         if entry["params"] != par or list(entry["params"]) != sorted(par):
             fail(
                 "manifest: params of {} are {}, effective parameters {}".format(
@@ -401,6 +479,53 @@ def check_rac(by_sat, epochs):
     return worst, nrow
 
 
+def check_arcs(key, lst, reasons, states, slips, seed, start):
+    """Check the bounds, the reasons and the ambiguities of the arcs of one signal.
+
+    `states` holds the reason of the lost epochs and of the first epochs after
+    an outage, `slips` the slips that are injected where an arc continues, both
+    computed from the configuration. `start` is the first epoch of the part.
+    """
+    lost, after = states
+    prev = None
+    for a, (first, last) in zip(lst, reasons, strict=True):
+        ks, ke, arc, n = a
+        where = "arcs.csv: {} {} {} {}: ".format(*key, arc)
+        cut = prev is not None and prev[1] + 1 == ks
+        # the arc before the first one of a part is not in its table: whether it
+        # went on to a slip of the configuration is not known there
+        open_ = prev is None and arc > 1 and 0 < ks <= start and ks in slips
+        want = "start" if ks == 0 else after[ks] or ("slip" if cut or open_ else "")
+        if first != want and not ((want == "" or open_) and first in ("rise", "no_orbit_clock")):
+            fail(where + "starts with {}, not with {}".format(first, want or "a rise"))
+        if first == "slip":
+            size = slips.get(ks, (0, False))[0]
+            if not size or (prev is not None and (not cut or n != prev[3] + size)):
+                fail(where + "is not the arc before it with a slip of the configuration")
+        elif n != model.ambiguity(seed, *key, arc):
+            fail(where + "n_cyc is not the random integer of the arc")
+        if any(lost[k] or after[k] or k in slips for k in range(ks + 1, ke + 1)):
+            fail(where + "goes on through an outage or a slip")
+        # the last epoch: the next one is lost, or the arc is cut there, or the satellite is gone
+        k = ke + 1
+        if k == len(lost) - 1:
+            want = {"end"}
+        elif lost[k]:
+            want = {lost[k]}
+        elif after[k]:
+            want = {after[k], "set", "no_orbit_clock"}
+        elif k in slips:
+            want = {"slip", "set", "no_orbit_clock"}
+        else:
+            want = {"set", "no_orbit_clock"}
+        if last not in want:
+            fail(where + "ends with {}, not with {}".format(last, sorted(want)))
+        if prev is not None:
+            if ks <= prev[1] or cut != (prev[4] in ("slip", "receiver_reset") and not lost[ks - 1]):
+                fail(where + "overlaps the arc before it, or touches it without a cause")
+        prev = (*a, last)
+
+
 def check_sorted(name, rows, keys):
     """Check that the rows of a table are sorted by their key columns and unique."""
     seq = [tuple(r[k] if k != "arc_id" else int(r[k]) for k in keys) for r in rows]
@@ -440,6 +565,24 @@ def main():
     ap.add_argument(
         "--unobserved", action="append", default=[], help="satellite without any observation"
     )
+    ap.add_argument(
+        "--gmf-source",
+        default=os.path.join(os.path.dirname(__file__), "../../apps/sim/sim_gmf.c"),
+        help="source file with the coefficients of the Global Mapping Function",
+    )
+    ap.add_argument("--expect-slip", action="append", default=[], help="a row slips.csv must hold")
+    ap.add_argument(
+        "--expect-outage", action="append", default=[], help="a row outages.csv must hold"
+    )
+    ap.add_argument("--min-slips", type=int, default=0, help="smallest number of slips")
+    ap.add_argument(
+        "--no-truth",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("FROM", "TO"),
+        help="no satellite has a truth, and so no row, between these two times",
+    )
     args = ap.parse_args()
 
     with open(os.path.join(args.dataset, "manifest.json"), encoding="utf-8") as fp:
@@ -455,9 +598,38 @@ def main():
     k1 = -(-epochs.ms(man["subset"]["end"]) // interval)
     signals = man["signals"]
     final = man["orbit_clock"]["mode"] == "final-product"
-    noise_on = man["components"]["noise"]["source"] == "builtin"
-    noise = dict(DEFAULTS["noise"])
-    noise.update(config.get("components", {}).get("noise", {}))
+    comps = config.get("components", {})
+    source = {c: man["components"][c]["source"] for c in COMPONENTS}
+    noise_on = source["noise"] != "none"
+    base = os.path.dirname(os.path.abspath(args.config))
+    series = {
+        c: model.Series(os.path.join(base, comps[c]["file"]), comps[c]["interp"], epochs)
+        for c in COMPONENTS
+        if source[c] == "external" and c not in NOT_SERIES
+    }
+
+    def event_source(comp):
+        """Return what the slips or the outages come from: parameters, a path, or None."""
+        if source[comp] == "external":
+            return os.path.join(base, comps[comp]["file"])
+        return {**DEFAULTS[comp], **comps[comp]} if source[comp] == "builtin" else None
+
+    events = model.Events(
+        man["seed"],
+        epochs.ms(man["period"]["end"]),
+        interval,
+        epochs,
+        event_source("slips"),
+        event_source("outages"),
+    )
+
+    def station_params(comp, sta):
+        """Return the parameters of the noise or of the multipath of a station."""
+        if source[comp] == "external":
+            with open(os.path.join(base, comps[comp]["file"]), "rb") as fp:
+                par = tomllib.load(fp)
+            return par.get("stations", {}).get(sta) or par["default"]
+        return {**DEFAULTS[comp], **comps.get(comp, {})}
 
     tab = {t[:-4]: read_csv(os.path.join(args.dataset, t)) for t in man["tables"]}
     for name in man["tables"]:
@@ -473,27 +645,46 @@ def main():
         check_sorted("rcv_clock.csv", tab["rcv_clock"], ["epoch", "station"])
     if tab.get("rcv_bias"):
         check_sorted("rcv_bias.csv", tab["rcv_bias"], ["epoch", "station", "signal"])
-    if tab["slips"]:
-        fail("slips.csv: rows in a dataset without slips")
+    if tab.get("tropo"):
+        check_sorted("tropo.csv", tab["tropo"], ["epoch", "station"])
+    if tab.get("outages"):
+        check_sorted("outages.csv", tab["outages"], ["station", "start", "end"])
+    if tab.get("iono"):
+        check_sorted("iono.csv", tab["iono"], ["epoch", "station", "sat"])
+    for name, comp, written in (
+        ("rcv_clock", "rcv_clock", source["rcv_clock"] == "builtin"),
+        ("tropo", "troposphere", source["troposphere"] != "none"),
+        ("iono", "ionosphere", source["ionosphere"] == "builtin"),
+        ("outages", "outages", source["outages"] != "none"),
+    ):
+        if (name in tab) != written or (written and name != "outages" and not tab[name]):
+            fail("{}.csv: written or not, against the source of {}".format(name, comp))
 
-    # --- a table with a rate: rows from the last grid point before the first
+    # --- a table with a rate: rows from the last grid point at least 0.1 s before the first
     # observation epoch to the first one at or after the last epoch
     for name, key in (
         ("sat_orbit_clock", "sat_orbit_clock"),
         ("sat_bias", "sat_bias"),
         ("rcv_bias", "rcv_bias"),
+        ("tropo", "tropo"),
+        ("iono", "iono"),
     ):
         if not tab.get(name):
             continue
         rate = round(man["table_rates_s"][key] * 1e3)
-        first = -(-k0 * interval // rate) * rate - rate
+        first = (k0 * interval - 100) // rate * rate
         last = -(-(k1 - 1) * interval // rate) * rate
         got = sorted({epochs.ms(r["epoch"]) for r in tab[name]})
-        if got != list(range(first, last + 1, rate)):
+        gaps = (
+            []
+            if name in ("rcv_bias", "tropo")
+            else [[epochs.ms(t) for t in gap] for gap in args.no_truth]
+        )
+        want = [t for t in range(first, last + 1, rate) if not any(t1 < t < t2 for t1, t2 in gaps)]
+        if got != want:
             fail(
-                "{}.csv: rows from {} to {} ms of the period, expected {} to {} every {} ms".format(
-                    name, got[0], got[-1], first, last, rate
-                )
+                "{}.csv: {} epochs from {} to {} ms of the period, expected {} from {} to {} every "
+                "{} ms".format(name, len(got), got[0], got[-1], len(want), want[0], want[-1], rate)
             )
 
     # --- satellite tables
@@ -562,13 +753,44 @@ def main():
     rcv_clock = {
         (r["station"], epochs.ms(r["epoch"])): float(r["clk_s"]) for r in tab.get("rcv_clock") or []
     }
+    if "rcv_clock" in series:
+        for sta in man["subset"]["stations"]:
+            for k in range(k0, k1):
+                val = series["rcv_clock"].eval((sta,), k * interval)[0]
+                rcv_clock[(sta, k * interval)] = val
+
+    def bias(comp, table, name, sig, ms):
+        """Bias of a satellite or a station at the epochs ms: of a table, or of a series."""
+        if comp in series:
+            return np.array([series[comp].eval((name, sig), int(m))[0] for m in ms])
+        return table.get((name, sig), 0.0)
+
+    # --- outages: those of the schedule or of the model that act on an epoch of the run
+    states = {}
+    want = []
+    for sta in man["subset"]["stations"]:
+        states[sta] = events.states(sta)
+        for t1, t2, kind in events.outages(sta):
+            first, last = -(-t1 // interval), max(-(-t2 // interval) - 1, -(-t1 // interval))
+            if first < k1 and last >= k0:
+                want.append((sta, t1, t2, kind))
+    got = [
+        (r["station"], epochs.ms(r["start"]), epochs.ms(r["end"]), r["kind"])
+        for r in tab.get("outages") or []
+    ]
+    if got != want:
+        fail("outages.csv: {} rows, expected {}: {}, {}".format(len(got), len(want), got, want))
 
     # --- arcs
     arcs = {}
+    reasons_of = {}
     for r in tab["arcs"]:
         ks, ke = epochs.ms(r["start"]) // interval, epochs.ms(r["end"]) // interval
         arcs.setdefault((r["station"], r["sat"], r["signal"]), []).append(
             (ks, ke, int(r["arc_id"]), int(r["n_cyc"]))
+        )
+        reasons_of.setdefault((r["station"], r["sat"], r["signal"]), []).append(
+            (r["start_reason"], r["end_reason"])
         )
         if (r["start_reason"] == "start") != (ks == 0) or (r["end_reason"] == "end") != (
             ke == nepoch - 1
@@ -578,18 +800,52 @@ def main():
                     r["station"], r["sat"], r["signal"], r["arc_id"]
                 )
             )
-        if ks > ke or ke < k0 or ks >= k1 or abs(int(r["n_cyc"])) > 1000:
+        if ks > ke or ke < k0 or ks >= k1:
             fail(
-                "arcs.csv: bounds or n_cyc of {} {} {} {}".format(
+                "arcs.csv: bounds of {} {} {} {}".format(
                     r["station"], r["sat"], r["signal"], r["arc_id"]
                 )
             )
     for key, lst in arcs.items():
         ids = [a[2] for a in lst]
-        if any(b[0] <= a[1] + 1 for a, b in zip(lst, lst[1:], strict=False)) or ids != sorted(ids):
-            fail("arcs.csv: arcs of {} {} {} overlap or touch".format(*key))
+        if ids != list(range(ids[0], ids[0] + len(ids))):
+            fail("arcs.csv: arc_id of {} {} {} does not count up".format(*key))
+        check_arcs(key, lst, reasons_of[key], states[key[0]], events.slips(*key), man["seed"], k0)
         if not man["subset"]["partial"] and ids != list(range(1, len(ids) + 1)):
             fail("arcs.csv: arc_id of {} {} {} does not count from 1".format(*key))
+
+    # --- slips.csv: the arcs that start with a slip, in the order epoch, station, sat, signal
+    want, flagged = [], set()
+    for key, lst in arcs.items():
+        slips = events.slips(*key)
+        for a, (first, _) in zip(lst, reasons_of[key], strict=True):
+            if not k0 <= a[0] < k1:
+                continue
+            if first == "slip" and a[0] in slips:
+                size, flag = slips[a[0]]
+                want.append((a[0] * interval, *key, a[2] - 1, a[2], size, flag))
+            else:
+                flag = first in ("outage", "receiver_reset")
+            if flag:
+                flagged.add((*key[:2], a[0] * interval, "L" + key[2][1:]))
+    got = [
+        (
+            epochs.ms(r["epoch"]),
+            r["station"],
+            r["sat"],
+            r["signal"],
+            int(r["arc_from"]),
+            int(r["arc_to"]),
+            int(r["delta_n_cyc"]),
+            {"true": True, "false": False}[r["lli_flagged"]],
+        )
+        for r in tab["slips"]
+    ]
+    if got != sorted(want):
+        fail("slips.csv: {} rows are not the {} slips of the arcs".format(len(got), len(want)))
+    if len(got) < args.min_slips:
+        fail("slips.csv: {} rows, at least {} expected".format(len(got), args.min_slips))
+    nflag = 0
 
     # --- observations
     stations = {
@@ -602,31 +858,120 @@ def main():
     if files != ["obs/{}.rnx".format(s) for s in sorted(stations)]:
         fail("manifest: observation files are not those of the stations")
 
+    # --- atmosphere: the tables against the models of the specification
+    atmos = {}
+    for sta, rr in stations.items():
+        atmos[sta] = model.Atmosphere(
+            man["period"]["start"], rr, man["conventions"]["tropo_mapping"], args.gmf_source
+        )
+    if tab.get("tropo"):
+        worst = [0.0, 0.0]
+        par = {**DEFAULTS["troposphere"], **comps["troposphere"]}
+        for sta in stations:
+            rows = [r for r in tab["tropo"] if r["station"] == sta]
+            t = np.array([epochs.ms(r["epoch"]) for r in rows])
+            zhd, wet = atmos[sta].saastamoinen()
+            worst[0] = max(worst[0], max(abs(float(r["zhd_m"]) - zhd) for r in rows))
+            if source["troposphere"] == "external":
+                if any(r[c] for r in rows for c in ("zwd_m", "grad_n_m", "grad_e_m")):
+                    fail("tropo.csv: a column of the external file is written")
+                continue
+            val = np.array([[float(r[c]) for c in ("zwd_m", "grad_n_m", "grad_e_m")] for r in rows])
+            nodes = model.gauss_markov(
+                model.stream(man["seed"], "troposphere", sta), int(t[-1] // 30000) + 2, 30.0, par
+            )[0]
+            want = wet + np.interp(t, np.arange(len(nodes)) * 30000.0, par["sigma_m"] * nodes)
+            worst[1] = max(worst[1], np.abs(val[:, 0] - want).max())
+            if np.abs(val[:, 1:] - [par["grad_n_m"], par["grad_e_m"]]).max() > 1e-6:
+                fail("tropo.csv: the gradients of {} are not those configured".format(sta))
+            atmos[sta].zenith = (t, zhd, val)
+        print("tropo: zhd_m within {:.7f} m, zwd_m within {:.7f} m of the model".format(*worst))
+        if max(worst) > 1e-6:
+            fail("tropo.csv: the zenith delays are not those of the builtin model")
+    iono_rows = {}
+    for r in tab.get("iono") or []:
+        row = (epochs.ms(r["epoch"]), float(r["stec_tecu"]))
+        iono_rows.setdefault((r["station"], r["sat"]), []).append(row)
+    if iono_rows:
+        par = {**DEFAULTS["ionosphere"], **comps["ionosphere"]}
+        rate = round(man["table_rates_s"]["iono"] * 1e3)
+        grid = np.array(sorted({t for rows in iono_rows.values() for t, _ in rows}))
+        worst, nrow = 0.0, 0
+        for sta, rr in stations.items():
+            for sat in tables:
+                _, _, _, inside, los = model_range(tables[sat], rr, grid * 1e-3)
+                inside &= tables[sat].eval(grid * 1e-3 - 0.075)[2]
+                az, el = atmos[sta].azel(los)
+                rows = dict(iono_rows.get((sta, sat), []))
+                have = np.isin(grid, np.array(sorted(rows), dtype=np.int64))
+                if np.any(inside & (np.abs(el) > EL_TOL) & (have != (el > 0.0))):
+                    fail("iono.csv: {} {}: rows are not those above the horizon".format(sta, sat))
+                want = atmos[sta].stec(grid, az, el, par)
+                got = np.array([rows.get(int(t), np.nan) for t in grid])
+                pick = have & inside
+                nrow += int(pick.sum())
+                if pick.any():
+                    worst = max(worst, np.abs(got - want)[pick].max())
+        print("iono: {} rows of iono.csv within {:.6f} TECU of the model".format(nrow, worst))
+        if worst > 2e-5 or not nrow:
+            fail("iono.csv: stec_tecu is not that of the builtin model")
+
+    def delays(sta, sat, ms, az, el):
+        """Slant tropospheric delay (m) and STEC (TECU) at the epochs ms, from tables and files."""
+        trop, stec = np.zeros(len(ms)), np.zeros(len(ms))
+        if source["troposphere"] == "external":
+            val = np.array([series["troposphere"].eval((sta,), int(m)) for m in ms])
+            trop = atmos[sta].slant(ms, az, el, atmos[sta].saastamoinen()[0], val)
+        elif source["troposphere"] == "builtin":
+            t, zhd, val = atmos[sta].zenith
+            val = np.stack([np.interp(ms, t, val[:, i]) for i in range(3)], axis=1)
+            trop = atmos[sta].slant(ms, az, el, zhd, val)
+        if source["ionosphere"] == "external":
+            stec = np.array([series["ionosphere"].eval((sta, sat), int(m))[0] for m in ms])
+        elif source["ionosphere"] == "builtin":
+            t, val = np.array(iono_rows[(sta, sat)]).T
+            stec = np.interp(ms, t, val)
+            gap = t[np.clip(np.searchsorted(t, ms), 0, len(t) - 1)] - ms
+            if np.any(gap > rate) or np.any(ms < t[0]) or np.any(ms > t[-1]):
+                fail("iono.csv: {} {}: an observation is not between two rows".format(sta, sat))
+        return trop, stec
+
     amb = {}  # (station, sat, signal) -> (float ambiguity per epoch, arc id per epoch)
     seen, nobs, nout, nmask = set(), 0, 0, 0
     res_code, res_phase, z_code, z_phase = [], [], [], []
     mask = math.radians(config["observables"]["elevation_mask_deg"])
     run_ms = np.arange(k0, k1, dtype=np.int64) * interval
     for sta in sorted(stations):
-        obs, types = read_rinex(os.path.join(args.dataset, "obs", sta + ".rnx"), epochs)
+        obs, types, lli = read_rinex(os.path.join(args.dataset, "obs", sta + ".rnx"), epochs)
+        # the indicator at the first epoch after an outage and at the slips that say so, no other
+        nflag += len(lli)
+        if {(sta, *k) for k in lli} != {f for f in flagged if f[0] == sta} or set(lli.values()) - {
+            "1"
+        }:
+            fail(
+                "{}: the loss-of-lock indicators are not those of the slips and outages".format(sta)
+            )
+        lost = np.array([bool(states[sta][0][k]) for k in range(k0, k1)])
         if types != [k + s[1:] for s in signals for k in "CL"]:
             fail("{}: observation types {}".format(sta, types))
+        noise = station_params("noise", sta) if noise_on else DEFAULTS["noise"]
+        multi = station_params("multipath", sta) if source["multipath"] != "none" else None
         # every satellite with a truth, observed or not, at every epoch of the run
         run_dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in run_ms])
         for sat in sorted(tables):
             trx = run_ms * 1e-3 - run_dtr
-            _, _, el, inside = model_range(tables[sat], stations[sta], trx)
+            _, _, el, inside, _ = model_range(tables[sat], stations[sta], trx)
             # the simulator starts its light-time iteration at 0.075 s and
             # needs a truth there too: next to a gap the two can differ
             inside &= tables[sat].eval(trx - 0.075)[2]
             judged = inside & (np.abs(el - mask) > EL_TOL)
             observed = np.isin(run_ms, np.array(sorted(obs.get(sat, {})), dtype=np.int64))
             nmask += int(judged.sum())
-            wrong = judged & (observed != (el >= mask))
+            wrong = judged & (observed != ((el >= mask) & ~lost))
             if wrong.any():
                 fail(
                     "{} {}: at {} epochs the satellite is observed below the elevation mask "
-                    "or not observed above it".format(sta, sat, int(wrong.sum()))
+                    "or not observed above it, or in an outage".format(sta, sat, int(wrong.sum()))
                 )
         for sat in set(obs) | {k[1] for k in arcs if k[0] == sta}:
             rec = obs.get(sat, {})
@@ -658,7 +1003,7 @@ def main():
                 fail("{} {}: observed and not in sat_orbit_clock.csv".format(sta, sat))
                 continue
             dtr = np.array([rcv_clock.get((sta, int(m)), 0.0) for m in ms])
-            rho, dts, el, inside = model_range(tables[sat], stations[sta], ms * 1e-3 - dtr)
+            rho, dts, el, inside, los = model_range(tables[sat], stations[sta], ms * 1e-3 - dtr)
             nout += int((~inside).sum())
             rng = rho + C_LIGHT * (dtr - dts)
             if np.any(np.isnan(rng)):
@@ -673,8 +1018,19 @@ def main():
                 if noise["elevation_dependence"] == "cosecant"
                 else np.ones(len(el))
             )
+            az, el_atm = atmos[sta].azel(los)
+            trop, stec = delays(sta, sat, ms, az, el_atm)
             for sig in signals:
                 lam = C_LIGHT / FREQ[sig[1]]
+                ion = 40.3e16 * stec / FREQ[sig[1]] ** 2
+                rcode, rphase = rng + trop + ion, rng + trop - ion
+                if multi:
+                    # the process runs from the period start for every epoch
+                    key = model.stream(man["seed"], "multipath", sta, sat, sig)
+                    unit = model.gauss_markov(key, int(ks.max()) + 1, interval * 1e-3, multi)
+                    fac = 1.0 / np.sin(el) if multi["elevation_dependence"] == "cosecant" else 1.0
+                    rcode = rcode + multi["code_sigma_m"] * fac * unit[0][ks]
+                    rphase = rphase + multi["phase_sigma_m"] * fac * unit[1][ks]
                 code = np.array([rec[m].get("C" + sig[1:], np.nan) for m in ms])
                 phase = np.array([rec[m].get("L" + sig[1:], np.nan) for m in ms])
                 n = np.zeros(len(ms))
@@ -684,11 +1040,18 @@ def main():
                     n[in_arc], arc[in_arc] = a[3], a[2]
                 flt = np.full(nepoch, np.nan)
                 ids = np.zeros(nepoch, dtype=np.int64)
-                flt[ks], ids[ks] = phase - rng / lam, arc
+                flt[ks], ids[ks] = phase - rphase / lam, arc
                 amb[(sta, sat, sig)] = (flt, ids)
-                rc = code - (rng + rcv_code.get((sta, sig), 0.0) - sat_code.get((sat, sig), 0.0))
+                rc = code - (
+                    rcode
+                    + bias("rcv_code_bias", rcv_code, sta, sig, ms)
+                    - bias("sat_code_bias", sat_code, sat, sig, ms)
+                )
                 rp = phase - (
-                    rng / lam + n + rcv_phase.get((sta, sig), 0.0) - sat_phase.get((sat, sig), 0.0)
+                    rphase / lam
+                    + n
+                    + bias("rcv_phase_bias", rcv_phase, sta, sig, ms)
+                    - bias("sat_phase_bias", sat_phase, sat, sig, ms)
                 )
                 res_code.append(rc[inside])
                 res_phase.append(rp[inside])
@@ -726,8 +1089,8 @@ def main():
                 continue
             # the simulator adds the Earth rotation as the first-order term of
             # geodist() and this script as a rotation: up to 0.1 mm apart
-            bias = 1e-4 / noise[name + "_sigma_m"]
-            if abs(mean) > 5.0 / math.sqrt(len(z)) + bias or abs(std - 1.0) > 0.05 or worst > 6.0:
+            offset = 1e-4 / noise[name + "_sigma_m"]
+            if abs(mean) > 5.0 / math.sqrt(len(z)) + offset or abs(std - 1.0) > 0.05 or worst > 6.0:
                 fail("obs: the {} residuals are not the configured noise".format(name))
     else:
         worst_c, worst_p = np.abs(res_code).max(), np.abs(res_phase).max()
@@ -744,6 +1107,13 @@ def main():
                     lim_c, lim_p
                 )
             )
+
+    if tab["slips"] or tab.get("outages"):
+        print(
+            "events: {} slips, {} outages, {} phases with a loss-of-lock indicator".format(
+                len(tab["slips"]), len(tab.get("outages") or []), nflag
+            )
+        )
 
     # --- double differences of the float ambiguities against those of n_cyc
     ngroup = nskip = 0
@@ -804,10 +1174,15 @@ def main():
     for row in args.expect_arc:
         if row not in lines:
             fail("arcs.csv: no row " + row)
-    lines = {",".join(r.values()) for r in tab["iode_changes"]}
-    for row in args.expect_iode:
-        if row not in lines:
-            fail("iode_changes.csv: no row " + row)
+    for name, rows in (
+        ("iode_changes", args.expect_iode),
+        ("slips", args.expect_slip),
+        ("outages", args.expect_outage),
+    ):
+        lines = {",".join(r.values()) for r in tab.get(name) or []}
+        for row in rows:
+            if row not in lines:
+                fail("{}.csv: no row {}".format(name, row))
     for sat in args.no_brdc:
         if sat not in seen or sat not in by_sat or any(r["iode"] for r in by_sat[sat]):
             fail("{}: expected observed and without a broadcast record".format(sat))

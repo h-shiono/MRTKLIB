@@ -24,6 +24,11 @@
 #define MAXBUFF 4096 /* size of line buffer */
 #define MAXHIST 256  /* size of history buffer */
 
+/* stop requests to a console (vt_t.stop) */
+#define VT_RUN 0    /* none */
+#define VT_NOWAIT 1 /* output that would have to wait for the terminal or client fails */
+#define VT_STOP 2   /* input and output fail, waits end */
+
 /* type definitions ----------------------------------------------------------*/
 typedef struct vt_tag {  /* virtual console type */
     int state;           /* state(0:close,1:open) */
@@ -39,8 +44,8 @@ typedef struct vt_tag {  /* virtual console type */
     char esc[8];         /* escape buffer */
     char* hist[MAXHIST]; /* history buffer */
     FILE* logfp;         /* log file pointer */
-    /* stop request set by another thread (NULL: none): input returns as on a
-     * closed console. The flag must outlive the vt. */
+    /* stop request set by another thread (VT_RUN, VT_NOWAIT or VT_STOP; NULL:
+     * none). The flag must outlive the vt. */
     const atomic_int* stop;
 } vt_t;
 
@@ -51,7 +56,12 @@ extern int vt_getc(vt_t* vt, char* c);
 extern int vt_gets(vt_t* vt, char* buff, int n);
 extern int vt_putc(vt_t* vt, char c);
 extern int vt_puts(vt_t* vt, const char* buff);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
 extern int vt_printf(vt_t* vt, const char* format, ...);
+extern int vt_stopped(const vt_t* vt);
+extern void vt_sleep(const vt_t* vt, int ms);
 extern int vt_chkbrk(vt_t* vt);
 extern int vt_openlog(vt_t* vt, const char* file);
 extern void vt_closelog(vt_t* vt);

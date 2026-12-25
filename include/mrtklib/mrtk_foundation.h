@@ -150,6 +150,31 @@ extern "C" {
 #ifndef MAXOBS
 #define MAXOBS 96 /* max number of obs in an epoch */
 #endif
+
+/* NFREQ, NEXOBS, MAXOBS and ENA* change the layout of the public structs, so
+ * a program must see the values the library was built with. CMake defines
+ * MRTK_USE_BUILD_CONFIG for every target that links mrtklib; the build-time
+ * values are then read from the generated mrtk_build_config.h, and a missing
+ * header is an error too. OBS_100HZ (DTTOL below) and MAXFREQ change no
+ * struct and are not checked. */
+#if defined(MRTK_USE_BUILD_CONFIG) && MRTK_USE_BUILD_CONFIG
+#include "mrtklib/mrtk_build_config.h"
+#if NFREQ != MRTK_BUILD_NFREQ
+#error "NFREQ differs from the value mrtklib was built with (do not define it yourself)"
+#endif
+#if NEXOBS != MRTK_BUILD_NEXOBS
+#error "NEXOBS differs from the value mrtklib was built with (do not define it yourself)"
+#endif
+#if MAXOBS != MRTK_BUILD_MAXOBS
+#error "MAXOBS differs from the value mrtklib was built with (do not define it yourself)"
+#endif
+#if defined(ENAGLO) != MRTK_BUILD_ENAGLO || defined(ENAGAL) != MRTK_BUILD_ENAGAL || \
+    defined(ENAQZS) != MRTK_BUILD_ENAQZS || defined(ENACMP) != MRTK_BUILD_ENACMP || \
+    defined(ENAIRN) != MRTK_BUILD_ENAIRN || defined(ENALEO) != MRTK_BUILD_ENALEO
+#error "ENAGLO/ENAGAL/ENAQZS/ENACMP/ENAIRN/ENALEO differ from those mrtklib was built with"
+#endif
+#endif
+
 #define MAXRCV 64     /* max receiver number (1 to MAXRCV) */
 #define MAXOBSTYPE 64 /* max number of obs type in RINEX */
 #ifdef OBS_100HZ

@@ -577,7 +577,7 @@ void outbsnxrefb(FILE* fp, int type, char* reftext) {
         return;
     }
     if (strlen(reftext) > 60) {
-        trace(NULL, 2, "outbsnxrefb error: comment length over %d[60]\n", strlen(reftext));
+        trace(NULL, 2, "outbsnxrefb error: comment length over %d[60]\n", (int)strlen(reftext));
         return;
     }
     trace(NULL, 3, "outbsnxrefb: \n");
@@ -622,7 +622,7 @@ void outbsnxcomb(FILE* fp, char* comtext) {
         return;
     }
     if (strlen(comtext) > 79) {
-        trace(NULL, 2, "outbsnxcomb error: comment length over %d[79]\n", strlen(comtext));
+        trace(NULL, 2, "outbsnxcomb error: comment length over %d[79]\n", (int)strlen(comtext));
         return;
     }
     trace(NULL, 3, "outbsnxcomb: %s\n", comtext);

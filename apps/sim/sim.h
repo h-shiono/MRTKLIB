@@ -25,22 +25,35 @@
 
 #define SIM_SPEC_INPUT "sim-input-v0" /* identifier of the input specification */
 #define SIM_SPEC_TRUTH "sim-truth-v0" /* identifier of the truth specification */
-#define SIM_SPEC_VERSION "0.2"        /* version of the specifications that this program follows */
+#define SIM_SPEC_VERSION "0.5"        /* version of the specifications that this program follows */
 
-#define SIM_MAXPATH 1024                   /* max length of a file path, terminator included */
-#define SIM_MAXFILE 16                     /* max number of files of one orbit/clock key */
-#define SIM_MAXSIG NFREQ                   /* max number of signals: one observation slot each */
-#define SIM_MAXNAME 32                     /* max length of a station name, terminator included */
-#define SIM_MAXLABEL 64                    /* max length of a free-form station label, terminator included */
-#define SIM_MAXSCENARIO 256                /* max length of the scenario label, terminator included */
-#define SIM_MAXINPUT (1 + 3 * SIM_MAXFILE) /* max number of input files: stations, nav, sp3, clk */
+#define SIM_MAXPATH 1024    /* max length of a file path, terminator included */
+#define SIM_MAXFILE 16      /* max number of files of one orbit/clock key */
+#define SIM_MAXSIG NFREQ    /* max number of signals: one observation slot each */
+#define SIM_MAXNAME 32      /* max length of a station name, terminator included */
+#define SIM_MAXLABEL 64     /* max length of a free-form station label, terminator included */
+#define SIM_MAXSCENARIO 256 /* max length of the scenario label, terminator included */
+#define SIM_MAXINPUT \
+    (1 + 3 * SIM_MAXFILE + SIM_NCOMP) /* max number of input files: stations, nav, sp3, clk, external */
 
 /* range of the integer ambiguity of an arc (cycles): wide enough that two arcs
    rarely share a value, small enough that the phase stays close to the code */
 #define SIM_AMB_MAX 1000
 
+/* range of a slip whose size a schedule leaves open (`random`), and the largest
+   size of a slip of a schedule and of the builtin model (cycles) */
+#define SIM_SLIP_RANDOM 100
+#define SIM_SLIP_MAX 1000000
+#define SIM_SLIP_MAX_BUILTIN 10000
+
 /* orbit and clock modes (sim-truth.md section 4) */
 enum { SIM_ORB_FINAL = 0, SIM_ORB_NONE };
+
+/* tropospheric mapping functions (`conventions.tropo_mapping`) */
+enum { SIM_MAPF_GMF = 0, SIM_MAPF_NMF };
+
+/* interpolation of an external series (sim-input.md section 2.1) */
+enum { SIM_INTERP_HOLD = 0, SIM_INTERP_LINEAR, SIM_INTERP_CUBIC };
 
 /* component sources */
 enum { SIM_SRC_NONE = 0, SIM_SRC_BUILTIN, SIM_SRC_EXTERNAL };
@@ -65,7 +78,19 @@ enum {
 enum { SIM_RATE_SAT_ORBIT_CLOCK = 0, SIM_RATE_SAT_BIAS, SIM_RATE_RCV_BIAS, SIM_RATE_TROPO, SIM_RATE_IONO, SIM_NRATE };
 
 /* how an arc starts or ends (sim-truth.md section 5.2) */
-enum { SIM_ARC_START = 0, SIM_ARC_RISE, SIM_ARC_SET, SIM_ARC_NO_ORBIT_CLOCK, SIM_ARC_END };
+enum {
+    SIM_ARC_START = 0,
+    SIM_ARC_RISE,
+    SIM_ARC_SET,
+    SIM_ARC_NO_ORBIT_CLOCK,
+    SIM_ARC_SLIP,
+    SIM_ARC_OUTAGE,
+    SIM_ARC_RECEIVER_RESET,
+    SIM_ARC_END
+};
+
+/* kinds of outages (sim-input.md section 3.2) */
+enum { SIM_OUT_MAINTENANCE = 0, SIM_OUT_RECEIVER_RESET, SIM_OUT_DATA_GAP, SIM_NOUT };
 
 /* truth tables, in the order the manifest lists them */
 enum {
@@ -75,8 +100,11 @@ enum {
     SIM_TAB_SAT_BIAS,
     SIM_TAB_RCV_CLOCK,
     SIM_TAB_RCV_BIAS,
+    SIM_TAB_TROPO,
+    SIM_TAB_IONO,
     SIM_TAB_ARCS,
     SIM_TAB_SLIPS,
+    SIM_TAB_OUTAGES,
     SIM_NTAB
 };
 
@@ -100,22 +128,36 @@ typedef struct {
     double lambda; /**< carrier wavelength (m) */
 } sim_sig_t;
 
-#define SIM_MAXPARAM 4 /* max number of parameters of a builtin model */
+#define SIM_MAXPARAM 5 /* max number of parameters of a builtin model */
 
 /** @brief One effective parameter of a builtin model, as the manifest holds it. */
 typedef struct {
     const char* key; /**< key of the configuration */
     const char* str; /**< value of a key that takes a name; NULL for a number */
     double num;      /**< value of a key that takes a number */
+    int integer;     /**< 1: the type of the key is integer, not real */
 } sim_param_t;
+
+/** @brief Parameters of the noise or of the multipath of a station. */
+typedef struct {
+    double code, phase; /**< code_sigma_m, phase_sigma_m */
+    double tau;         /**< tau_s (multipath only) */
+    int cosecant;       /**< elevation_dependence = "cosecant" */
+} sim_err_t;
 
 /** @brief Parameters of the builtin models (sim-input.md section 1.5). */
 typedef struct {
     double clk_sigma, clk_tau;             /**< rcv_clock: sigma_s, tau_s */
     double sat_code_sigma, sat_code_intra; /**< sat_code_bias: sigma_m, intra_freq_sigma_m */
     double rcv_code_sigma;                 /**< rcv_code_bias: sigma_m */
-    double noise_code, noise_phase;        /**< noise: code_sigma_m, phase_sigma_m */
-    int noise_cosecant;                    /**< noise: elevation_dependence = "cosecant" */
+    double vtec_min, vtec_amp;             /**< ionosphere: vtec_min_tecu, vtec_amplitude_tecu */
+    double zwd_sigma, zwd_tau;             /**< troposphere: sigma_m, tau_s */
+    double grad_n, grad_e;                 /**< troposphere: grad_n_m, grad_e_m */
+    sim_err_t noise, mp;                   /**< noise and multipath of every station */
+    double slip_sig, slip_sat, slip_sta;   /**< slips: signal_, satellite_, station_rate_per_h */
+    double slip_lli;                       /**< slips: lli_fraction */
+    int slip_max;                          /**< slips: max_delta_cyc */
+    double out_rate, out_len, out_reset;   /**< outages: rate_per_day, mean_length_s, reset_rate_per_day */
 } sim_par_t;
 
 /** @brief One station of the station file. */
@@ -127,15 +169,79 @@ typedef struct {
     char antenna[SIM_MAXLABEL];  /**< free-form label, copied through */
     char receiver[SIM_MAXLABEL]; /**< free-form label, copied through */
     char tier[SIM_MAXLABEL];     /**< free-form label, copied through */
+    sim_err_t noise, mp;         /**< its noise and multipath, of the builtin model or of an external file */
 } sim_sta_t;
 
 /** @brief One input file of the configuration, as the manifest lists it. */
 typedef struct {
-    const char* role;          /**< "stations", "nav", "sp3" or "clk" */
+    const char* role;          /**< "stations", "nav", "sp3", "clk" or "external" */
+    int comp;                  /**< component of an external file, -1 = none */
     const char* path;          /**< its resolved path: a field of the configuration */
     char written[SIM_MAXPATH]; /**< its path as the configuration writes it */
     char sha256[65];           /**< SHA-256 of its content (hex) */
 } sim_input_t;
+
+#define SIM_MAXVAL 3 /* max number of values of a record of an external series */
+
+/** @brief The records of one key (station, satellite, signal) of an external series. */
+typedef struct {
+    int64_t* ms; /**< epochs, as offsets from the period start (ms), increasing */
+    double* val; /**< values: nval of the series per record */
+    int n, nmax; /**< number of records, and of those there is room for */
+} sim_records_t;
+
+/** @brief An external time series of a component. */
+typedef struct {
+    const char* file; /**< path, for messages */
+    int comp;         /**< component (SIM_COMP_???) */
+    int interp;       /**< SIM_INTERP_??? */
+    int nval;         /**< number of values of a record */
+    int nsig;         /**< number of signals the keys tell apart */
+    int nrec;         /**< number of keys */
+    sim_records_t* rec;
+} sim_series_t;
+
+/** @brief One row of a schedule of slips, or a part of one: the slips of a station at an observation epoch. */
+typedef struct {
+    int64_t k;     /**< observation epoch it applies at, as an index in the whole period */
+    int sat;       /**< satellite number, 0: all */
+    int sig;       /**< signal index, -1: all */
+    int64_t delta; /**< size (cycles), 0: random */
+    int lli;       /**< 1: the loss-of-lock indicator is set */
+    int line;      /**< line of the file */
+} sim_sliprow_t;
+
+/** @brief One outage of a station. */
+typedef struct {
+    int64_t start, end; /**< bounds, as offsets from the period start (ms), end not included */
+    int64_t k0, k1;     /**< observation epochs without observations: k0 <= k < k1; none when equal */
+    int kind;           /**< SIM_OUT_??? */
+    int line;           /**< line of the file, 0: builtin */
+} sim_outage_t;
+
+/** @brief Slips and outages of one station. */
+typedef struct {
+    sim_sliprow_t* slip; /**< rows of an external schedule, in the order of their epochs */
+    int nslip, nslipmax;
+    sim_outage_t* out; /**< outages that act on an observation epoch of the period, in time order */
+    int nout, noutmax;
+} sim_events_t;
+
+/** @brief Random streams of the slips of one station and satellite. */
+typedef struct {
+    sim_stream_t sat;             /**< events of the satellite */
+    sim_stream_t sig[SIM_MAXSIG]; /**< events and sizes of each signal */
+} sim_slipstream_t;
+
+/** @brief One slip that was injected: a row of `slips.csv`. */
+typedef struct {
+    int64_t k;     /**< first observation epoch of the new arc */
+    int ista;      /**< station, as an index in sel[] of the configuration */
+    int sat, sig;  /**< satellite number and signal index */
+    int arc;       /**< arc_id of the new arc */
+    int64_t delta; /**< size (cycles) */
+    int lli;       /**< 1: the loss-of-lock indicator is set */
+} sim_slip_t;
 
 /** @brief A loaded `sim.toml`. Paths are resolved (sim-input.md section 1). */
 typedef struct {
@@ -146,6 +252,7 @@ typedef struct {
     sim_input_t input[SIM_MAXINPUT];
     int64_t seed;        /**< random seed */
     gtime_t start, end;  /**< period (GPST), end not included */
+    int64_t period_ms;   /**< length of the period (ms) */
     int64_t interval_ms; /**< epoch interval (ms) */
     int64_t nepoch;      /**< number of epochs of the period */
     int navsys;          /**< systems (SYS_???) */
@@ -155,6 +262,7 @@ typedef struct {
     int nsat;                 /**< number of satellites of the selected systems */
     int sat[MAXSAT];          /**< their numbers, in the order of their ids ("G01" < "G02") */
     double elmask;            /**< elevation mask (rad) */
+    int mapf;                 /**< tropospheric mapping function (SIM_MAPF_???) */
     char stafile[SIM_MAXPATH];
     int nsta;
     sim_sta_t* sta; /**< stations, in the order of the station file */
@@ -163,17 +271,21 @@ typedef struct {
     char nav[SIM_MAXFILE][SIM_MAXPATH];
     char sp3[SIM_MAXFILE][SIM_MAXPATH];
     char clk[SIM_MAXFILE][SIM_MAXPATH];
-    int source[SIM_NCOMP];      /**< source of each component (SIM_SRC_???) */
-    sim_par_t par;              /**< parameters of the builtin models */
-    char outdir[SIM_MAXPATH];   /**< dataset directory */
-    int64_t rate_ms[SIM_NRATE]; /**< table rates (ms) */
-    char frame[8];              /**< reference frame of the truth, set by sim_load_products() */
-    int nsel;                   /**< number of stations this run generates */
-    int* sel;                   /**< their indices in sta[], in the order of the station names */
-    int64_t k0, k1;             /**< observation epochs this run generates: k0 <= k < k1 */
-    int64_t span_ms[2];         /**< span of the run as offsets from the period start (ms), end not included */
-    int partial;                /**< 1: the run generates a part, not every station and the whole period */
-    int overwrite;              /**< 1: replace the files that a manifest in the output directory lists */
+    int source[SIM_NCOMP];            /**< source of each component (SIM_SRC_???) */
+    char ext[SIM_NCOMP][SIM_MAXPATH]; /**< file of an external component */
+    int interp[SIM_NCOMP];            /**< its interpolation (SIM_INTERP_???), -1: not a time series */
+    sim_series_t* series[SIM_NCOMP];  /**< its records, read by sim_load_series(); NULL: not a time series */
+    sim_events_t* events;             /**< slips and outages per station in sta[], set by sim_load_events() */
+    sim_par_t par;                    /**< parameters of the builtin models */
+    char outdir[SIM_MAXPATH];         /**< dataset directory */
+    int64_t rate_ms[SIM_NRATE];       /**< table rates (ms) */
+    char frame[8];                    /**< reference frame of the truth, set by sim_load_products() */
+    int nsel;                         /**< number of stations this run generates */
+    int* sel;                         /**< their indices in sta[], in the order of the station names */
+    int64_t k0, k1;                   /**< observation epochs this run generates: k0 <= k < k1 */
+    int64_t span_ms[2];               /**< span of the run as offsets from the period start (ms), end not included */
+    int partial;                      /**< 1: the run generates a part, not every station and the whole period */
+    int overwrite;                    /**< 1: replace the files that a manifest in the output directory lists */
 } sim_cfg_t;
 
 /** @brief Satellite biases of the builtin models, by satellite number - 1 and signal index. */
@@ -192,6 +304,35 @@ typedef struct {
     int64_t k;           /**< number of steps taken */
     int on;              /**< 0: the component is off and the clock is zero */
 } sim_clock_t;
+
+/** @brief Zenith wet delay of one station: a mean and a first-order Gauss-Markov process on 30 s nodes. */
+typedef struct {
+    sim_stream_t stream; /**< random stream of the station */
+    double phi, q;       /**< transition factor and deviation of the driving noise (m) */
+    double sigma;        /**< stationary deviation (m) */
+    double x[2];         /**< process at the nodes k - 1 and k (m) */
+    int64_t k;           /**< later one of the two nodes */
+} sim_tropo_t;
+
+/** @brief Zenith delays and gradients of a station at an epoch. */
+typedef struct {
+    double zhd, zwd;       /**< zenith hydrostatic and wet delay (m) */
+    double grad_n, grad_e; /**< gradients to the north and to the east (m) */
+} sim_zenith_t;
+
+/** @brief Multipath of one station, satellite and signal: first-order Gauss-Markov processes of deviation 1. */
+typedef struct {
+    sim_stream_t stream; /**< random stream */
+    double phi, q;       /**< transition factor and deviation of the driving noise */
+    double code, phase;  /**< code and phase process at the last step */
+} sim_mp_t;
+
+/** @brief Global Mapping Function at one place: what does not depend on time and elevation. */
+typedef struct {
+    double lat, hgt; /**< latitude (rad) and ellipsoidal height (m) */
+    double ahm, aha; /**< hydrostatic coefficient a: mean and annual amplitude */
+    double awm, awa; /**< wet coefficient a: mean and annual amplitude */
+} sim_gmf_t;
 
 /** @brief One arc: a continuous tracking interval of a station, satellite and signal. */
 typedef struct {
@@ -258,7 +399,7 @@ int sim_load_products(sim_cfg_t* cfg, nav_t* nav);
 int sim_load_config(const char* path, sim_cfg_t* cfg);
 
 /**
- * @brief Release what sim_load_config() and sim_select() allocated.
+ * @brief Release what sim_load_config(), sim_select(), sim_load_series() and sim_load_events() allocated.
  * @param[in,out] cfg  configuration
  */
 void sim_free_config(sim_cfg_t* cfg);
@@ -288,6 +429,36 @@ gtime_t sim_time(const sim_cfg_t* cfg, int64_t ms);
  * @return `start + k * interval`, computed from k so that it does not depend on where a run starts
  */
 gtime_t sim_epoch(const sim_cfg_t* cfg, int64_t k);
+
+/**
+ * @brief Read a time of the form `YYYY-MM-DDThh:mm:ss[.sss]` (GPST).
+ * @param[in]  str   text
+ * @param[out] time  time
+ * @return 1 on success, 0 when the text has another form
+ */
+int sim_parse_time(const char* str, gtime_t* time);
+
+/**
+ * @brief Offset of a time from the period start.
+ * @param[in] cfg   configuration
+ * @param[in] time  time (GPST)
+ * @return offset (ms)
+ */
+int64_t sim_offset(const sim_cfg_t* cfg, gtime_t time);
+
+/**
+ * @brief Cut the next field of a CSV line, without the blanks around it.
+ * @param[in,out] line  rest of the line, NULL after the last field; it is modified
+ * @return the field, or NULL when the line has no further one
+ */
+char* sim_csv_field(char** line);
+
+/**
+ * @brief Whether a text is a station name of the specification.
+ * @param[in] name  Text
+ * @return 1 = 1 to SIM_MAXNAME - 1 letters, digits, '_' and '-', 0 = not
+ */
+int sim_valid_name(const char* name);
 
 /**
  * @brief Write a time of the period as `YYYY-MM-DDThh:mm:ss.sss` (GPST).
@@ -387,6 +558,172 @@ double sim_normal(const sim_stream_t* stream, uint64_t counter, uint64_t draw);
 int64_t sim_integer(const sim_stream_t* stream, uint64_t counter, uint64_t draw, int64_t lo, int64_t hi);
 
 /*----------------------------------------------------------------------------
+ * sim_series.c : external time series
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Read the external time series of the configuration.
+ *
+ * Of a series with stations only the records of the stations of the run are
+ * kept, but every row of the file is checked. External satellite code biases
+ * are checked against the clock datum, and an external receiver clock has a
+ * value at every epoch of the period, also for a part.
+ *
+ * @param[in,out] cfg  configuration, after sim_select()
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_load_series(sim_cfg_t* cfg);
+
+/**
+ * @brief Release the external time series.
+ * @param[in,out] cfg  configuration
+ */
+void sim_free_series(sim_cfg_t* cfg);
+
+/**
+ * @brief Value of an external series at an observation epoch (sim-input.md section 2.1).
+ * @param[in]  cfg   configuration
+ * @param[in]  comp  component (SIM_COMP_???) with an external series
+ * @param[in]  sta   station, or NULL when the series has none
+ * @param[in]  sat   satellite number, or 0 when the series has none
+ * @param[in]  sig   signal index, or 0 when the series has none
+ * @param[in]  ms    epoch, as an offset from the period start (ms)
+ * @param[out] val   the values of the series
+ * @return 1 on success, 0 when the series has no value there (reported on stderr)
+ */
+int sim_series_eval(const sim_cfg_t* cfg, int comp, const sim_sta_t* sta, int sat, int sig, int64_t ms, double* val);
+
+/**
+ * @brief Read the rows of an external CSV file (sim-input.md section 2).
+ *
+ * Checks what every external file has in common: the header, the number of
+ * fields, the length of the lines, no NUL character.
+ *
+ * @param[in]     file    path
+ * @param[in]     header  header row: the names of the columns, separated by commas
+ * @param[in]     row     function that takes the fields of a row and its line number and returns 0 to stop
+ * @param[in,out] arg     argument of that function
+ * @param[out]    nrow    number of rows
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_read_csv(const char* file, const char* header, int (*row)(void* arg, char** field, int line), void* arg,
+                 int* nrow);
+
+/**
+ * @brief Find a station by its name.
+ * @param[in]  cfg   configuration, after sim_select()
+ * @param[in]  name  station name
+ * @param[out] used  1: a station that the run generates
+ * @return its index in sta[], -1 when the station file does not have it
+ */
+int sim_find_station(const sim_cfg_t* cfg, const char* name, int* used);
+
+/**
+ * @brief Find a satellite by its identifier, in the form that the tables have (`G01`).
+ * @param[in]  cfg   configuration
+ * @param[in]  name  identifier
+ * @param[out] used  1: a satellite of the selected systems
+ * @return satellite number, 0 when the text is no such identifier
+ */
+int sim_find_satellite(const sim_cfg_t* cfg, const char* name, int* used);
+
+/*----------------------------------------------------------------------------
+ * sim_events.c : slips and outages
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Name of a kind of outage, as in the schedule and in `outages.csv`.
+ * @param[in] kind  SIM_OUT_???
+ * @return the name
+ */
+const char* sim_outage_name(int kind);
+
+/**
+ * @brief Read the schedules of slips and outages, or draw the outages of the builtin model.
+ *
+ * Sets `cfg->events` for the stations of the run, over the whole period also
+ * for a part. Rows of other stations are checked for their form only.
+ *
+ * @param[in,out] cfg  configuration, after sim_select()
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_load_events(sim_cfg_t* cfg);
+
+/**
+ * @brief Release the slips and outages.
+ * @param[in,out] cfg  configuration
+ */
+void sim_free_events(sim_cfg_t* cfg);
+
+/**
+ * @brief Keys of the random streams of the slips of a satellite at a station.
+ * @param[in]  cfg     configuration
+ * @param[in]  sta     station
+ * @param[in]  sat     satellite number, or 0 for the events of the whole station
+ * @param[out] stream  streams; with `sat` = 0 only `stream->sat` is set
+ */
+void sim_slip_streams(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, sim_slipstream_t* stream);
+
+/**
+ * @brief Whether the builtin model has an event of a satellite or of a station at an epoch.
+ * @param[in] cfg     configuration
+ * @param[in] stream  streams of the satellite or of the station
+ * @param[in] rate    rate of these events (1/h)
+ * @param[in] k       epoch index in the period
+ * @return 1 = every signal of the satellite, or of all satellites, slips
+ */
+int sim_slip_event(const sim_cfg_t* cfg, const sim_slipstream_t* stream, double rate, int64_t k);
+
+/**
+ * @brief Slip of the builtin model on one signal at an epoch.
+ * @param[in]  cfg     configuration
+ * @param[in]  stream  streams of the satellite
+ * @param[in]  sig     signal index
+ * @param[in]  k       epoch index in the period
+ * @param[in]  event   1: the satellite or the station has an event at the epoch
+ * @param[out] delta   size (cycles): it does not depend on what caused the slip
+ * @param[out] lli     1: the loss-of-lock indicator is set
+ * @return 1 = a slip, 0 = none (outputs not set)
+ */
+int sim_slip_builtin(const sim_cfg_t* cfg, const sim_slipstream_t* stream, int sig, int64_t k, int event,
+                     int64_t* delta, int* lli);
+
+/**
+ * @brief Slip of a schedule on one signal at an epoch.
+ * @param[in]  row     rows of the station at the epoch
+ * @param[in]  n       their number
+ * @param[in]  stream  streams of the satellite
+ * @param[in]  sat     satellite number
+ * @param[in]  sig     signal index
+ * @param[out] delta   size (cycles)
+ * @param[out] lli     1: the loss-of-lock indicator is set
+ * @return 1 = a slip, 0 = none (outputs not set)
+ */
+int sim_slip_schedule(const sim_sliprow_t* row, int n, const sim_slipstream_t* stream, int sat, int sig, int64_t* delta,
+                      int* lli);
+
+/*----------------------------------------------------------------------------
+ * sim_gmf.c : Global Mapping Function
+ *---------------------------------------------------------------------------*/
+
+/**
+ * @brief Prepare the Global Mapping Function for one place.
+ * @param[in]  pos  geodetic position {lat,lon,h} (rad,rad,m)
+ * @param[out] gmf  coefficients of the place
+ */
+void sim_gmf_init(const double* pos, sim_gmf_t* gmf);
+
+/**
+ * @brief Global Mapping Function.
+ * @param[in]  gmf   coefficients of sim_gmf_init()
+ * @param[in]  mjd   modified Julian date
+ * @param[in]  el    elevation (rad), positive
+ * @param[out] mapw  wet mapping function
+ * @return hydrostatic mapping function
+ */
+double sim_gmf(const sim_gmf_t* gmf, double mjd, double el, double* mapw);
+
+/*----------------------------------------------------------------------------
  * sim_model.c : builtin models
  *---------------------------------------------------------------------------*/
 
@@ -450,13 +787,99 @@ void sim_noise_stream(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int s
 /**
  * @brief Thermal noise of one code and phase observation.
  * @param[in]  cfg     configuration
+ * @param[in]  sta     station
  * @param[in]  stream  stream of sim_noise_stream()
  * @param[in]  k       epoch index in the period
  * @param[in]  el      elevation (rad)
  * @param[out] code    code noise (m)
  * @param[out] phase   phase noise (m)
  */
-void sim_noise(const sim_cfg_t* cfg, const sim_stream_t* stream, int64_t k, double el, double* code, double* phase);
+void sim_noise(const sim_cfg_t* cfg, const sim_sta_t* sta, const sim_stream_t* stream, int64_t k, double el,
+               double* code, double* phase);
+
+/**
+ * @brief Start the multipath of one station, satellite and signal before the first epoch of the period.
+ * @param[in]  cfg  configuration
+ * @param[in]  sta  station
+ * @param[in]  sat  satellite number
+ * @param[in]  sig  signal index
+ * @param[out] mp   state
+ */
+void sim_mp_init(const sim_cfg_t* cfg, const sim_sta_t* sta, int sat, int sig, sim_mp_t* mp);
+
+/**
+ * @brief Take the multipath to observation epoch k.
+ *
+ * It runs through the whole period whether or not the satellite is observed,
+ * so it has to be called for every epoch from 0 on, also when a run starts later.
+ *
+ * @param[in]     k   epoch index in the period
+ * @param[in,out] mp  state
+ */
+void sim_mp_step(int64_t k, sim_mp_t* mp);
+
+/**
+ * @brief Multipath of one code and phase observation at the epoch of the last step.
+ * @param[in]  sta    station
+ * @param[in]  mp     state
+ * @param[in]  el     elevation (rad)
+ * @param[out] code   code multipath (m)
+ * @param[out] phase  phase multipath (m)
+ */
+void sim_mp_value(const sim_sta_t* sta, const sim_mp_t* mp, double el, double* code, double* phase);
+
+/**
+ * @brief Start the zenith wet delay of a station before the first epoch of the period.
+ * @param[in]  cfg  configuration
+ * @param[in]  sta  station
+ * @param[out] trp  state
+ */
+void sim_tropo_init(const sim_cfg_t* cfg, const sim_sta_t* sta, sim_tropo_t* trp);
+
+/**
+ * @brief Zenith hydrostatic delay of a station, constant (sim-input.md section 1.5).
+ * @param[in] sta  station
+ * @return delay (m)
+ */
+double sim_zhd(const sim_sta_t* sta);
+
+/**
+ * @brief Zenith delays and gradients of a station.
+ *
+ * To be called with times that do not decrease. The wet delay before the
+ * period start is that of the start.
+ *
+ * @param[in]     cfg  configuration
+ * @param[in]     sta  station
+ * @param[in]     ms   epoch, as an offset from the period start (ms)
+ * @param[in,out] trp  state of sim_tropo_init()
+ * @param[out]    zen  zenith delays and gradients; zero when the component is off
+ * @return 1 on success, 0 when an external series has no value (reported on stderr)
+ */
+int sim_zenith(const sim_cfg_t* cfg, const sim_sta_t* sta, int64_t ms, sim_tropo_t* trp, sim_zenith_t* zen);
+
+/**
+ * @brief Slant tropospheric delay (sim-truth.md section 2).
+ * @param[in] cfg   configuration (mapping function)
+ * @param[in] sta   station
+ * @param[in] gmf   coefficients of sim_gmf_init() for the station
+ * @param[in] time  epoch (GPST)
+ * @param[in] azel  azimuth and elevation (rad)
+ * @param[in] zen   zenith delays and gradients
+ * @return delay (m)
+ */
+double sim_slant(const sim_cfg_t* cfg, const sim_sta_t* sta, const sim_gmf_t* gmf, gtime_t time, const double* azel,
+                 const sim_zenith_t* zen);
+
+/**
+ * @brief Slant TEC of the builtin ionosphere (sim-input.md section 1.5).
+ * @param[in] cfg   configuration
+ * @param[in] pos   geodetic position of the station {lat,lon,h} (rad,rad,m)
+ * @param[in] time  epoch (GPST)
+ * @param[in] azel  azimuth and elevation (rad)
+ * @return slant TEC (TECU)
+ */
+double sim_stec(const sim_cfg_t* cfg, const double* pos, gtime_t time, const double* azel);
 
 /*----------------------------------------------------------------------------
  * sim_gen.c : satellite truth and observations
@@ -473,6 +896,10 @@ const eph_t* sim_current_brdc(const nav_t* nav, gtime_t teph, int sat);
 
 /**
  * @brief True satellite position, velocity and clock at a GPST time.
+ *
+ * In mode `final-product` there is no truth outside the records of the products
+ * nor between two of them with missing epochs between them.
+ *
  * @param[in]  cfg   configuration (orbit and clock mode)
  * @param[in]  nav   navigation data
  * @param[in]  time  time (GPST)
@@ -494,6 +921,18 @@ int sim_sat_truth(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, gtime_t 
  * @return 1 on success, 0 when the mode has no truth for the satellite at that time
  */
 int sim_sat_row(const sim_cfg_t* cfg, const nav_t* nav, gtime_t time, int sat, sim_satrow_t* row);
+
+/**
+ * @brief Azimuth and elevation of a satellite above the horizon of a station at a GPST epoch.
+ * @param[in]  cfg   configuration
+ * @param[in]  nav   navigation data
+ * @param[in]  sta   station
+ * @param[in]  time  epoch (GPST), the receive time
+ * @param[in]  sat   satellite number
+ * @param[out] azel  azimuth and elevation (rad)
+ * @return 1 on success, 0 when the satellite is below the horizon or has no truth
+ */
+int sim_sat_azel(const sim_cfg_t* cfg, const nav_t* nav, const sim_sta_t* sta, gtime_t time, int sat, double* azel);
 
 /**
  * @brief Generate the observation files of the selected stations and `arcs.csv`.
@@ -545,6 +984,15 @@ int sim_close(FILE* fp, const char* name);
  * @param[in]     n     number of arcs
  */
 void sim_write_arcs(FILE* fp, const sim_cfg_t* cfg, const sim_sta_t* sta, sim_arc_t* arcs, int n);
+
+/**
+ * @brief Write `slips.csv`.
+ * @param[in]     cfg    configuration
+ * @param[in,out] slips  slips of the run, of every station; sorted by this function
+ * @param[in]     n      number of slips
+ * @return 1 on success, 0 on error (reported on stderr)
+ */
+int sim_write_slips(const sim_cfg_t* cfg, sim_slip_t* slips, int n);
 
 /**
  * @brief Write the truth tables that do not come out of the observation pass.

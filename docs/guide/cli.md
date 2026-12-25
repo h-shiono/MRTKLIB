@@ -136,7 +136,8 @@ mrtk run -s --config conf/malib/rtkrcv.toml --port 2105
 - The status/table displays (`status`, `satellite`, `observ`, `navidata`, `stream`, `ssr`) reply `rtk server busy` only while the server itself is being started or stopped; they stay available during an overwrite confirmation and `misc-startcmd`/`misc-stopcmd`.
 - `load` and `set` on non-`console-*` options take effect at the next `start` or `restart` and are refused during a transition; `set console-*`, `option`, and `save` are always available.
 - `solution` and `error` read per-console cursors independently (including during transitions); `solution` skips non-finite values and keeps the run's geoid after `stop`.
-- `shutdown` and termination signals (`SIGINT`, `SIGTERM`, `SIGUSR2`) wait for an active transition to finish, then stop the server and exit; with a local console, the server stops even while that console is still busy (output or a `!command`).
+- `shutdown` and termination signals (`SIGINT`, `SIGTERM`, `SIGUSR2`) wait for an active transition to finish, then stop the server and exit. A console that is busy does not delay the exit: output its terminal or client does not read is dropped, and a repeating display ends.
+- `!command` runs in the shell with an empty standard input. Break (ctrl-C) ends it, and so does the exit of `mrtk run`: the command and the processes it started get `SIGTERM`, and `SIGKILL` if they are still running after 2 s. The exit also ends what a finished `!command` left in the background (`!command &`). A command that must outlive `mrtk run` has to leave its process group (e.g. `setsid`). When a remote client disconnects, its command runs on: its next output is dropped, and output after that fails.
 
 ---
 
@@ -336,7 +337,21 @@ mrtk dump [options] l6file [navfile...]
 | `-te`, `--end Y/M/D H:M:S` | End time |
 | `-ch N` | L6 channel (0 or 1) |
 | `-x`, `--trace LEVEL` | Trace level |
+| `--has-bnc` | Input is a Galileo HAS `.has` file; write BNC broadcast-correction text |
+| `--mountpoint NAME` | Source indicator of `--has-bnc` output (default: `HASIS`) |
 | `-h`, `--help` | Show help |
+
+With `--has-bnc`, `mrtk dump` decodes the HAS pages of a `.has` file (from
+`mrtk l6extract`) and writes each message once as ORBIT, CLOCK, CODE_BIAS and
+PHASE_BIAS blocks in the format of the BNC broadcast-correction files, for the
+EUSPA HAS reference user algorithm. `-ts` / `-te` select messages by their
+reference time. The update-interval field holds the HAS validity interval
+index. The layout and its provisional choices are in
+[the HAS design note](../design/gal-has.md), section 12.
+
+```bash
+mrtk dump --has-bnc -o G5P3296u.ssr G5P3296u_has.has
+```
 
 ---
 
@@ -407,7 +422,7 @@ HAS is not extracted from QGC (use `mrtk run` with `format = "qgc"`). See
 
 ### mrtk sim
 
-Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.2, and the command is built in stages: it does not implement all of them yet.
+Simulate the GNSS observations of a network of stations, with the truth they are composed from. The interface is specified in [Simulation Input](../reference/sim-input.md) (configuration file and inputs) and [Simulation Truth](../reference/sim-truth.md) (conventions and outputs). Both are at version 0.5, and the command is built in stages: it does not implement all of them yet.
 
 ```bash
 mrtk sim [options] <sim.toml>
@@ -426,9 +441,10 @@ Everything else is in the configuration file. Relative paths in it are resolved 
 What this version does:
 
 - GPS, signals `L1C` and `L2W`, code and carrier phase.
-- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself).
-- Builtin models of the receiver clock, of the satellite and receiver code and phase biases and of the noise, each switched on by its table in `[components]`, and an integer ambiguity per arc. The other components (ionosphere, troposphere, multipath, slips, outages) and every `external` source must be absent or `none`.
-- Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `arcs.csv` and `slips.csv` (header only), and `manifest.json`. The manifest is written first with `"status": "incomplete"` and replaced with `"status": "complete"` when every file is written: a directory whose manifest is not complete is the rest of a run that stopped, and is not to be used. The complete manifest holds the SHA-256 of every input and output file, and a hash of the configuration that does not depend on where the files lie.
+- Orbit and clock modes `final-product` (SP3 and clock product, interpolated as `mrtk post` does) and `none` (the broadcast ephemeris itself). Where a product misses epochs, no satellite is observed between the records on the two sides of the gap, nor before the first record of a product, and the command warns.
+- Receiver clock, satellite and receiver code and phase biases, ionosphere, troposphere, multipath, noise, cycle slips and outages, each switched on by its table in `[components]`, and an integer ambiguity per arc. Each has a `builtin` model with parameters and an `external` source: a CSV time series with its interpolation (`hold`, `linear`, `cubic`), for multipath and noise a TOML file with the parameters of each station, or for slips and outages a CSV schedule. The run stops with an error where an external series has no value for an observation. A slip sets the loss-of-lock indicator of the RINEX file or leaves it out, as the schedule or the model says; the first phases after an outage or a receiver reset always have it. The command warns of the slips of a schedule that find no tracked signal.
+- Mapping functions `GMF` (default) and `NMF` for the troposphere, with the ellipsoidal height of the station. The GMF is derived from software of the IERS Conventions Center: acknowledge it in published work ([licences](../index.md#license)).
+- Output: one RINEX 3.05 file per station (`obs/<station>.rnx`), the truth tables `stations.csv`, `sat_orbit_clock.csv`, `iode_changes.csv`, `sat_bias.csv`, `rcv_clock.csv`, `rcv_bias.csv`, `tropo.csv`, `iono.csv`, `arcs.csv`, `slips.csv` and `outages.csv`, and `manifest.json`. The manifest is written first with `"status": "incomplete"` and replaced with `"status": "complete"` when every file is written: a directory whose manifest is not complete is the rest of a run that stopped, and is not to be used. The complete manifest holds the SHA-256 of every input and output file, and a hash of the configuration that does not depend on where the files lie.
 
 A dataset is a function of its configuration: the header date is the start of the period and not the time of the run, and every random value depends on the seed and on the station, satellite, signal, arc and epoch it belongs to. Two runs of one configuration write the same bytes on the same host.
 

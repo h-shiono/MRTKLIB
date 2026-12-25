@@ -15,6 +15,7 @@ from pathlib import Path
 
 from check_rtkrcv_console_slots import CONFIG as NO_INPUT
 from check_rtkrcv_console_slots import free_port
+from check_rtkrcv_console_stop import command_exists
 
 PROMPT = "rtkrcv> "
 TIMEOUT = 10
@@ -159,6 +160,41 @@ def shutdown_during_confirmation(binary, directory):
         assert output.read_bytes() == b"keep\n"
 
 
+def shell_escape(binary, directory):
+    """The output of a !command is shown as it is, also where it looks like a printf format.
+    A break ends the command, a disconnect does not."""
+    directory.mkdir()
+    lines = "100% %s%s%s\n%5000d %n\n" + "x%d" * 1000 + "\n"
+    (directory / "lines.txt").write_text(lines)
+    with server(binary, directory, NO_INPUT) as (process, first, other):
+        assert first.run("!cat lines.txt") == lines.rstrip("\n")
+        assert first.run("!cat; echo end") == "end"  # the standard input is empty
+        assert first.run("!exit 3").startswith("command exec error (")
+        # A break ends a command that prints nothing, with the processes it started.
+        first.send("!echo pid=$$; sleep 60; echo not reached")
+        pid = int(
+            re.search(r"pid=(\d+)", first.read(lambda text: re.search(r"pid=\d+\n", text)))[1]
+        )
+        first.interrupt()
+        assert not command_exists(pid)
+        # A client that disconnects does not end it: its next output is dropped, later output
+        # fails, so that an endless command ends.
+        with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
+            Console(sock).send("!echo > entered; sleep 1; echo end && touch finished")
+            wait_for((directory / "entered").exists, "command did not start")
+        wait_for((directory / "finished").exists, "command ended with its client")
+        with socket.create_connection(first.sock.getpeername(), timeout=TIMEOUT) as sock:
+            console = Console(sock)
+            console.send("!echo pid=$$; while echo tick; do sleep 0.1; done")
+            pid = int(
+                re.search(r"pid=(\d+)", console.read(lambda text: re.search(r"pid=\d+\n", text)))[1]
+            )
+        wait_for(lambda: not command_exists(pid), "endless command outlived its client")
+        assert "rtk server state" in other.run("status")
+        process.send_signal(signal.SIGUSR2)
+        assert process.wait(timeout=TIMEOUT) == 0
+
+
 def lifecycle(binary, directory):
     directory.mkdir()
     config = (
@@ -270,12 +306,14 @@ def exclusion(binary, directory):
     directory.mkdir()
     fifo = directory / "input.fifo"
     os.mkfifo(fifo)
+    start_command_ran = directory / "start-command-ran"
     config = """\
 inpstr1-type = file
 inpstr1-path = input.fifo
 inpstr1-format = ubx
 pos1-posmode = single
 misc-svrcycle = 20
+misc-startcmd = touch start-command-ran
 """
 
     def check_running(cycle, mode):
@@ -286,13 +324,18 @@ misc-svrcycle = 20
 
     def held_start(command, reply):
         # Opening the FIFO for reading blocks inside rtksvrstart() until a writer opens it.
+        # A restart is also busy while it stops the old run. The start command runs after
+        # that, so only a busy reply that follows it belongs to the stream open.
+        start_command_ran.unlink(missing_ok=True)
         first.send(command)
+        wait_for(start_command_ran.exists, "start command did not run")
         wait_for(lambda: other.run("status") == BUSY, "start did not reach the stream open")
         check_displays(other, False)
         check_claimed(other, "starting")
+        # Close the writer only after the reply. On macOS a close that coincides with the
+        # reader's first read can lose the end of file, and the read then never returns.
         with fifo.open("wb"):
-            pass
-        assert reply in first.until(PROMPT)
+            assert reply in first.until(PROMPT)
         check_displays(other, True)
 
     with server(binary, directory, config) as (process, first, other):
@@ -358,6 +401,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rtkrcv-console-") as tmp:
         root = Path(tmp)
         shutdown_during_confirmation(args.binary.resolve(), root / "confirmation")
+        shell_escape(args.binary.resolve(), root / "shell")
         lifecycle(args.binary.resolve(), root / "lifecycle")
         exclusion(args.binary.resolve(), root / "exclusion")
         solutions(args.binary.resolve(), root / "solutions", args.rover.resolve())

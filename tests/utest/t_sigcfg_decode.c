@@ -4,6 +4,8 @@
  * Guards mrtk_sigcfg_freq_idx(), which lets [positioning].signals (sigcfg) drive
  * which obs code occupies a band's slot during raw decoding — e.g. GLONASS L2C/A
  * as the iono-free 2nd frequency without the legacy -RL2C receiver option.
+ * Also sbf_has_code(), from which mrtk run warns about a listed code that SBF
+ * input never has (#653).
  * Uses explicit checks (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
 #include <stdio.h>
@@ -50,6 +52,16 @@ int main(void) {
     /* a constellation absent from the list yields NOOPINION (caller keeps -R/-G defaults) */
     CHECK(mrtk_sigcfg_freq_idx(SYS_CMP, CODE_L2I, cfg, NEXOBS, &plan) == MRTK_SIGCFG_NOOPINION,
           "BDS not configured -> NOOPINION (legacy fallback)");
+
+    /* codes the SBF decoder can output (#653): Septentrio has QZSS L2C as 2L, so a
+     * listed J2X would leave the band empty */
+    CHECK(sbf_has_code(SYS_QZS, CODE_L2L) == 1, "SBF has J2L");
+    CHECK(sbf_has_code(SYS_QZS, CODE_L2X) == 0, "SBF has no J2X");
+    CHECK(sbf_has_code(SYS_GPS, CODE_L2W) == 1 && sbf_has_code(SYS_GLO, CODE_L2C) == 1, "SBF has G2W and R2C");
+    CHECK(sbf_has_code(SYS_QZS, CODE_L2W) == 0, "a code of another system does not count (no J2W)");
+    CHECK(sbf_has_code(SYS_QZS, CODE_L5Z) == 1, "highest signal number of the SBF signal table (J5Z)");
+    CHECK(sbf_has_code(SYS_NONE, CODE_NONE) == 0 && sbf_has_code(SYS_GPS, CODE_NONE) == 0,
+          "reserved table entries are not a signal");
 
     if (fails) {
         printf("\n%d check(s) FAILED\n", fails);
