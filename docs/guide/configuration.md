@@ -9,6 +9,7 @@ A TOML configuration file is organized into sections:
 ```toml
 [positioning]
 mode = "ppp-rtk"
+satellite_ephemeris = "brdc+ssrapc"
 elevation_mask = 15.0
 systems = ["GPS", "Galileo", "QZSS"]
 
@@ -168,6 +169,7 @@ Resolving integer ambiguities from IGS precise products needs a satellite
 ```toml
 [positioning]
 correction = "igs"
+satellite_ephemeris = "precise"
 
 [positioning.atmosphere]
 ionosphere = "est-stec"     # uncombined -- per-frequency ambiguity states

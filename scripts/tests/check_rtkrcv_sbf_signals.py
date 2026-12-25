@@ -95,6 +95,8 @@ CASES = [  # name, signals, systems, mode, stream formats, expected (code, strea
 def config(signals, systems, mode, formats):
     """Return the options file of one case."""
     text = f"[positioning]\nmode = {mode!r}\nsystems = {systems}\nsignals = {signals}\n"
+    if mode == "ppp-rtk":  # the default, brdc, is refused with this mode
+        text += "satellite_ephemeris = 'brdc+ssrapc'\n"
     text += "bds2_sats = []\n[server]\nstart_cmd = 'touch started'\n"
     for stream in ("rover", "base", "correction"):
         text += f"[streams.input.{stream}]\n"

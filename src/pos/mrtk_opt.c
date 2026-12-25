@@ -106,8 +106,8 @@ const solopt_t solopt_default = {
 
 /* resolve and validate correction source ------------------------------------
  * Resolve CORR_AUTO from mode + sateph (backward compatibility for configs that
- * omit `correction`), reject reserved-but-unimplemented sources, and enforce the
- * (mode, correction) validity matrix. See docs/design/configuration.md.
+ * omit `correction`), and enforce the (mode, correction) and (correction,
+ * satellite_ephemeris) validity matrices. See docs/design/configuration.md.
  * args   : prcopt_t *opt   IO  processing options (opt->correction resolved in place)
  *          char     *msg   O   error text on failure (caller buffer)
  *          size_t    msgsz I   size of msg buffer
@@ -170,6 +170,63 @@ static const char* mode_name(int mode) {
             return "?";
     }
 }
+static const char* sateph_name(int sateph) {
+    switch (sateph) {
+        case EPHOPT_BRDC:
+            return "brdc";
+        case EPHOPT_PREC:
+            return "precise";
+        case EPHOPT_SBAS:
+            return "brdc+sbas";
+        case EPHOPT_SSRAPC:
+            return "brdc+ssrapc";
+        case EPHOPT_SSRCOM:
+            return "brdc+ssrcom";
+        default:
+            return "?";
+    }
+}
+/* satellite_ephemeris must supply the orbit and clock that the correction
+ * source works with (#172). Returns NULL if opt->sateph does, else the
+ * accepted set for the error message. */
+static const char* sateph_required(const prcopt_t* opt) {
+    int ssr = opt->sateph == EPHOPT_SSRAPC || opt->sateph == EPHOPT_SSRCOM;
+
+    switch (opt->correction) {
+        case CORR_IGS:
+            return opt->sateph == EPHOPT_PREC ? NULL : "precise";
+        case CORR_IGS_RTS:
+        case CORR_QZS_MADOCA:
+        case CORR_GAL_HAS:
+        case CORR_BDS_B2B:
+            return ssr ? NULL : "brdc+ssrapc or brdc+ssrcom";
+        case CORR_SOUTHPAN_PVS:
+            /* PVS corrects the broadcast orbit, which refers to the antenna
+             * phase centre: brdc+ssrcom would add the satellite antenna
+             * offset a second time */
+            return opt->sateph == EPHOPT_SSRAPC ? NULL : "brdc+ssrapc";
+        case CORR_QZS_CLAS:
+            /* VRS-RTK differences the rover with OSR observations, which
+             * already hold the corrections: like RTK it takes broadcast or
+             * precise ephemeris */
+            if (opt->mode == PMODE_VRS_RTK) {
+                return opt->sateph == EPHOPT_BRDC || opt->sateph == EPHOPT_PREC ? NULL : "brdc or precise";
+            }
+            return ssr ? NULL : "brdc+ssrapc or brdc+ssrcom";
+        default:
+            /* none: SPP and RTK work with every ephemeris source */
+            return NULL;
+    }
+}
+static int sateph_ok(const prcopt_t* opt, char* msg, size_t msgsz) {
+    const char* required = sateph_required(opt);
+
+    if (required && msg) {
+        snprintf(msg, msgsz, "invalid satellite_ephemeris=%s for correction=%s, mode=%s (use %s)",
+                 sateph_name(opt->sateph), corr_name(opt->correction), mode_name(opt->mode), required);
+    }
+    return !required;
+}
 /* SouthPAN PVS signal pair of one system: the DFMC clock refers to the GPS
  * L1 C/A + L5 / Galileo E1 + E5a iono-free combination and PVS sends no
  * satellite biases, so another pair would carry an uncorrected code bias.
@@ -186,10 +243,10 @@ static int pvs_signals_ok(const prcopt_t* opt, int sys, int idx, int pppsig, mrt
     return opt->pppsig[idx] == pppsig;
 }
 extern int resolve_correction(prcopt_t* opt, char* msg, size_t msgsz) {
-    int m = opt->mode;
+    int m = opt->mode, inferred = opt->correction == CORR_AUTO;
 
     /* infer when not explicitly configured (correction omitted -> CORR_AUTO) */
-    if (opt->correction == CORR_AUTO) {
+    if (inferred) {
         if (m == PMODE_PPP_RTK || m == PMODE_VRS_RTK) {
             opt->correction = CORR_QZS_CLAS;
         } else if (m == PMODE_PPP_KINEMA || m == PMODE_PPP_STATIC || m == PMODE_PPP_FIXED) {
@@ -222,26 +279,10 @@ extern int resolve_correction(prcopt_t* opt, char* msg, size_t msgsz) {
                 }
                 return 0;
             }
-            /* igs-rts, gal-has, bds-b2b and southpan-pvs apply broadcast
-             * ephemeris + SSR corrections; they need an SSR-aware
-             * satellite-ephemeris option (brdc+ssrapc or brdc+ssrcom). */
-            if ((opt->correction == CORR_IGS_RTS || opt->correction == CORR_GAL_HAS ||
-                 opt->correction == CORR_BDS_B2B || opt->correction == CORR_SOUTHPAN_PVS) &&
-                opt->sateph != EPHOPT_SSRAPC && opt->sateph != EPHOPT_SSRCOM) {
-                if (msg) {
-                    snprintf(msg, msgsz,
-                             "correction=%s requires satellite_ephemeris=brdc+ssrapc or brdc+ssrcom (got %d)",
-                             corr_name(opt->correction), opt->sateph);
-                }
-                return 0;
-            }
-            /* PVS corrects the broadcast orbit, which refers to the antenna
-             * phase centre: brdc+ssrcom would add the satellite antenna
-             * offset a second time */
-            if (opt->correction == CORR_SOUTHPAN_PVS && opt->sateph != EPHOPT_SSRAPC) {
-                if (msg) {
-                    snprintf(msg, msgsz, "correction=southpan-pvs requires satellite_ephemeris=brdc+ssrapc");
-                }
+            /* a source inferred from sateph is not checked against it:
+             * configurations that omit `correction` keep working as before
+             * the key existed */
+            if (!inferred && !sateph_ok(opt, msg, msgsz)) {
                 return 0;
             }
             /* the PVS clock is the L1/L5 (E1/E5a) iono-free clock */
@@ -289,6 +330,11 @@ extern int resolve_correction(prcopt_t* opt, char* msg, size_t msgsz) {
                     snprintf(msg, msgsz, "invalid correction=%s for mode=%s (use qzs-clas)", corr_name(opt->correction),
                              mode_name(m));
                 }
+                return 0;
+            }
+            /* checked for an omitted `correction` too: the mode alone implies
+             * qzs-clas, and ppp-rtk with brdc reports a fix that is metres off */
+            if (!sateph_ok(opt, msg, msgsz)) {
                 return 0;
             }
             break;

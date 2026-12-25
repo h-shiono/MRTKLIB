@@ -56,8 +56,10 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "PRN 122; float PPP on GPS L1/L5 + Galileo E1/E5a, no ambiguity resolution). "
         "Optional: when omitted it is inferred from `mode` + `satellite_ephemeris` for backward compatibility. "
         '**`igs-rts` is never inferred and must be set explicitly** (it shares `satellite_ephemeris = "brdc+ssrapc"` '
-        'with `qzs-madoca`); it requires `satellite_ephemeris = "brdc+ssrapc"` or `"brdc+ssrcom"`, as do '
-        "`gal-has`, `bds-b2b` and `southpan-pvs`. "
+        "with `qzs-madoca`). A `satellite_ephemeris` that contradicts `correction` is an error: "
+        "`igs` needs `precise`; `igs-rts`, `qzs-madoca`, `gal-has`, `bds-b2b` and `qzs-clas` with `ppp-rtk` need "
+        "`brdc+ssrapc` or `brdc+ssrcom`; `southpan-pvs` needs `brdc+ssrapc`; `qzs-clas` with `vrs-rtk` needs `brdc` or `precise`. "
+        "This is checked when `correction` is set, and always for `ppp-rtk` and `vrs-rtk`. "
         "See [Positioning Configuration Model](../design/configuration.md). "
         "**Note:** `igs` enables conventional IGS-products float PPP for both geodetic receivers "
         "(e.g. GPS L1+L2, Galileo E1+E5a) and receivers that provide the 2nd frequency only as Galileo **E5b** / "
@@ -79,7 +81,8 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos1-sateph": (
         "All",
-        "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK.",
+        "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK. "
+        "It must match `correction` (see there).",
     ),
     "pos1-navsys": (
         "All",
