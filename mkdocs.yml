@@ -7,6 +7,8 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  custom_dir: overrides
+  favicon: assets/brand/mrtklib-favicon.svg
   language: en
   palette:
     - media: "(prefers-color-scheme: light)"
@@ -41,7 +43,7 @@ theme:
     code: Roboto Mono
   icon:
     repo: fontawesome/brands/github
-    logo: material/satellite-uplink
+    logo: mrtklib/logo
 
 validation:
   links:
