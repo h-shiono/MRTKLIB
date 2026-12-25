@@ -649,7 +649,7 @@ int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
 /* read sbas log file --------------------------------------------------------*/
 static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* sbs) {
     sbsmsg_t* sbs_msgs;
-    int i, week, prn, ch, msg, type;
+    int i, week, prn, ch, type, pos;
     uint32_t b;
     double tow, ep[6] = {0};
     char buff[256], *p;
@@ -667,12 +667,13 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
         if (sscanf(buff, "%d %lf %d", &week, &tow, &prn) == 3 && (p = strstr(buff, ": "))) {
             sscanf(buff, "%*d %*f %*d %d", &type);
             p += 2; /* rtklib form */
-        } else if (sscanf(buff, "%d %lf %lf %lf %lf %lf %lf %d", &prn, ep, ep + 1, ep + 2, ep + 3, ep + 4, ep + 5,
-                          &msg) == 8) {
-            /* ems (EGNOS Message Service) form */
+        } else if (sscanf(buff, "%d %lf %lf %lf %lf %lf %lf %d %n", &prn, ep, ep + 1, ep + 2, ep + 3, ep + 4, ep + 5,
+                          &type, &pos) == 8) {
+            /* ems (EGNOS Message Server) form; a one-digit type may be padded
+             * to two columns (Ginan) or not, so the message has no fixed column */
             ep[0] += ep[0] < 70.0 ? 2000.0 : 1900.0;
             tow = time2gpst(epoch2time(ep), &week);
-            p = buff + (msg >= 10 ? 25 : 24);
+            p = buff + pos;
         } else if (!strncmp(buff, "#RAWWAASFRAMEA", 14)) { /* NovAtel OEM4/V */
             if (!(p = getfield(buff, 6))) {
                 continue;
@@ -741,8 +742,9 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
         }
         sbs->msgs[sbs->n].msg[28] &= 0xC0;
 
-        /* the rtklib form gives the message type: an L5 DFMC frame is one whose
-         * type matches the L5 field (bits 4-9) but not the L1 field (bits 8-13).
+        /* the rtklib and ems forms give the message type: an L5 DFMC frame is
+         * one whose type matches the L5 field (bits 4-9) but not the L1 field
+         * (bits 8-13).
          * When both match (an L5 frame with bits 4-13 zero, e.g. MT0), the L1
          * preamble decides: an L1 frame starts with 0x53, 0x9A or 0xC6 */
         sbs->msgs[sbs->n].band = SBS_BAND_L1;

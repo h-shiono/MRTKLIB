@@ -16,6 +16,8 @@
  *   5. .sbs round trip: sbsoutmsg() writes the L5 type, the reader sets the band
  *      from the type column, an L1 frame stays L1; an L5 MT0 whose two type
  *      fields both read 0 is L5 (no L1 preamble), an L1 MT0 stays L1.
+ *      .ems (EGNOS Message Server) form: the same band rule, and the message
+ *      starts after the type column whether a one-digit type is padded or not.
  *   6. satpos: rs = broadcast + ECEF correction, dts = broadcast + dB/c - TGD;
  *      rejected 100 s after reception and on an IODE mismatch.
  *   7. resolve_correction(): PVS accepts only GPS L1/L5 and Galileo E1/E5a,
@@ -88,6 +90,22 @@ static sbsmsg_t make_mt32(const mt32_t* f, int prn, int band) {
     setbits(m.msg, i + 24, 9, f->dbd);
     setbitu(m.msg, i + 33, 13, f->td16);
     return m;
+}
+
+/* one line of an EMS file; typefmt is "%2d" (padded, as Ginan) or "%d" */
+static void write_ems(FILE* fp, const sbsmsg_t* m, const char* typefmt) {
+    double ep[6];
+    int i;
+
+    time2epoch(gpst2time(m->week, m->tow), ep);
+    fprintf(fp, "%3d %02d %02d %02d %02d %02d %02d ", m->prn, (int)ep[0] % 100, (int)ep[1], (int)ep[2], (int)ep[3],
+            (int)ep[4], (int)ep[5]);
+    fprintf(fp, typefmt, sbsmsgtype(m));
+    fprintf(fp, " ");
+    for (i = 0; i < 29; i++) {
+        fprintf(fp, "%02X", m->msg[i]);
+    }
+    fprintf(fp, "000000\r\n"); /* 64 digits: the end of the CRC and the padding */
 }
 
 static int near(double a, double b, double tol) { return fabs(a - b) <= tol; }
@@ -227,6 +245,46 @@ int main(void) {
             }
             free(sbs.msgs);
             remove(file);
+        }
+
+        /* ems form: MT32 (L5), MT25 (L1, whose L5 type field also reads 25 with
+         * preamble 0xC6), MT0 (L5) and MT2 (L1) */
+        {
+            static const char* const typefmt[] = {"%2d", "%d"};
+            const char* ems = "utest_pvs_tmp.ems";
+            sbsmsg_t in[4];
+            int k, j, same;
+
+            in[0] = m;
+            in[1] = l1;
+            setbitu(in[1].msg, 0, 8, 0xC6);
+            in[2] = l5mt0;
+            in[3] = l1mt0;
+            setbitu(in[3].msg, 8, 6, 2);
+            setbitu(in[3].msg, 14, 16, 0xBEEF);
+            for (k = 0; k < 2; k++) {
+                sbs_t e = {0};
+
+                fp = fopen(ems, "w");
+                CHECK(fp != NULL, "5: open temp ems file");
+                if (!fp) {
+                    break;
+                }
+                for (j = 0; j < 4; j++) {
+                    write_ems(fp, in + j, typefmt[k]);
+                }
+                fclose(fp);
+                sbsreadmsg(ems, 0, &e);
+                CHECK(e.n == 4, "5: ems, four messages read");
+                for (j = same = 0; j < 4 && e.n == 4; j++) {
+                    same += e.msgs[j].week == in[j].week && e.msgs[j].tow == in[j].tow && e.msgs[j].prn == in[j].prn &&
+                            e.msgs[j].band == in[j].band && !memcmp(e.msgs[j].msg, in[j].msg, 29);
+                }
+                CHECK(same == 4, k ? "5: ems, type not padded: time, PRN, band, message"
+                                   : "5: ems, type padded: time, PRN, band, message");
+                free(e.msgs);
+                remove(ems);
+            }
         }
     }
 

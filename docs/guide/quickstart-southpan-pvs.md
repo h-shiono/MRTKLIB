@@ -48,7 +48,7 @@ corrections are computed only for the satellites SouthPAN monitors.
 |:-----|:--------|
 | RINEX observation (`.obs`) | observations |
 | RINEX navigation with GPS LNAV and **Galileo F/NAV** records | broadcast ephemeris the corrections refer to |
-| SBAS message file (`.sbs`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py` |
+| SBAS message file (`.sbs` or `.ems`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py`; an EMS file (EGNOS Message Server form, as Ginan uses) is read as it is |
 
 The Galileo corrections refer to the **F/NAV** ephemeris. The IGS merged
 broadcast file `BRD400DLR_S_YYYYDDD0000_01D_MN.rnx` has F/NAV records, and so
@@ -88,7 +88,7 @@ mrtk post -k conf/pvs/ppp_southpan_pvs.toml -o rover.pos \
   rover.obs BRD400DLR_S_20251100000_01D_MN.rnx das.sbs
 ```
 
-`mrtk post` reads SBAS message files by their `.sbs` extension. In the file,
+`mrtk post` reads SBAS message files by their `.sbs` or `.ems` extension. In the file,
 an L5 message is recognised by its type column; L1 messages and the other DFMC
 GEOs (for example the BDSBAS GEOs PRN 130/143/144, which also send MT32) are
 not used for PVS.
