@@ -43,8 +43,10 @@ static const char* glo[3][4] = {{"R01 2022 03 01 00 15 00 7.145106792450E-06-0.0
                                  "     1.386005029297E+04-1.184549331665E-01 0.000000000000E+00 5.000000000000E+00\n",
                                  "    -2.992396484375E+03-3.545931816101E+00-1.862645149231E-09 0.000000000000E+00\n"}};
 
-/* status flags 183, delta_tau_n, F_T 2, health flags 3 */
-static const char* orbit4 = "     1.830000000000E+02 9.313225746155E-09 2.000000000000E+00 3.000000000000E+00\n";
+/* Status flags 183, positive / negative / unknown delta_tau_n, F_T 2, health flags 3. */
+static const char* orbit4[3] = {"     1.830000000000E+02 9.313225746155E-09 2.000000000000E+00 3.000000000000E+00\n",
+                                "     1.830000000000E+02-1.396983861923D-08 2.000000000000E+00 3.000000000000E+00\n",
+                                "     1.830000000000E+02 0.999999999999E+09 2.000000000000E+00 3.000000000000E+00\n"};
 
 static const char* gps[8] = {"G01 2022 03 01 00 00 00 4.199589602650E-04-9.322320693170E-12 0.000000000000E+00\n",
                              "     4.600000000000E+01 9.162500000000E+01 4.273035131920E-09 1.487053806450E+00\n",
@@ -66,7 +68,7 @@ static void write_nav(const char* file, int with_orbit4, int gps_mid) {
             fputs(glo[i][j], fp);
         }
         if (with_orbit4) {
-            fputs(orbit4, fp);
+            fputs(orbit4[i], fp);
         }
         if (gps_mid && i == 1) {
             for (j = 0; j < 8; j++) {
@@ -80,6 +82,7 @@ static void write_nav(const char* file, int with_orbit4, int gps_mid) {
 static void run_case(const char* name, int with_orbit4, int gps_mid) {
     const char* file = "t_rinex_glo305.nav";
     const int frq[3] = {1, -4, 5};
+    const double dtaun[3] = {9.313225746155E-09, -1.396983861923E-08, 0.0};
     nav_t* nav = (nav_t*)calloc(1, sizeof(nav_t)); /* large: heap only */
     char msg[128];
     int i, prn;
@@ -104,6 +107,8 @@ static void run_case(const char* name, int with_orbit4, int gps_mid) {
         printf("  R%02d frq=%d svh=%d flags=%d sva=%d\n", prn, g->frq, g->svh, g->flags, g->sva);
         sprintf(msg, "%s: R%02d satellite and frequency", name, i + 1);
         CHECK(prn == i + 1 && g->frq == frq[i], msg);
+        sprintf(msg, "%s: R%02d delta_tau_n", name, i + 1);
+        CHECK(g->dtaun == (with_orbit4 ? dtaun[i] : 0.0), msg);
         sprintf(msg, "%s: R%02d svh/flags/sva", name, i + 1);
         if (with_orbit4) { /* health 0 | health flags 3 << 1 */
             CHECK(g->svh == 6 && g->flags == 183 && g->sva == 2, msg);
