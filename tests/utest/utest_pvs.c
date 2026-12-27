@@ -8,7 +8,8 @@
  *
  * Coverage:
  *   1. GPS MT32 with odd tD/16: scales and signs (negative fields too), IODN
- *      -> IODE (8 LSBs), reception time as t0, vendor, iod[0] == iod[1].
+ *      -> IODE (8 LSBs), reception time as t0, vendor, iod[0] == iod[1];
+ *      the correction moves from tD to the reception, across midnight too.
  *   2. even tD/16 (SBAS only), slot 0, GLONASS / BDS slots: not used.
  *   3. Galileo slot: full 10-bit IODnav.
  *   4. PRN other than 122 (other DFMC GEOs send MT32 too) and L1 frames: not
@@ -19,7 +20,8 @@
  *      .ems (EGNOS Message Server) form: the same band rule, and the message
  *      starts after the type column whether a one-digit type is padded or not.
  *   6. satpos: rs = broadcast + ECEF correction, dts = broadcast + dB/c - TGD;
- *      rejected 100 s after reception and on an IODE mismatch.
+ *      rejected 100 s after reception and on an IODE mismatch; the rates
+ *      count from tD.
  *   7. resolve_correction(): PVS accepts only GPS L1/L5 and Galileo E1/E5a,
  *      from [signals] (pppsig) or the explicit signal list (sigcfg).
  *
@@ -131,10 +133,12 @@ int main(void) {
         CHECK(sbsmsgtype(&m) == 32, "1: L5 type at bit 4");
         CHECK(sbsupdatepvs(&m, nav) == g18, "1: G18 updated");
         ssr = nav->ssr_ch[0] + g18 - 1;
-        CHECK(near(ssr->deph[0], 19 * 0.0625, 1e-12) && near(ssr->deph[1], -21 * 0.0625, 1e-12) &&
-                  near(ssr->deph[2], 27 * 0.0625, 1e-12),
-              "1: dx/dy/dz 0.0625 m (ECEF, as broadcast)");
-        CHECK(near(ssr->dclk[0], 65 * 0.03125, 1e-12), "1: dB 0.03125 m");
+        /* received 13 s after tD (07:00:45 and 1577 * 16 s = 07:00:32) */
+        CHECK(near(ssr->deph[0], 19 * 0.0625 - 3 / 2048.0 * 13.0, 1e-12) &&
+                  near(ssr->deph[1], -21 * 0.0625 + 1 / 2048.0 * 13.0, 1e-12) &&
+                  near(ssr->deph[2], 27 * 0.0625 + 2 / 2048.0 * 13.0, 1e-12),
+              "1: dx/dy/dz 0.0625 m (ECEF) + rate * (reception - tD)");
+        CHECK(near(ssr->dclk[0], 65 * 0.03125 - 5 / 4096.0 * 13.0, 1e-12), "1: dB 0.03125 m + rate * (reception - tD)");
         CHECK(near(ssr->ddeph[0], -3 / 2048.0, 1e-15) && near(ssr->ddeph[1], 1 / 2048.0, 1e-15) &&
                   near(ssr->ddeph[2], 2 / 2048.0, 1e-15),
               "1: rates 2^-11 m/s");
@@ -144,6 +148,23 @@ int main(void) {
         CHECK(ssr->udi[0] == 0.0 && ssr->udi[1] == 0.0, "1: udi 0");
         CHECK(ssr->iod[0] == ssr->iod[1], "1: iod[0] == iod[1]");
         CHECK(ssr->vendor == SSR_VENDOR_PVS && ssr->update == 1, "1: vendor PVS, update");
+    }
+
+    /* tD before midnight and reception after it, and the reverse */
+    {
+        mt32_t f = {18, 29, 0, 0, 0, 0, 8, 0, 0, 16, 5399}; /* tD 86384 s */
+        m = make_mt32(&f, 122, SBS_BAND_L5);
+        m.tow = 4 * 86400 + 5;
+        CHECK(sbsupdatepvs(&m, nav) == g18, "1: G18 updated after midnight");
+        ssr = nav->ssr_ch[0] + g18 - 1;
+        CHECK(near(ssr->deph[0], 8 / 2048.0 * 21.0, 1e-12) && near(ssr->dclk[0], 16 / 4096.0 * 21.0, 1e-12),
+              "1: tD 21 s before a reception on the next day");
+        f.td16 = 1; /* tD 16 s */
+        m = make_mt32(&f, 122, SBS_BAND_L5);
+        m.tow = 4 * 86400 - 4;
+        CHECK(sbsupdatepvs(&m, nav) == g18, "1: G18 updated before midnight");
+        CHECK(near(ssr->deph[0], -8 / 2048.0 * 20.0, 1e-12) && near(ssr->dclk[0], -16 / 4096.0 * 20.0, 1e-12),
+              "1: tD 20 s after a reception on the day before");
     }
 
     /* ===================================================================== *
@@ -325,6 +346,24 @@ int main(void) {
               "6: used 99 s after reception");
         CHECK(!satpos(timeadd(trcv, 101.0), trcv, g18, EPHOPT_SSRAPC, nav, rs1, dts1, &var, &svh),
               "6: rejected 101 s after reception");
+        {
+            double rs2[6], dts2[2], dt = 50.0 + 13.0; /* tD is 13 s before the reception */
+            gtime_t t = timeadd(trcv, 50.0);
+
+            f.dxd = 40;
+            f.dzd = -20;
+            f.dbd = 80;
+            f.td16 = 1577;
+            m = make_mt32(&f, 122, SBS_BAND_L5);
+            ok = sbsupdatepvs(&m, nav) == g18;
+            ok &= satpos(t, t, g18, EPHOPT_BRDC, nav, rs0, dts0, &var, &svh);
+            ok &= satpos(t, t, g18, EPHOPT_SSRAPC, nav, rs2, dts2, &var, &svh);
+            CHECK(ok && near(rs2[0] - rs0[0], 1.0 + 40 / 2048.0 * dt, 1e-6) && near(rs2[1] - rs0[1], -2.0, 1e-6) &&
+                      near(rs2[2] - rs0[2], 0.5 - 20 / 2048.0 * dt, 1e-6),
+                  "6: orbit rate counts from tD");
+            CHECK(near((dts2[0] - dts0[0]) * CLIGHT, 2.0 + 80 / 4096.0 * dt - 5e-9 * CLIGHT, 1e-3),
+                  "6: clock rate counts from tD");
+        }
         eph.iode = 0x1E;
         CHECK(!satpos(trcv, trcv, g18, EPHOPT_SSRAPC, nav, rs1, dts1, &var, &svh), "6: rejected on IODE mismatch");
         nav->eph = NULL;

@@ -578,13 +578,14 @@ int sbsmsgtype(const sbsmsg_t* msg) {
  * MT32 layout as cssrlib sbas.py / cssr_pvs.py (ED-259 not held), scales from
  * SBAS-STN-0001 Rev 04 Table 7. The orbit correction is ECEF (added to the
  * broadcast position) and the clock correction is added to the broadcast clock
- * (dts += dB/c), the same signs as cssrlib.
+ * (dts += dB/c), the same signs as cssrlib. The rates refer to the time of
+ * applicability tD, as in Ginan v4.1.4; the validity counts from reception.
  *-----------------------------------------------------------------------------*/
 int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     ssr_t ssr = {{{0}}};
     gtime_t time;
     int i = 10, slot, iodn, td, sys, prn, sat;
-    double dpos[3], dvel[3], db, dbd;
+    double dpos[3], dvel[3], db, dbd, dt;
 
     /* other DFMC L5 GEOs (e.g. BDSBAS PRN 130/143/144, received with PRN 122
      * in Japan) send MT32 for their own service: PVS is PRN 122 only */
@@ -627,6 +628,19 @@ int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     }
     time = gpst2time(msg->week, msg->tow);
 
+    trace(NULL, 4, "sbsupdatepvs: %s sat=%2d iodn=%4d td=%5d dpos=%7.3f %7.3f %7.3f db=%7.3f\n", time_str(time, 0), sat,
+          iodn, td * 16, dpos[0], dpos[1], dpos[2], db);
+
+    /* t0 is the reception time, from which the validity counts: move the
+     * correction from tD (time of day, 16 s) to it. The difference is within
+     * half a day, across midnight too */
+    dt = msg->tow - td * 16.0;
+    dt -= floor(dt / 86400.0 + 0.5) * 86400.0;
+    for (i = 0; i < 3; i++) {
+        dpos[i] += dvel[i] * dt;
+    }
+    db += dbd * dt;
+
     for (i = 0; i < 2; i++) {
         ssr.t0[i] = time;
     }
@@ -641,9 +655,6 @@ int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     ssr.vendor = SSR_VENDOR_PVS;
     ssr.update = 1;
     nav->ssr_ch[0][sat - 1] = ssr;
-
-    trace(NULL, 4, "sbsupdatepvs: %s sat=%2d iodn=%4d td=%5d dpos=%7.3f %7.3f %7.3f db=%7.3f\n", time_str(time, 0), sat,
-          iodn, td * 16, dpos[0], dpos[1], dpos[2], db);
     return sat;
 }
 /* read sbas log file --------------------------------------------------------*/

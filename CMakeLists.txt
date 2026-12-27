@@ -5675,9 +5675,9 @@ set_tests_properties(pvs_ppp PROPERTIES
     LABELS            "regression;pvs;ppp"
 )
 
-# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU -0.053/-0.009/+0.199 m (horiz 0.053, 3D 0.21),
-# replay -0.051/-0.009/+0.200 m (horiz 0.052, 3D 0.21), 10.4 satellites
+# Thresholds: measured 2026-12-27 (igs14_L5copy.atx), mean of the last 20 min
+# vs the reference: post dENU -0.023/-0.002/+0.173 m (horiz 0.023, 3D 0.175),
+# replay -0.021/-0.002/+0.174 m (horiz 0.021, 3D 0.175), 10.4 satellites
 # (GPS L1/L5 + Galileo E1/E5a). Gates as b2b_ppp_check (0.30 m horiz, 0.60 m
 # 3D). Post: 3499 of 3557 epochs (0.984); the replay has 3498 and is not
 # bit-reproducible, hence 0.90.
@@ -5798,11 +5798,11 @@ set_tests_properties(pvs_alic_das2sbs PROPERTIES
     FIXTURES_REQUIRED southpan_data
     LABELS            "regression;pvs")
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
 # vs the reference (11.7 / 11.0 satellites):
-#   pvs_alby_kin     dENU -0.008/-0.046/+0.119 m (horiz 0.047, 3D 0.128)
-#   pvs_alby_static  dENU +0.058/-0.050/+0.060 m (horiz 0.077, 3D 0.098)
-#   pvs_alic_kin     dENU -0.580/-0.196/-0.889 m (horiz 0.612, 3D 1.08)
+#   pvs_alby_kin     dENU +0.002/-0.046/+0.114 m (horiz 0.046, 3D 0.123)
+#   pvs_alby_static  dENU +0.060/-0.051/+0.055 m (horiz 0.079, 3D 0.096)
+#   pvs_alic_kin     dENU -0.584/-0.198/-0.906 m (horiz 0.617, 3D 1.10)
 # ALBY gates ~2x. ALIC: cssrlib (test_ppppvs.py, static) also ends ~1.1 m low
 # on this hour. The reference matches IGS SINEX to ~1 cm and CODE-products
 # PPP (Galileo E1/E5a) of the same observations ends within 0.17 m, so the
@@ -5818,8 +5818,8 @@ _pvs_ppp(pvs_alic_kin ppp-kine ALIC110f.obs BRD4110f.rnx ALIC110f.sbs
 # PPP keeps its ambiguities while only the corrections are missing (#764): the
 # ALBY hour without the messages of 70 s, from 07:40:00 on. Each satellite is
 # then without a valid correction for about half a minute. From 07:41:10 on the
-# solution must agree with pvs_alby_kin: 0.046 m rms, against 2.1 m when the
-# phase biases are reset after maxout = 5 epochs. Most of the 0.046 m is from
+# solution must agree with pvs_alby_kin: 0.047 m rms, against 2.1 m when the
+# phase biases are reset after maxout = 5 epochs. Most of the 0.047 m is from
 # the first 40 s, with 5 or 6 satellites; from 07:42:00 on it is 0.004 m,
 # against 0.42 m.
 set_tests_properties(pvs_alby_kin PROPERTIES FIXTURES_SETUP pvs_alby_kin_out)
