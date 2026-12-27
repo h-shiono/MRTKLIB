@@ -14,7 +14,7 @@ static void set_observation(obsd_t* obs, int slot, uint8_t code, double freq) {
 }
 
 static void check_pair(const nav_t* nav, const obsd_t* obs, const prcopt_t* opt, int expected) {
-    double azel[2] = {0.0, 1.0}, ant[MAXFREQ] = {0.0}, L[NFREQ], P[NFREQ], Lc = 0.0, Pc = 0.0;
+    double azel[2] = {0.0, 1.0}, ant[NFREQPCV] = {0.0}, L[NFREQ], P[NFREQ], Lc = 0.0, Pc = 0.0;
     int pair = -1;
     int ok = corr_meas(obs, nav, azel, opt, ant, ant, 0.0, L, P, &Lc, &Pc, 0, &pair);
 
