@@ -493,6 +493,9 @@ endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.
+# The frame limit of 1 MiB is what "never on the stack" means for the large
+# types (docs/dev/pitfalls-public.md P-10): one rtcm_t, has_t or clas_corr_t
+# as a local variable is over it. The largest frame today is 0.56 MiB.
 set(_mrtk_warn_targets mrtklib)
 if(MRTK_BUILD_APPS)
     list(APPEND _mrtk_warn_targets mrtk)
@@ -500,6 +503,7 @@ endif()
 foreach(_target IN LISTS _mrtk_warn_targets)
     target_compile_options(${_target} PRIVATE
         -Wshadow
+        -Wframe-larger-than=1048576
         $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
 endforeach()
 unset(_mrtk_warn_targets)
