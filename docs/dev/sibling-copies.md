@@ -96,6 +96,13 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | PPP compares every frequency with the first; the CLAS engines compare L1-L2 and L1-L5 | upstream |
 | Intervals above 30 s: when the current and the previous interval are both longer, PPP flags a jump above the threshold only if the rate of the previous interval does not explain it either ([#802](https://github.com/h-shiono/MRTKLIB/issues/802)). The other engines compare the jump with the threshold whatever the interval. Not measured there: RTK takes single differences, in which most of the ionosphere cancels on short baselines | open |
 
+## Outage counter `outc` (RTK, PPP, PPP-RTK, VRS-RTK)
+
+| Difference | Status |
+|---|---|
+| A satellite whose carrier is tracked but whose correction or ephemeris is missing: PPP does not count the epoch, for a gap of any length (`hold_outc()`, [#764](https://github.com/h-shiono/MRTKLIB/issues/764)). PPP-RTK does the same for a gap of up to 5 s that affects the whole epoch ([#389](https://github.com/h-shiono/MRTKLIB/issues/389)). RTK and VRS-RTK count it, as every upstream does | design |
+| A slip in an epoch that cannot set the bias again (code or bias correction missing, or no single point position): PPP drops the bias (`udbias_ppp()`, `pppskip()`). The other engines were not checked for this | fixed in PPP |
+
 ## `varerr` (RTK, PPP, PPP-RTK, VRS-RTK, SPP)
 
 | Difference | Status |

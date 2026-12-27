@@ -247,7 +247,7 @@ TOML section: `[ambiguity_resolution.counters]`
 | `lock_count` | integer | RTK, PPP-RTK, VRS | Minimum continuous lock count before a satellite participates in AR. |
 | `min_fix` | integer | RTK, PPP-RTK | Minimum fix epochs before applying fix-and-hold constraint. |
 | `max_iterations` | integer | PPP | Maximum LAMBDA search iterations per epoch. |
-| `out_count` | integer | RTK, PPP-RTK, VRS | Reset ambiguity after this many continuous outage epochs. |
+| `out_count` | integer | RTK, PPP, PPP-RTK, VRS | Reset ambiguity after this many continuous outage epochs. PPP does not count an epoch in which the carrier is tracked and only the satellite position (correction or ephemeris) is missing. |
 
 ## Ambiguity Resolution — Partial AR
 
