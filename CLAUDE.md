@@ -189,7 +189,7 @@ Run `./build/mrtk --help` for the current full list and per-subcommand help via 
 
 Sizes measured with the default preset (all constellations, MAXSAT=221). The CMake build compiles everything with `NFREQ=5` and `NEXOBS=5`; the defaults in `mrtk_foundation.h` (`NFREQ 3`, `NEXOBS 0`) apply only to a file compiled without the project's definitions. A `sizeof` or an array bound measured that way is wrong for the library: build the probe with the project's compile definitions.
 
-Never stack-allocate or place these in static arrays. Use `calloc()` and pass by pointer. For multiple instances, use an array of pointers (not an array of structs).
+Never stack-allocate or place these in static arrays. Use `calloc()` and pass by pointer. For multiple instances, use an array of pointers (not an array of structs). The library and the application are compiled with `-Wframe-larger-than=1048576`, and the warning gate of CI fails on it: that catches one `rtcm_t`, `has_t` or `clas_corr_t` as a local variable, but not an `osb_t`, not a static array, and nothing in the unit tests.
 
 ### 7.2 LAPACK vs embedded LU solver
 
@@ -362,7 +362,7 @@ For a change that touches documentation only, the first item is replaced by: the
 
 - `.claude/skills/` — slash commands. A skill says what to do and why, and fixes the output format.
 - `.claude/agents/` — subagents with one job each (§9.3): `algorithm-safety`, `test-summarizer`, `upstream-classifier`. They read and report; none of them edits.
-- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge and the destructive git operations of §3, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive or for uncommitted work the user agrees to discard; the operations that rewrite history or delete untracked files stay refused.
+- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge, the destructive git operations of §3 and the `gh` commands an edit does not take back (a release created, edited or given a file, an issue or pull request closed, a project item edited), and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive, for uncommitted work the user agrees to discard, or for a `gh` command the user has agreed to. These stay refused: the operations that rewrite history or delete untracked files, deleting a release, deleting or replacing one of its files, and setting the label `gate-change`.
 - `.claude/settings.json` — the hook wiring and the permission rules everyone shares. Personal rules go to `.claude/settings.local.json`, which is not committed.
 
 These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes. A rule they cite is a P-number of [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) or a section of this file.

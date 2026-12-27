@@ -493,6 +493,9 @@ endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.
+# The frame limit of 1 MiB is what "never on the stack" means for the large
+# types (docs/dev/pitfalls-public.md P-10): one rtcm_t, has_t or clas_corr_t
+# as a local variable is over it. The largest frame today is 0.56 MiB.
 set(_mrtk_warn_targets mrtklib)
 if(MRTK_BUILD_APPS)
     list(APPEND _mrtk_warn_targets mrtk)
@@ -500,6 +503,7 @@ endif()
 foreach(_target IN LISTS _mrtk_warn_targets)
     target_compile_options(${_target} PRIVATE
         -Wshadow
+        -Wframe-larger-than=1048576
         $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
 endforeach()
 unset(_mrtk_warn_targets)
@@ -712,7 +716,7 @@ set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
     t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_peph_status t_ppp t_preceph
-    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
+    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_glut t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
 # These write plot data files that no test reads: into the build tree, not
 # into their working directory, which is the source tree (#723).

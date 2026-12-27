@@ -574,7 +574,7 @@ static void decode_obsh(FILE* fp, char* buff, int ver, int* tsys, char tobs[][MA
     }
 }
 /* decode RINEX NAV header ---------------------------------------------------*/
-static void decode_navh(char* buff, nav_t* nav) {
+static void decode_navh(char* buff, int ver, nav_t* nav) {
     int i, j;
     char* label = buff + 60;
 
@@ -649,7 +649,8 @@ static void decode_navh(char* buff, nav_t* nav) {
                 nav->utc_gps[2] = str2num(buff, 38, 7);
                 nav->utc_gps[3] = str2num(buff, 45, 5);
             } else if (!strncmp(buff, "GLUT", 4)) {
-                nav->utc_glo[0] = -str2num(buff, 5, 17); /* tau_C */
+                /* RINEX 2.12-3.02: tau_C, 3.03- : -tau_C */
+                nav->utc_glo[0] = (ver <= 302) ? str2num(buff, 5, 17) : -str2num(buff, 5, 17);
             } else if (!strncmp(buff, "GLGP", 4)) {
                 nav->utc_glo[1] = str2num(buff, 5, 17); /* tau_GPS */
             } else if (!strncmp(buff, "GAUT", 4)) {     /* v.3.02 */
@@ -797,7 +798,7 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
                 decode_obsh(fp, buff, *ver, tsys, tobs, nav, sta);
                 break;
             case 'N':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break;
             case 'G':
                 decode_gnavh(buff, nav);
@@ -806,10 +807,10 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
                 decode_hnavh(buff, nav);
                 break;
             case 'J':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break; /* extension */
             case 'L':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break; /* extension */
         }
         if (strstr(label, "END OF HEADER")) {
