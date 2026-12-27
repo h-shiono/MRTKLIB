@@ -82,7 +82,7 @@ and settled its open points on data:
   them are orbit rates: the clock rate is always zero there, so its sign rests on
   Ginan and the unit test. The positions cannot tell the two epochs apart: over hours
   2 to 7 at four stations the 95 % vertical error of the kinematic solution changes
-  by 0 to −17 mm and the horizontal one by −4 to +5 mm. MRTKLIB does not
+  by −2 to −8 mm and the horizontal one by −6 to +3 mm. MRTKLIB does not
   accumulate the rate term (cssrlib's `dorb += dvel·dt` updates the stored array in
   place).
 - **IODN:** for GPS it is the LNAV **IODC** (live 2026-10-23: G04 IODN 795 = IODC
@@ -187,6 +187,7 @@ path then needs no new `raw_t` return code.
 | Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), rates taken from tD to reception, `t0[0..1]` = reception time, `udi` = 0 |
 | L1 isolation | `sbsupdatecorr()`; postpos SBAS loops | L5 frames never reach the L1 decoders; postpos feeds L5 frames from their reception time through a separate index, so the L1 frames of the same second do not delay them |
 | Engine | `CORR_SOUTHPAN_PVS` (7); `satpos_ssr()`; `corr_meas()` | `brdc+ssrapc` required, AR rejected; no RAC rotation, 100 s from reception, GPS TGD removed; no code/phase bias (float IF PPP on L1 C/A + L5, E1 + E5a); `setseleph(nav, SYS_GAL, 1)` (F/NAV) on the solver nav in postpos and rtksvr |
+| Correction gap | `hold_outc()` (`mrtk_ppp.c`, every PPP service) | the phase bias of a satellite is kept while its carrier is tracked and only the correction is missing or older than 100 s (#764); a loss of 65 s of messages is enough for that |
 | Real time | `rtksvr` `update_sbs()` | SBAS messages of band L5 → `sbsupdatepvs()` when `correction = "southpan-pvs"` |
 | Confs | `conf/pvs/ppp_southpan_pvs.toml`, `conf/pvs/run_southpan_pvs.toml` | `[signals] gps = "L1/L5"`, `galileo = "E1/E5a"`, `[input.sbas] satellite = 122` |
 
