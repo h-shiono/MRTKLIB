@@ -59,7 +59,7 @@ the internet (NTRIP).
 | **QZSS MADOCA-PPP** | L6E file (`.l6` / `.l6e`, several files allowed); L6D ionosphere (`.l6d`) | UBX `RXM-QZSSL6`; SBF `QZSRawL6` (4069) / `QZSRawL6E` (4271), L6D ionosphere from the same UBX / SBF stream; DGS L6 frames (`dgs`); Quectel LG290P QGC `RAW-QZSSL6` with RTCM3 observations on the same port (`qgc`); raw L6E stream (`l6e`) |
 | **Galileo HAS** | `.has` pages from the SBF capture (`mrtk l6extract`) | SBF `GALRawCNAV` (4024); QGC `RAW-HASE6` (`qgc`, Quectel LG290P, receiver-decoded messages) |
 | **BeiDou PPP-B2b** | `.b2b` messages from the SBF or QGC capture (`mrtk l6extract`) | SBF `BDSRawB2b` (4242) + `BDSCNav1` (4251); QGC `RAW-PPPB2B` (`qgc`): decoded, but the LG290P sends no B-CNAV1 ephemeris (RTCM 1042 only), so the BeiDou corrections cannot be matched and the LG290P alone gives no PPP-B2b solution |
-| **SouthPAN PVS** | `.sbs` PRN 122 L5 messages, from SBF (`mrtk convert -s`) or a DAS log (`scripts/tests/das2sbs.py`) | SBF `GEORawL5` (4021), with GPS LNAV and Galileo F/NAV ephemeris |
+| **SouthPAN PVS** | `.sbs` PRN 122 L5 messages, from SBF (`mrtk convert -s`) or a DAS log (`scripts/tests/das2sbs.py`), or an `.ems` file | SBF `GEORawL5` (4021), with GPS LNAV and Galileo F/NAV ephemeris |
 | **IGS products** | SP3, clock, Bias-SINEX | — |
 | **IGS-RTS** | recorded RTCM3 SSR stream | RTCM3 SSR over NTRIP |
 

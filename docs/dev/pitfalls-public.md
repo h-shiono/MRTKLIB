@@ -108,6 +108,14 @@ gigabyte range and can prevent the executable from loading.
 Always allocate via `calloc()` (or `new` in C++) and pass by pointer. When
 managing multiple instances, use an array of pointers, not an array of structs.
 
+The compiler checks part of this. The library and the application are built
+with `-Wframe-larger-than=1048576`, and the warning gate of CI turns the
+warning into an error: a function whose stack frame is over 1 MiB does not
+pass. One `rtcm_t`, `has_t` or `clas_corr_t` as a local variable is over the
+limit. An `osb_t` is under it, a static array is not a frame, and the unit
+tests are not built with the option, so the rule above still stands where the
+compiler is silent.
+
 ### P-11 — `MAXSAT` and `MAXOBS` are different limits
 
 `MAXSAT` (~100+ when all constellations are enabled) and `MAXOBS` (96) are

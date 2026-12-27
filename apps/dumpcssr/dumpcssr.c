@@ -41,6 +41,7 @@
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_const.h"
+#include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_coords.h"
 #include "mrtklib/mrtk_foundation.h"
 #include "mrtklib/mrtk_has.h"
@@ -223,6 +224,7 @@ extern int cssr_parse_dump(const char* gridfile, char** infile, int n);
 
 /* main ----------------------------------------------------------------------*/
 int mrtk_dump(int argc, char** argv) {
+    mrtk_ctx_t* ctx = NULL;
     clas_ctx_t* clas;
     nav_t* nav;
     clas_corr_t* tmp;
@@ -281,11 +283,16 @@ int mrtk_dump(int argc, char** argv) {
             return -1;
         }
         if (trace_level > 0) {
+            /* without a runtime context traceopen() no-ops (#827) */
+            ctx = mrtk_ctx_create();
+            g_mrtk_ctx = ctx;
             traceopen(NULL, "dumpcssr.trace");
             tracelevel(NULL, trace_level);
         }
         ret = dump_has_bnc(infile[0], outfile, ts, te, mountpoint);
         traceclose(NULL);
+        g_mrtk_ctx = NULL;
+        mrtk_ctx_destroy(ctx);
         return ret;
     }
     if (ch < 0 || ch >= CSSR_CH_MAX) {
@@ -375,6 +382,9 @@ int mrtk_dump(int argc, char** argv) {
     }
 
     if (trace_level > 0) {
+        /* without a runtime context traceopen() no-ops (#827) */
+        ctx = mrtk_ctx_create();
+        g_mrtk_ctx = ctx;
         traceopen(NULL, "dumpcssr.trace");
         tracelevel(NULL, trace_level);
     }
@@ -423,5 +433,7 @@ int mrtk_dump(int argc, char** argv) {
     free(nav);
     free(tmp);
     traceclose(NULL);
+    g_mrtk_ctx = NULL;
+    mrtk_ctx_destroy(ctx);
     return 0;
 }

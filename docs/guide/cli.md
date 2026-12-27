@@ -186,7 +186,7 @@ mrtk convert [options] rawfile
 | `-te`, `--end Y/M/D H:M:S` | End time |
 | `-ti`, `--interval SEC` | Observation interval |
 | `-f`, `--freq N` | Number of frequencies |
-| `-trace LEVEL`, `--trace LEVEL` | Trace level |
+| `-trace LEVEL`, `--trace LEVEL` | Trace level, written to `convbin.trace` in the working directory |
 | `--help` | Show help (`-h` is the HNAV-output flag here, **not** help) |
 
 **Example:**
@@ -239,7 +239,7 @@ mrtk ssr2obs [options] obsfile navfile [navfile...] [l6file...]
 | `-ts`, `--start Y/M/D H:M:S` | Start time |
 | `-te`, `--end Y/M/D H:M:S` | End time |
 | `-ti`, `--interval SEC` | Interval |
-| `-x`, `--trace LEVEL` | Trace level |
+| `-x`, `--trace LEVEL` | Trace level, written to `ssr2obs.trace` in the working directory |
 | `-h`, `--help` | Show help |
 
 ---
@@ -279,7 +279,7 @@ mrtk cssr2rtcm3 [options] [-nav file ...]
 | `-out`, `--output URI` | Output RTCM3 stream (e.g. `tcpsvr://:2101`) |
 | `-p LAT,LON,HGT` | Fixed user position (deg, m); default: the first PVT position, latched |
 | `-nav`, `--nav FILE…` | Navigation file(s) (RINEX NAV), optional bootstrap before the SBF navigation data arrives |
-| `-d`, `--trace LEVEL` | Trace level (0-5) |
+| `-d`, `--trace LEVEL` | Trace level (0-5), written to `cssr2rtcm3.trace` in the working directory |
 | `-t`, `--interval SEC` | Output interval in seconds (default: 1) |
 | `-h`, `--help` | Show help |
 
@@ -336,7 +336,7 @@ mrtk dump [options] l6file [navfile...]
 | `-ts`, `--start Y/M/D H:M:S` | Start time |
 | `-te`, `--end Y/M/D H:M:S` | End time |
 | `-ch N` | L6 channel (0 or 1) |
-| `-x`, `--trace LEVEL` | Trace level |
+| `-x`, `--trace LEVEL` | Trace level, written to `dumpcssr.trace` in the working directory |
 | `--has-bnc` | Input is a Galileo HAS `.has` file; write BNC broadcast-correction text |
 | `--mountpoint NAME` | Source indicator of `--has-bnc` output (default: `HASIS`) |
 | `-h`, `--help` | Show help |

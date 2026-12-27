@@ -77,7 +77,7 @@ jobs:
     - name: Warning gate
       run: |
         cmake -S . -B build-warn -DCMAKE_C_COMPILER=clang \
-          -DCMAKE_C_FLAGS="-Werror=shadow -Werror=conditional-uninitialized -Werror=format"
+          -DCMAKE_C_FLAGS="-Werror=shadow -Werror=conditional-uninitialized -Werror=format -Werror=frame-larger-than"
         cmake --build build-warn --target mrtk -j4
 
     - name: Verify binaries
