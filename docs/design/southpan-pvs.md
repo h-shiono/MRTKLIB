@@ -64,7 +64,8 @@ validity. The rate fields are zero in 96 % of the messages, and the non-zero one
 The equations are in ED-259 §A.3.9.2, which we do not hold. MRTKLIB follows cssrlib
 and settled its open points on data:
 
-- `rs += (δx, δy, δz) + rate·dt` in ECEF, the same sign as RTKLIB `sbslongcorr()`.
+- `rs += (δx, δy, δz) + rate·dt` in ECEF, the same sign as RTKLIB `sbslongcorr()`,
+  with `dt = t − tD`.
 - `dts += (δB + δḂ·dt) / c`.
 - GPS: `dts -= TGD`, because the DFMC clock refers to the L1/L5 iono-free clock.
   Confirmed on ALBY 2025-233 h: without it the GPS-only kinematic solution has a
@@ -72,10 +73,18 @@ and settled its open points on data:
   0.17 m 2D rms. Galileo F/NAV clocks already refer to E1/E5a (no BGD).
 - Satellite antenna: the corrected orbit is the APC of the iono-free combination
   (`satellite_ephemeris = "brdc+ssrapc"`).
-- **Rate reference time:** the reception time (`t0` of the stored correction). The
-  rates are ≤ 1 LSB and zero in 96 % of the messages, so this cannot be told apart
-  from `tD` on the samples. MRTKLIB does not accumulate the rate term (cssrlib's
-  `dorb += dvel·dt` updates the stored array in place).
+- **Rate reference time:** `tD`, the time of applicability, as Ginan v4.1.4 (#764);
+  up to v0.7.20 it was the reception time. The stored `t0` stays the reception time,
+  from which the 100 s validity counts, so the decoder adds `rate·(reception − tD)`
+  to the correction. In 8 h of the Ginan demo data (DOY 2025-315) 7.2 % of the
+  messages have a rate that is not zero (up to 3 LSB) and reception is 27 s after
+  `tD` in the median (−5 to 42 s), which makes up to 4.7 cm per component. All of
+  them are orbit rates: the clock rate is always zero there, so its sign rests on
+  Ginan and the unit test. The positions cannot tell the two epochs apart: over hours
+  2 to 7 at four stations the 95 % vertical error of the kinematic solution changes
+  by 0 to −17 mm and the horizontal one by −4 to +5 mm. MRTKLIB does not
+  accumulate the rate term (cssrlib's `dorb += dvel·dt` updates the stored array in
+  place).
 - **IODN:** for GPS it is the LNAV **IODC** (live 2026-10-23: G04 IODN 795 = IODC
   795, IODE 27 = 795 & 0xFF); MRTKLIB matches its 8 LSBs against the IODE. For
   Galileo it is the IODnav of the **F/NAV** ephemeris.
@@ -175,7 +184,7 @@ path then needs no new `raw_t` return code.
 |------|-------|------|
 | Input | `sbsmsg_t.band` (`SBS_BAND_L1` / `SBS_BAND_L5`, in the padding byte: `sizeof` stays 40) | SBF GEORawL5 (4021) → `sbsmsg_t` with band L5 (`decode_georaw()`), ret = 3 as L1; `sbsmsgtype()` reads the type at bit 4 (L5) or 8 (L1); `sbsoutmsg()` writes the L5 type in the type column; the `.sbs` reader sets band L5 when the type column matches the L5 field and not the L1 field, or both without an L1 preamble (also reads the cssrlib `*_sbas.txt` form); an `.ems` file follows the same rule |
 | DAS | `scripts/tests/das2sbs.py` | SISNeT `*MSG` lines → `.sbs` (SINCA expansion, CRC-24Q check); not validated (#462); the C DAS reader / stream is left for later |
-| Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), `t0[0..1]` = reception time, `udi` = 0 |
+| Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), rates taken from tD to reception, `t0[0..1]` = reception time, `udi` = 0 |
 | L1 isolation | `sbsupdatecorr()`; postpos SBAS loops | L5 frames never reach the L1 decoders; postpos feeds L5 frames from their reception time through a separate index, so the L1 frames of the same second do not delay them |
 | Engine | `CORR_SOUTHPAN_PVS` (7); `satpos_ssr()`; `corr_meas()` | `brdc+ssrapc` required, AR rejected; no RAC rotation, 100 s from reception, GPS TGD removed; no code/phase bias (float IF PPP on L1 C/A + L5, E1 + E5a); `setseleph(nav, SYS_GAL, 1)` (F/NAV) on the solver nav in postpos and rtksvr |
 | Real time | `rtksvr` `update_sbs()` | SBAS messages of band L5 → `sbsupdatepvs()` when `correction = "southpan-pvs"` |
@@ -195,7 +204,7 @@ Galileo F/NAV ephemeris PVS needs:
 
 - ED-259 (equations and field order) is not held. The mitigations are the SDD Table 7,
   cssrlib, the RTKLIB L1 long-term analogue, and empirical validation on AU stations.
-- The rate reference time cannot be checked on the samples (rates ≈ 0, §1.2).
+- The rate reference time is taken from Ginan; the position errors do not confirm it (§1.2).
 - GPS satellites without L5 (Block IIR/IIR-M) cannot form the L1/L5 IF and drop out.
 - The PVS-on-L5 format is transitional: L5b brings a new format.
 - SDD typos: Table 7 δB "max error 0.015625 m/s" (should be m). The DAS SDD and the SIS SDD

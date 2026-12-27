@@ -5608,9 +5608,9 @@ set_tests_properties(pvs_ppp PROPERTIES
     LABELS            "regression;pvs;ppp"
 )
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU -0.121/-0.017/+0.183 m (horiz 0.122, 3D 0.22),
-# replay -0.130/-0.019/+0.179 m (horiz 0.131, 3D 0.22), 10.4 satellites
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
+# vs the reference: post dENU -0.093/-0.003/+0.145 m (horiz 0.093, 3D 0.17),
+# replay -0.092/-0.003/+0.145 m (horiz 0.092, 3D 0.17), 10.4 satellites
 # (GPS L1/L5 + Galileo E1/E5a). Gates as b2b_ppp_check (0.30 m horiz, 0.60 m
 # 3D). Post: 3499 of 3557 epochs (0.984); the replay has 3498 and is not
 # bit-reproducible, hence 0.90.
@@ -5731,11 +5731,11 @@ set_tests_properties(pvs_alic_das2sbs PROPERTIES
     FIXTURES_REQUIRED southpan_data
     LABELS            "regression;pvs")
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
 # vs the reference (11.7 / 11.0 satellites):
-#   pvs_alby_kin     dENU -0.008/-0.046/+0.119 m (horiz 0.047, 3D 0.128)
-#   pvs_alby_static  dENU +0.058/-0.050/+0.060 m (horiz 0.077, 3D 0.098)
-#   pvs_alic_kin     dENU -0.580/-0.196/-0.889 m (horiz 0.612, 3D 1.08)
+#   pvs_alby_kin     dENU +0.002/-0.046/+0.114 m (horiz 0.046, 3D 0.123)
+#   pvs_alby_static  dENU +0.060/-0.051/+0.055 m (horiz 0.079, 3D 0.096)
+#   pvs_alic_kin     dENU -0.584/-0.198/-0.906 m (horiz 0.617, 3D 1.10)
 # ALBY gates ~2x. ALIC: cssrlib (test_ppppvs.py, static) also ends ~1.1 m low
 # on this hour. The reference matches IGS SINEX to ~1 cm and CODE-products
 # PPP (Galileo E1/E5a) of the same observations ends within 0.17 m, so the
