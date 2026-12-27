@@ -129,6 +129,7 @@ typedef struct {                /* satellite status type */
     uint8_t code[NFREQ];        /* observation code indicator (CODE_???) */
     int pbreset[NFREQ];         /* phase bias reset flag */
     uint8_t codeprev[NFREQ][2]; /* previous obs code per freq/receiver (0:rover,1:base) */
+    uint8_t iflc2;              /* PPP: slot of the second carrier in the iono-free phase bias (0:not set) */
 } ssat_t;
 
 /*============================================================================

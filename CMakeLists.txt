@@ -4829,6 +4829,69 @@ set_tests_properties(igs_iflc_ppp_check PROPERTIES
     LABELS            "absolute;igs;ppp;iflc"
 )
 
+# Slip on the second carrier when the iono-free pair takes it from slot 2 (#135,
+# #764). With the "signals" of the config above E5b sits in slot 1; without them it
+# is the fallback for E5a, which the slip tests of the slots below nf do not see.
+# Galileo only, kinematic, forward: three of seven satellites slip on E5b at
+# 00:40:00, and the solution must agree with the one without the slip. Backward
+# processing does not see a flag of the "code" case in the right epoch.
+#   code  the codes are there: udbias_ppp() sets the bias anew
+#   drop  the slipped satellites have no code: udbias_ppp() drops the bias
+#   skip  no satellite has a code, so no single point position: pppskip() does
+# Measured 0.022 m (code), 0.026 m (drop) and 0.021 m (skip) rms, against 2.1 m
+# when the slip is not seen.
+string(REGEX REPLACE "\nsignals = [^\n]*" "" _iflc_slot2_toml "${_iflc_toml}")
+string(REPLACE "mode = \"ppp-static\"" "mode = \"ppp-kine\"" _iflc_slot2_toml "${_iflc_slot2_toml}")
+string(REPLACE "solution_type = \"combined\"" "solution_type = \"forward\"" _iflc_slot2_toml "${_iflc_slot2_toml}")
+set(_IFLC_SLOT2_CONF ${CMAKE_BINARY_DIR}/igs_iflc/iflc_slot2_kine.toml)
+file(WRITE ${_IFLC_SLOT2_CONF} "${_iflc_slot2_toml}")
+foreach(_case ref code drop skip)
+    set(_obs ${_IFLCDATA}/ECJ02_26050100_01H.obs)
+    set(_fixtures igs_iflc_data)
+    if(NOT _case STREQUAL "ref")
+        set(_obs ${CMAKE_BINARY_DIR}/igs_iflc/ECJ02_slip_${_case}.obs)
+        list(APPEND _fixtures igs_iflc_slip_${_case}_obs)
+        if(_case STREQUAL "code")
+            set(_no_code none)
+        elseif(_case STREQUAL "drop")
+            set(_no_code slipped)
+        else()
+            set(_no_code all)
+        endif()
+        add_test(NAME igs_iflc_slip_${_case}_obs
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py slip
+                ${_IFLCDATA}/ECJ02_26050100_01H.obs ${_obs}
+                --at 00:40:00 --sats E10 E12 E25 --second-only --no-code ${_no_code})
+        set_tests_properties(igs_iflc_slip_${_case}_obs PROPERTIES
+            FIXTURES_REQUIRED igs_iflc_data
+            FIXTURES_SETUP    igs_iflc_slip_${_case}_obs
+            LABELS            "regression;igs;ppp;iflc")
+    endif()
+    add_test(NAME igs_iflc_slip_${_case}
+        COMMAND $<TARGET_FILE:mrtk> post -k ${_IFLC_SLOT2_CONF}
+            -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
+            -o ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_${_case}.pos
+            ${_obs}
+            ${_IFLCDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
+            ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
+            ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(igs_iflc_slip_${_case} PROPERTIES
+        FIXTURES_REQUIRED "${_fixtures}"
+        FIXTURES_SETUP    igs_iflc_slip_${_case}_out
+        TIMEOUT           180
+        LABELS            "regression;igs;ppp;iflc")
+    if(NOT _case STREQUAL "ref")
+        add_test(NAME igs_iflc_slip_${_case}_check
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+                ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_${_case}.pos ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_ref.pos
+                --after 00:40:00 --max-rms 0.10 --min-epochs 38)
+        set_tests_properties(igs_iflc_slip_${_case}_check PROPERTIES
+            FIXTURES_REQUIRED "igs_iflc_data;igs_iflc_slip_${_case}_out;igs_iflc_slip_ref_out"
+            LABELS            "regression;igs;ppp;iflc")
+    endif()
+endforeach()
+
 # Galileo-only on the same data (#476): the PPP clock state was initialized from
 # the SPP GPS clock term, which is ~0 when SPP uses no GPS satellite. ECJ02 has
 # a ~43 ms receiver clock bias, so every Galileo measurement was rejected and no

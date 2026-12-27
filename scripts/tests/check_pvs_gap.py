@@ -11,11 +11,14 @@ the filter converges again and they differ by decimetres to metres.
 second frequency, which the geometry-free and Melbourne-Wubbena tests do not
 see, at each TIME for the satellites given. The loss-of-lock indicators are set
 and the codes are missing in that epoch, so the bias cannot be set again there
-and the slip must be remembered.
+and the slip must be remembered. ``--second-only`` leaves L1 alone.
+``--no-code none`` keeps the codes, ``--no-code all`` removes those of every
+satellite in the epoch, so that there is no single point position.
 
 Usage:
     check_pvs_gap.py cut IN.sbs OUT.sbs --start S --duration S
     check_pvs_gap.py slip IN.obs OUT.obs --at HH:MM:SS [HH:MM:SS ...] --sats G18 E10 ...
+                     [--second-only] [--no-code none|all]
     check_pvs_gap.py check CUT.pos WHOLE.pos --after HH:MM:SS --max-rms M
 """
 
@@ -52,23 +55,25 @@ def slip(args):
             elif ln[0] == ">":
                 p = ln.split()
                 hour = f"{int(p[4]):02d}:{int(p[5]):02d}:{int(float(p[6])):02d}"
-            elif ln[:3] in args.sats:
-                done = sum(hour >= t for t in args.at)
+            elif ln[:3] in args.sats or (args.no_code == "all" and hour in args.at):
+                done = sum(hour >= t for t in args.at) if ln[:3] in args.sats else 0
                 ln = ln.rstrip("\n").ljust(3 + 16 * len(types[ln[0]]))
                 for k, code in enumerate(types[ln[0]]):
                     a = 3 + 16 * k
                     fld = ln[a : a + 16]
-                    if code[0] == "L" and fld[:14].strip():
+                    slips = done and not (args.second_only and code[1] == "1")
+                    if code[0] == "L" and slips and fld[:14].strip():
                         value = float(fld[:14]) + done * (4 if code[1] == "1" else 3)
                         fld = f"{value:14.3f}{'1' if hour in args.at else fld[14]}{fld[15]}"
                         n += hour in args.at
-                    elif code[0] == "C" and hour in args.at:
+                    elif code[0] == "C" and hour in args.at and args.no_code != "none":
                         fld = " " * 16
                     ln = ln[:a] + fld + ln[a + 16 :]
                 ln = ln.rstrip() + "\n"
             out.append(ln)
-    if n != 2 * len(args.at) * len(args.sats):
-        sys.exit(f"FAIL: {n} phases slipped, expected {2 * len(args.at) * len(args.sats)}")
+    expected = (1 if args.second_only else 2) * len(args.at) * len(args.sats)
+    if n != expected:
+        sys.exit(f"FAIL: {n} phases slipped, expected {expected}")
     with open(args.outfile, "w") as f:
         f.writelines(out)
     print(f"{n} phases slipped")
@@ -115,6 +120,8 @@ def main():
     p.add_argument("outfile")
     p.add_argument("--at", nargs="+", required=True)
     p.add_argument("--sats", nargs="+", required=True)
+    p.add_argument("--second-only", action="store_true")
+    p.add_argument("--no-code", choices=("none", "slipped", "all"), default="slipped")
     p.set_defaults(func=slip)
     p = sub.add_parser("check")
     p.add_argument("cut")

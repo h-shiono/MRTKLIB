@@ -1404,11 +1404,23 @@ static void udifb_ppp(rtk_t* rtk) {
         }
     }
 }
+/* slot of the second carrier in the iono-free phase bias of a satellite ------
+ * corr_meas() takes a slot above 1 for IGS products when slot 1 has no usable signal
+ * (#135). The pair of an epoch can differ from the one the bias was set with, for
+ * example when a code is missing, so the slot is kept with the bias. */
+static int iflc_slot2(const ssat_t* ssat) { return ssat->iflc2 ? ssat->iflc2 : 1; }
+
+/* loss of lock on that carrier: ssat.slip[] covers the slots below nf only */
+static int iflc_slip2(const ssat_t* ssat, const obsd_t* obs, const nav_t* nav) {
+    int e = mrtk_sigplan_resolve(&nav->sigplan, obs, iflc_slot2(ssat));
+
+    return obsL(obs, e) != 0.0 && (obsLLI(obs, e) & 3);
+}
 /* temporal update of phase biases -------------------------------------------*/
 static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     double L[NFREQ], P[NFREQ], Lc, Pc, bias[MAXOBS], offset = 0.0, pos[3] = {0};
     double freq1, freq2, freq3, ion, dantr[NFREQPCV] = {0}, dants[NFREQPCV] = {0};
-    int i, j, k, f, sat, slip[MAXOBS] = {0}, clk_jump = 0;
+    int i, j, k, f, sat, slip[MAXOBS] = {0}, pair[MAXOBS] = {0}, clk_jump = 0;
 
     trace(NULL, 3, "udbias  : n=%d\n", n);
 
@@ -1451,13 +1463,15 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         for (i = k = 0; i < n && i < MAXOBS; i++) {
             sat = obs[i].sat;
             j = IB(sat, f, &rtk->opt);
-            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, NULL);
+            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, pair + i);
 
             bias[i] = 0.0;
 
             if (rtk->opt.ionoopt == IONOOPT_IFLC) {
                 bias[i] = Lc - Pc;
-                slip[i] = rtk->ssat[sat - 1].slip[0] || rtk->ssat[sat - 1].slip[1];
+                slip[i] = rtk->ssat[sat - 1].slip[0] || rtk->ssat[sat - 1].slip[1] ||
+                          rtk->ssat[sat - 1].slip[iflc_slot2(rtk->ssat + sat - 1)] ||
+                          iflc_slip2(rtk->ssat + sat - 1, obs + i, nav);
             } else if (L[f] != 0.0 && P[f] != 0.0) {
                 int e0 = mrtk_sigplan_resolve(&nav->sigplan, obs + i, 0);
                 int e1 = mrtk_sigplan_resolve(&nav->sigplan, obs + i, 1);
@@ -1499,8 +1513,7 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
              * correction is missing: the flag is gone in the next epoch, so drop the
              * bias here */
             if (bias[i] == 0.0 && rtk->x[j] != 0.0 &&
-                (rtk->ssat[sat - 1].slip[f] ||
-                 (rtk->opt.ionoopt == IONOOPT_IFLC && rtk->opt.nf > 1 && rtk->ssat[sat - 1].slip[1]))) {
+                (rtk->ssat[sat - 1].slip[f] || (rtk->opt.ionoopt == IONOOPT_IFLC && slip[i]))) {
                 initx(rtk, 0.0, 0.0, j);
                 continue;
             }
@@ -1512,6 +1525,7 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
             /* reinitialize phase-bias if detecting cycle slip */
             initx(rtk, bias[i], VAR_BIAS, IB(sat, f, &rtk->opt));
+            rtk->ssat[sat - 1].iflc2 = (uint8_t)pair[i];
 
             /* reset fix flags */
             for (k = 0; k < MAXSAT; k++) {
@@ -1996,8 +2010,11 @@ extern void pppskip(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     int i, j, e, iflc = rtk->opt.ionoopt == IONOOPT_IFLC;
 
     for (i = 0; i < n && i < MAXOBS; i++) {
-        /* the iono-free bias takes the first two carriers */
-        for (j = 0; j < rtk->opt.nf && j < (iflc ? 2 : NFREQ); j++) {
+        /* the iono-free bias takes slot 0 and one more carrier */
+        if (iflc && iflc_slip2(rtk->ssat + obs[i].sat - 1, obs + i, nav)) {
+            initx(rtk, 0.0, 0.0, IB(obs[i].sat, 0, &rtk->opt));
+        }
+        for (j = 0; j < rtk->opt.nf && j < (iflc ? 1 : NFREQ); j++) {
             e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, j);
             if (obsL(obs + i, e) != 0.0 && (obsLLI(obs + i, e) & 3)) {
                 initx(rtk, 0.0, 0.0, IB(obs[i].sat, iflc ? 0 : j, &rtk->opt));
@@ -2034,12 +2051,13 @@ static void hold_outc(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav, co
             if (ssat->lock[f] <= 0 || ssat->outc[f] == 0 || ssat->outc[f] > (uint32_t)rtk->opt.maxout) {
                 continue;
             }
-            /* the iono-free bias needs both carriers. The slip tests cover the
-             * slots below nf only, so a pair with another slot (#135) is not held */
+            /* the iono-free bias needs both carriers. All slip tests but the
+             * loss-of-lock flag cover the slots below nf only, so a pair with
+             * another slot (#135) is not held */
             k0 = rtk->opt.ionoopt == IONOOPT_IFLC ? 0 : f;
-            k1 = rtk->opt.ionoopt == IONOOPT_IFLC ? 1 : f;
-            for (k = k0, tracked = k1 < rtk->opt.nf; k <= k1; k++) {
-                e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, k);
+            k1 = rtk->opt.ionoopt == IONOOPT_IFLC ? iflc_slot2(ssat) : f;
+            for (k = 0, tracked = k1 < rtk->opt.nf; k < 2; k++) {
+                e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, k ? k1 : k0);
                 tracked = tracked && obsL(obs + i, e) != 0.0 && obsP(obs + i, e) != 0.0;
             }
             if (tracked) {
