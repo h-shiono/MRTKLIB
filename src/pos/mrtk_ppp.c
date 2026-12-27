@@ -1495,6 +1495,15 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
             sat = obs[i].sat;
             j = IB(sat, f, &rtk->opt);
 
+            /* a slip that cannot be repaired now, because the code or a bias
+             * correction is missing: the flag is gone in the next epoch, so drop the
+             * bias here */
+            if (bias[i] == 0.0 && rtk->x[j] != 0.0 &&
+                (rtk->ssat[sat - 1].slip[f] ||
+                 (rtk->opt.ionoopt == IONOOPT_IFLC && rtk->opt.nf > 1 && rtk->ssat[sat - 1].slip[1]))) {
+                initx(rtk, 0.0, 0.0, j);
+                continue;
+            }
             rtk->P[j + j * rtk->nx] += SQR(rtk->opt.prn[0]) * fabs(rtk->tt);
 
             if (bias[i] == 0.0 || (rtk->x[j] != 0.0 && !slip[i])) {
@@ -1982,6 +1991,63 @@ static int test_hold_amb(rtk_t* rtk) {
     /* test # of continuous fixed */
     return ++rtk->nfix >= ROUND(rtk->opt.minfix / fabs(rtk->tt));
 }
+/* drop the phase-biases that slip in an epoch without pppos() ----------------*/
+extern void pppskip(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    int i, j, e, iflc = rtk->opt.ionoopt == IONOOPT_IFLC;
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        /* the iono-free bias takes the first two carriers */
+        for (j = 0; j < rtk->opt.nf && j < (iflc ? 2 : NFREQ); j++) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, j);
+            if (obsL(obs + i, e) != 0.0 && (obsLLI(obs + i, e) & 3)) {
+                initx(rtk, 0.0, 0.0, IB(obs[i].sat, iflc ? 0 : j, &rtk->opt));
+                if (j < 2) {
+                    /* udiono_ppp() would take the slip for a change of the ionosphere */
+                    rtk->ssat[obs[i].sat - 1].ionc = 0.0;
+                }
+            }
+        }
+    }
+}
+/* Undo this epoch's outage count of the phase-biases that only miss a satellite
+ * position. Without a correction or an ephemeris (corrections older than their
+ * validity, an IODE without broadcast ephemeris, a gap of the precise products)
+ * the satellite is left out of the update, but the carrier is still tracked and
+ * the slip tests still run on it, so the bias stays valid; udbias_ppp() has
+ * dropped it if there was a slip. Counted as an outage, maxout epochs (5 s at
+ * 1 Hz) without correction at the start and the end of a gap dropped the bias of
+ * most satellites and the filter converged again (#764; #389 in the CLAS engine).
+ * Epochs in which SPP fails for want of corrections do not get here and never
+ * counted; pppskip() drops the biases that slip in them. A bias over maxout
+ * already, or of a satellite not used yet (lock), is not held: it is set anew
+ * from code and phase in each epoch, as before. */
+static void hold_outc(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav, const double* rs) {
+    int i, f, k, e, k0, k1, tracked;
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        ssat_t* ssat = rtk->ssat + obs[i].sat - 1;
+
+        if (norm(rs + i * 6, 3) > 0.0) {
+            continue;
+        }
+        for (f = 0; f < NF(&rtk->opt); f++) {
+            if (ssat->lock[f] <= 0 || ssat->outc[f] == 0 || ssat->outc[f] > (uint32_t)rtk->opt.maxout) {
+                continue;
+            }
+            /* the iono-free bias needs both carriers. The slip tests cover the
+             * slots below nf only, so a pair with another slot (#135) is not held */
+            k0 = rtk->opt.ionoopt == IONOOPT_IFLC ? 0 : f;
+            k1 = rtk->opt.ionoopt == IONOOPT_IFLC ? 1 : f;
+            for (k = k0, tracked = k1 < rtk->opt.nf; k <= k1; k++) {
+                e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, k);
+                tracked = tracked && obsL(obs + i, e) != 0.0 && obsP(obs + i, e) != 0.0;
+            }
+            if (tracked) {
+                ssat->outc[f]--;
+            }
+        }
+    }
+}
 /* precise point positioning -------------------------------------------------*/
 extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     const prcopt_t* opt = &rtk->opt;
@@ -2010,6 +2076,10 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
 
     /* satellite positions and clocks */
     satposs(obs[0].time, obs, n, nav, rtk->opt.sateph, rs, dts, var, svh);
+
+    /* a missing satellite position is not an outage of the carrier; before
+     * testeclipse(), which clears positions as well */
+    hold_outc(rtk, obs, n, nav, rs);
 
     /* exclude measurements of eclipsing satellite (block IIA) */
     if (rtk->opt.posopt[3]) {

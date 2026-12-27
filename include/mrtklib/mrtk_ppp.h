@@ -93,6 +93,19 @@ extern int input_qzssl6df(mdcl6d_t* mdcl6d, FILE* fp);
  *===========================================================================*/
 
 /**
+ * @brief Drop the phase biases that slip in an epoch pppos() does not process.
+ *
+ * When no single point position is found, for example because too few satellites
+ * have a correction, pppos() is not called and the loss-of-lock indicators of the
+ * epoch would be lost. The next pppos() sets the biases concerned anew.
+ * @param[in,out] rtk  RTK control/result struct
+ * @param[in]     obs  Observation data
+ * @param[in]     n    Number of observation data
+ * @param[in]     nav  Navigation data
+ */
+void pppskip(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav);
+
+/**
  * @brief Precise point positioning.
  * @param[in,out] rtk  RTK control/result struct
  * @param[in]     obs  Observation data

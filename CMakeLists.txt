@@ -5506,9 +5506,9 @@ set_tests_properties(b2b_ppp PROPERTIES
     LABELS            "regression;b2b;ppp"
 )
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU +0.129/-0.050/+0.272 m (horiz 0.139, 3D 0.305),
-# replay +0.136/-0.043/+0.148 m (horiz 0.142, 3D 0.205). BeiDou-only float PPP
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
+# vs the reference: post dENU +0.112/-0.032/+0.100 m (horiz 0.116, 3D 0.153),
+# replay +0.123/-0.028/+0.016 m (horiz 0.126, 3D 0.127). BeiDou-only float PPP
 # is still converging at the end of the hour (U), so the gates (0.30 m horiz,
 # 0.60 m 3D, ~2x) catch regressions, not the service accuracy. Post: 3499 of
 # 3557 epochs (0.984); the replay starts ~48 s later (first BDSCNav1 at
@@ -5608,9 +5608,9 @@ set_tests_properties(pvs_ppp PROPERTIES
     LABELS            "regression;pvs;ppp"
 )
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU -0.121/-0.017/+0.183 m (horiz 0.122, 3D 0.22),
-# replay -0.130/-0.019/+0.179 m (horiz 0.131, 3D 0.22), 10.4 satellites
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
+# vs the reference: post dENU -0.053/-0.009/+0.199 m (horiz 0.053, 3D 0.21),
+# replay -0.051/-0.009/+0.200 m (horiz 0.052, 3D 0.21), 10.4 satellites
 # (GPS L1/L5 + Galileo E1/E5a). Gates as b2b_ppp_check (0.30 m horiz, 0.60 m
 # 3D). Post: 3499 of 3557 epochs (0.984); the replay has 3498 and is not
 # bit-reproducible, hence 0.90.
@@ -5747,6 +5747,75 @@ _pvs_ppp(pvs_alby_static ppp-static ALBY233h.obs BRD4233h.rnx ALBY233h.sbs
     "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.25 "")
 _pvs_ppp(pvs_alic_kin ppp-kine ALIC110f.obs BRD4110f.rnx ALIC110f.sbs
     "-4052052.9320 4212835.9496 -2545104.3074" 3660 1.20 2.00 pvs_alic_das2sbs)
+
+# PPP keeps its ambiguities while only the corrections are missing (#764): the
+# ALBY hour without the messages of 70 s, from 07:40:00 on. Each satellite is
+# then without a valid correction for about half a minute. From 07:41:10 on the
+# solution must agree with pvs_alby_kin: 0.046 m rms, against 2.1 m when the
+# phase biases are reset after maxout = 5 epochs. Most of the 0.046 m is from
+# the first 40 s, with 5 or 6 satellites; from 07:42:00 on it is 0.004 m,
+# against 0.42 m.
+set_tests_properties(pvs_alby_kin PROPERTIES FIXTURES_SETUP pvs_alby_kin_out)
+add_test(NAME pvs_alby_gap_cut
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py cut
+        ${_PVSDATA}/ALBY233h.sbs ${_PVSDATA}/ALBY233h_gap.sbs --start 2400 --duration 70)
+set_tests_properties(pvs_alby_gap_cut PROPERTIES
+    FIXTURES_REQUIRED southpan_data
+    FIXTURES_SETUP    pvs_alby_gap_sbs
+    LABELS            "regression;pvs;ppp")
+add_test(NAME pvs_alby_gap
+    COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_BINARY_DIR}/pvs/pvs_alby_kin.toml
+        -o ${CMAKE_BINARY_DIR}/out_pvs_alby_gap.pos
+        ${_PVSDATA}/ALBY233h.obs ${_PVSDATA}/BRD4233h.rnx ${_PVSDATA}/ALBY233h_gap.sbs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pvs_alby_gap PROPERTIES
+    FIXTURES_REQUIRED "southpan_data;claslib_data;pvs_alby_gap_sbs"
+    FIXTURES_SETUP    pvs_alby_gap_out
+    TIMEOUT           180
+    LABELS            "regression;pvs;ppp")
+add_test(NAME pvs_alby_gap_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+        ${CMAKE_BINARY_DIR}/out_pvs_alby_gap.pos ${CMAKE_BINARY_DIR}/out_pvs_alby_kin.pos
+        --after 07:41:10 --max-rms 0.10)
+set_tests_properties(pvs_alby_gap_check PROPERTIES
+    FIXTURES_REQUIRED "southpan_data;pvs_alby_gap_out;pvs_alby_kin_out"
+    LABELS            "regression;pvs;ppp")
+
+# The same gap with a slip of six satellites in an epoch without their codes. The
+# slipped biases must not be kept. Each case covers one rule, and fails without it:
+#   slip      07:40:40, some of them still have a correction: udbias_ppp() drops
+#             the bias. 0.046 m rms, against 0.88 m without the rule
+#   slip_spp  07:41:30, no single point position: pppskip() drops the bias.
+#             0.061 m rms, against 0.62 m without the rule
+foreach(_case "slip;07:40:40" "slip_spp;07:41:30")
+    list(GET _case 0 _name)
+    list(GET _case 1 _at)
+    add_test(NAME pvs_alby_gap_${_name}_obs
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py slip
+            ${_PVSDATA}/ALBY233h.obs ${_PVSDATA}/ALBY233h_${_name}.obs
+            --at ${_at} --sats G18 G23 G28 E10 E24 E31)
+    set_tests_properties(pvs_alby_gap_${_name}_obs PROPERTIES
+        FIXTURES_REQUIRED southpan_data
+        FIXTURES_SETUP    pvs_alby_${_name}_obs
+        LABELS            "regression;pvs;ppp")
+    add_test(NAME pvs_alby_gap_${_name}
+        COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_BINARY_DIR}/pvs/pvs_alby_kin.toml
+            -o ${CMAKE_BINARY_DIR}/out_pvs_alby_gap_${_name}.pos
+            ${_PVSDATA}/ALBY233h_${_name}.obs ${_PVSDATA}/BRD4233h.rnx ${_PVSDATA}/ALBY233h_gap.sbs
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(pvs_alby_gap_${_name} PROPERTIES
+        FIXTURES_REQUIRED "southpan_data;claslib_data;pvs_alby_gap_sbs;pvs_alby_${_name}_obs"
+        FIXTURES_SETUP    pvs_alby_gap_${_name}_out
+        TIMEOUT           180
+        LABELS            "regression;pvs;ppp")
+    add_test(NAME pvs_alby_gap_${_name}_check
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+            ${CMAKE_BINARY_DIR}/out_pvs_alby_gap_${_name}.pos ${CMAKE_BINARY_DIR}/out_pvs_alby_kin.pos
+            --after 07:43:00 --max-rms 0.15)
+    set_tests_properties(pvs_alby_gap_${_name}_check PROPERTIES
+        FIXTURES_REQUIRED "southpan_data;pvs_alby_gap_${_name}_out;pvs_alby_kin_out"
+        LABELS            "regression;pvs;ppp")
+endforeach()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # QZSS L6 handover regression (#372)

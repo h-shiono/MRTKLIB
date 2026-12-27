@@ -293,8 +293,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos2-armaxiter": ("PPP", "Maximum LAMBDA search iterations per epoch."),
     "pos2-aroutcnt": (
-        "RTK, PPP-RTK, VRS",
-        "Reset ambiguity after this many continuous outage epochs.",
+        "RTK, PPP, PPP-RTK, VRS",
+        "Reset ambiguity after this many continuous outage epochs. PPP does not count an epoch in which the "
+        "carrier is tracked and only the satellite position (correction or ephemeris) is missing.",
     ),
     # ── ambiguity_resolution.partial_ar ──────────────────────────────────────
     "pos2-arminamb": (

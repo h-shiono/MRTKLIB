@@ -2893,6 +2893,9 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
             errmsg(rtk, "point pos error (%s)\n", msg);
 
             if (!rtk->opt.dynamics) {
+                if (opt->mode >= PMODE_PPP_KINEMA && opt->mode <= PMODE_PPP_FIXED) {
+                    pppskip(rtk, obs, nu, nav);
+                }
                 trace(ctx, 4, "obs=\n");
                 traceobs(ctx, 4, obs, n);
                 outsolstat(rtk);
