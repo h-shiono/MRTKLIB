@@ -189,7 +189,7 @@ Run `./build/mrtk --help` for the current full list and per-subcommand help via 
 
 Sizes measured with the default preset (all constellations, MAXSAT=221). The CMake build compiles everything with `NFREQ=5` and `NEXOBS=5`; the defaults in `mrtk_foundation.h` (`NFREQ 3`, `NEXOBS 0`) apply only to a file compiled without the project's definitions. A `sizeof` or an array bound measured that way is wrong for the library: build the probe with the project's compile definitions.
 
-Never stack-allocate or place these in static arrays. Use `calloc()` and pass by pointer. For multiple instances, use an array of pointers (not an array of structs).
+Never stack-allocate or place these in static arrays. Use `calloc()` and pass by pointer. For multiple instances, use an array of pointers (not an array of structs). The library and the application are compiled with `-Wframe-larger-than=1048576`, and the warning gate of CI fails on it: that catches one `rtcm_t`, `has_t` or `clas_corr_t` as a local variable, but not an `osb_t`, not a static array, and nothing in the unit tests.
 
 ### 7.2 LAPACK vs embedded LU solver
 
