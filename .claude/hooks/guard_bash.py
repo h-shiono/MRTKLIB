@@ -34,7 +34,9 @@ How far it reads. The hook has the text of the command and nothing else.
   parts between `;`, `&&`, `|` and newlines, the body of a loop or a
   conditional, command and process substitution (inside double quotes too),
   the script of `sh -c` and the command of `xargs`. A newline inside quotes
-  and a line continued with a backslash stay in their command.
+  and a line continued with a backslash stay in their command. The body of a
+  here-document is data and not commands, except for what the shell runs
+  from it: a `$(...)` behind an unquoted delimiter.
 - The program. In each command it is the word behind env assignments, shell
   reserved words (`do`, `then`, `!`, `{`) and the wrapper words listed
   below (env, sudo, timeout, ...), with or without a path.
@@ -304,23 +306,217 @@ GIT_VALUE_OPTS = {
 }
 
 
-def strip_heredocs(text):
-    """Remove here-document bodies, which are data and not commands."""
+def heredoc_operators(line, stack):
+    """The here-document operators of one line: [(strip tabs, delimiter, quoted)], continued.
+
+    `<<` starts a here-document only where the shell reads an operator: not
+    inside quotes (`python3 -c 'print(1 << n)'`), not in arithmetic
+    (`$((1 << n))`), not in a comment, and not as part of a here-string
+    (`<<<`). `stack` holds the contexts open at the start of the line and is
+    updated: a quote or a `$(` can stay open over a line end. `continued` is
+    true when the line ends with a backslash that joins the next line to it.
+    """
+    ops = []
+    word_start = True
+    continued = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1 : i + 2]
+        top = stack[-1] if stack else ""
+        if top == "'":
+            if ch == "'":
+                stack.pop()
+            i += 1
+            continue
+        if ch == "\\":
+            continued = i + 1 == n and top != "$'"
+            word_start = False
+            i += 2
+            continue
+        if top == "$'":
+            if ch == "'":
+                stack.pop()
+            i += 1
+            continue
+        if top == '"':
+            if ch == '"':
+                stack.pop()
+            elif ch == "$" and nxt == "(":
+                arithmetic = line[i + 2 : i + 3] == "("
+                stack.append("((" if arithmetic else "$(")
+                word_start = True
+                i += 3 if arithmetic else 2
+                continue
+            elif ch == "`":
+                stack.append("`")
+                word_start = True
+            i += 1
+            continue
+        if top in ("((", "(a"):
+            if ch == "(":
+                stack.append("(a")
+            elif ch == ")" and top == "(a":
+                stack.pop()
+            elif ch == ")" and nxt == ")":
+                stack.pop()
+                i += 1
+            i += 1
+            continue
+        # Command context: the top level, `$(...)`, `(...)` or backticks.
+        if ch == "#" and word_start:
+            break
+        if ch == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+            word_start = True
+        elif ch == "'":
+            stack.append("'")
+            word_start = False
+        elif ch == '"':
+            stack.append('"')
+            word_start = False
+        elif ch == "$" and nxt == "'":
+            stack.append("$'")
+            word_start = False
+            i += 1
+        elif ch in "$<>" and nxt == "(":
+            arithmetic = ch == "$" and line[i + 2 : i + 3] == "("
+            stack.append("((" if arithmetic else "$(")
+            word_start = True
+            i += 2 if arithmetic else 1
+        elif ch == "(":
+            # `((` where a command starts is arithmetic. Read as two subshells
+            # it could turn a shift (`(( x << 2 ))`) into a here-document.
+            arithmetic = nxt == "(" and word_start
+            stack.append("((" if arithmetic else "(")
+            word_start = True
+            i += 1 if arithmetic else 0
+        elif ch == ")":
+            if top in ("$(", "("):
+                stack.pop()
+            word_start = True
+        elif ch == "<" and nxt == "<":
+            if line[i + 2 : i + 3] == "<":
+                i += 3
+                word_start = True
+                continue
+            j = i + 2
+            strip_tabs = line[j : j + 1] == "-"
+            j += strip_tabs
+            while line[j : j + 1] in (" ", "\t"):
+                j += 1
+            delimiter = []
+            quoted = False
+            while j < n and line[j] not in " \t;&|<>()":
+                c = line[j]
+                if c in "'\"":
+                    end = line.find(c, j + 1)
+                    end = n if end < 0 else end
+                    delimiter.append(line[j + 1 : end])
+                    quoted = True
+                    j = end + 1
+                elif c == "\\":
+                    delimiter.append(line[j + 1 : j + 2])
+                    quoted = True
+                    j += 2
+                else:
+                    delimiter.append(c)
+                    j += 1
+            if delimiter or quoted:
+                ops.append((strip_tabs, "".join(delimiter), quoted))
+            word_start = True
+            i = j
+            continue
+        else:
+            word_start = ch in " \t;&|"
+        i += 1
+    return ops, continued
+
+
+def split_heredocs(text):
+    """Take the here-document bodies out of a script: (script without them, bodies, places).
+
+    A body is data, not commands. It starts on the line after the one that
+    ends the command with the operator, so not while a quote is open and not
+    after a backslash at the line end. `bodies` is a list of
+    (delimiter, quoted, text) in the order of the operators, and `places`
+    gives for each the number of script lines in front of it.
+    """
     out = []
-    terminator = None
-    strip_tabs = False
+    bodies = []
+    places = []
+    pending = []
+    stack = []
+    current = None
     for line in text.split("\n"):
-        if terminator is not None:
-            body = line.lstrip("\t") if strip_tabs else line
-            if body == terminator:
-                terminator = None
+        if current is not None:
+            strip_tabs, delimiter, quoted, lines = current
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                bodies.append((delimiter, quoted, "\n".join(lines)))
+                places.append(len(out))
+                current = (*pending.pop(0), []) if pending else None
+            else:
+                lines.append(line)
             continue
         out.append(line)
-        m = re.search(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line)
-        if m:
-            strip_tabs = m.group(1) == "-"
-            terminator = m.group(3)
-    return "\n".join(out)
+        ops, continued = heredoc_operators(line, stack)
+        pending += ops
+        in_quote = bool(stack) and stack[-1] in ("'", '"', "$'")
+        if pending and not in_quote and not continued:
+            current = (*pending.pop(0), [])
+    if current is not None:
+        bodies.append((current[1], current[2], "\n".join(current[3])))
+        places.append(len(out))
+    return "\n".join(out), bodies, places
+
+
+def heredoc_commands(body):
+    """The commands the shell runs from the body of an unquoted here-document.
+
+    Such a body is data that the shell expands like a double-quoted word:
+    what stands in a `$(...)` or between backticks in it runs.
+    """
+    out = []
+    i = 0
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2
+        elif body.startswith("$((", i):
+            end = closing_paren(body, i + 2)
+            out += heredoc_commands(body[i + 3 : end])
+            i = end + 1
+        elif body.startswith("$(", i):
+            end = closing_paren(body, i + 2)
+            out.append(body[i + 2 : end])
+            i = end + 1
+        elif body[i] == "`":
+            end = body.find("`", i + 1)
+            end = len(body) if end < 0 else end
+            out.append(body[i + 1 : end])
+            i = end + 1
+        else:
+            i += 1
+    return out
+
+
+def strip_heredocs(text):
+    """Remove here-document bodies, which are data and not commands.
+
+    What the body of a here-document with an unquoted delimiter runs comes
+    back where the body stood, each command substitution as a subshell: the
+    commands on the lines behind it come after it, as they do in the shell.
+    """
+    script, bodies, places = split_heredocs(text)
+    lines = script.split("\n")
+    for (_, quoted, body), place in reversed(list(zip(bodies, places))):
+        if not quoted:
+            ran = ["( " + strip_heredocs(inner) + "\n)" for inner in heredoc_commands(body)]
+            lines[place:place] = ran
+    return "\n".join(lines)
 
 
 def closing_paren(text, start):
@@ -1111,6 +1307,29 @@ SELFTEST = [
     ("bash -c 'cd build\nctest -j4'", "deny"),
     ("git commit -m 'a\nb' --no-verify", "deny"),
     ("git status # don't\ngit reset --hard", "deny"),
+    # `<<` that starts no here-document (a here-string, inside quotes, in
+    # arithmetic, in a comment) hides nothing; after a here-document, with
+    # any delimiter, the commands count again
+    ('cat <<< "x"\ngit reset --hard', "deny"),
+    ("grep -c a <<< word\nctest -j16", "deny"),
+    ('echo "a << b"\ngit reset --hard', "deny"),
+    ("python3 -c 'print(1 << n)'\ngit push --force", "deny"),
+    ("echo $((1 << n))\ngit reset --hard", "deny"),
+    ("echo $(( (1<<2) ))\ngit reset --hard", "deny"),
+    ("(( x << 2 ))\ngit reset --hard", "deny"),
+    ("# see x << y\ngit reset --hard", "deny"),
+    ("# don't\ncat <<EOF\nx\nEOF\ngit reset --hard", "deny"),
+    ("echo 'a\n<<EOF\nb'\ngit reset --hard", "deny"),
+    ("echo $'it\\'s << x'\ngit reset --hard", "deny"),
+    ('echo "$(echo "a << b")"\ngit reset --hard', "deny"),
+    ("cat <<E-1\nx\nE-1\ngit reset --hard", "deny"),
+    ("cat <<\\EOF\nx\nEOF\ngit reset --hard", "deny"),
+    ('cat <<"E F"\nx\nE F\ngit reset --hard', "deny"),
+    ("cat <<-EOF\n\tx\n\tEOF\ngit reset --hard", "deny"),
+    ("cat <<A <<B\na\nA\nb\nB\ngit reset --hard", "deny"),
+    ("x=\"$(cat <<'EOF'\nbody\nEOF\n)\"\ngit reset --hard", "deny"),
+    ("cat <<EOF; git reset --hard\nx\nEOF", "deny"),
+    ("cat <<EOF \\\n; git reset --hard\nx\nEOF", "deny"),
     # a first word the hook does not know: git, gh and shells behind it count
     ("exec -a session git reset --hard", "deny"),
     ("/usr/bin/time -o /tmp/timing git reset --hard", "deny"),
@@ -1268,6 +1487,33 @@ SELFTEST = [
         "git commit -m \"$(cat <<'EOF'\nfix: x\n\ngit reset --hard is refused\nEOF\n)\"",
         None,
     ),
+    # the body of a here-document is data, whatever the delimiter looks like
+    ("cat <<EOF\ngit reset --hard\nEOF", None),
+    ("cat <<'EOF'\ngit reset --hard\nEOF\necho ok", None),
+    ("cat <<E-1\ngit reset --hard\nE-1", None),
+    ("cat <<\\EOF\ngit reset --hard\nEOF", None),
+    ('cat <<"E F"\ngit reset --hard\nE F', None),
+    ("cat <<-EOF\n\tgit reset --hard\n\tEOF", None),
+    ("cat <<A <<B\ngit reset --hard\nA\ngit reset --hard\nB", None),
+    ("cat <<EOF | grep x\ngit reset --hard\nEOF", None),
+    ("python3 - <<PY\nx = 1 << 2\ngit reset --hard\nPY", None),
+    ("cat <<EOF\ngit reset --hard", None),
+    # ... but the shell expands the body behind an unquoted delimiter: what a
+    # command substitution in it runs is a command of the line
+    ("cat <<EOF\n$(git reset --hard)\nEOF", "deny"),
+    ("cat <<EOF\n`git reset --hard`\nEOF", "deny"),
+    ("cat <<-EOF\n\t$(git push --force origin x)\n\tEOF", "deny"),
+    ("cat <<EOF\n$((1 << 2)) and $(ctest --test-dir build)\nEOF", "deny"),
+    ("cat <<EOF\nsum $(( $(git stash drop) + 1 ))\nEOF", "deny"),
+    ("cat <<EOF\n$(cat <<X\n$(git reset --hard)\nX\n)\nEOF", "deny"),
+    ("cat <<EOF > f; git status\n$(gh pr merge 1)\nEOF", "deny"),
+    ("cat <<'EOF'\n$(git reset --hard)\nEOF", None),
+    ("cat <<\\EOF\n$(git reset --hard)\nEOF", None),
+    ("cat <<EOF\ncost \\$(git reset --hard)\nEOF", None),
+    ("cat <<EOF\n$(cat <<X\ngit reset --hard\nX\n)\nEOF", None),
+    ("cat <<EOF\nrev $(git rev-parse --short HEAD)\nEOF", None),
+    ("cat <<EOF\n$(cd /tmp && ls)\nEOF\ngit status", None),
+    ('gh pr comment 1 -F - <<EOF\nHead is $(git rev-parse HEAD), a "quote and (paren\nEOF', None),
     ("echo $'it\\'s fine'; git status", None),
     ("echo 'use `git reset --hard` with care'", None),
     ('echo "status: [$(git -C "$W" status --short)]"', None),
