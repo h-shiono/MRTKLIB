@@ -72,12 +72,15 @@ On ALIC both MRTKLIB and cssrlib end the hour about 1 m from the reference
 (mostly up). Float PPP of the same observations with CODE final products
 (`COD0OPSFIN`, Galileo E1/E5a only, whose clocks and OSB match these signals)
 ends within 0.17 m (kinematic) / 0.06 m (static), and ALBY within 0.04 m, so
-the offset comes from the PVS corrections of that hour as logged by the DAS:
+the offset comes from the PVS corrections of that hour:
 GPS-only and Galileo-only PVS are each 0.5-0.7 m off. It does not move with
 the cut navigation file (full DLR file: same result) or with a ±18 s shift of
-the DAS time tags (< 0.1 m). There is no SIS log of that hour to tell the DAS
-stream from the broadcast one. DAS input is not validated (out of the scope of
-#418, tracked in #462); the ALIC gate only catches a broken DAS input path.
+the DAS time tags (< 0.1 m). The cause is the date (#462): against CODE final
+products the PVS corrections were about four times noisier in five one-hour
+samples up to 2025-06-27, from the SIS and from DAS, than in three samples from
+2025-08-21 on (`docs/design/southpan-pvs.md` §7.1). `pvs_alic_kin_check` has
+therefore no accuracy gate: it shows that a DAS log reaches the engine. DAS
+input is not validated with a recent log (#462).
 
 ## Measured (2026-11-06, `igs14_L5copy.atx`, mean of the last 20 min)
 
