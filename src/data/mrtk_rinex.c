@@ -1681,9 +1681,13 @@ static int decode_geph(int ver, int sat, gtime_t toc, const double* data, int n,
     geph->frq = (int)data[10];
     geph->age = (int)data[14];
 
-    if (n >= 19) {                         /* RINEX 3.05 BROADCAST ORBIT-4 */
-        geph->flags = (int)data[15];       /* status flags */
-        /*geph->dtaun=data[16];*/          /* delta_TAU_n (s) (L1/L2 GD difference) */
+    if (n >= 19) {                   /* RINEX 3.05 BROADCAST ORBIT-4 */
+        geph->flags = (int)data[15]; /* status flags */
+        /* The signed 5-bit delay has four magnitude bits in units of 2^-30 s.
+         * Leave the RINEX unknown value (.999999999999E+09) at zero. */
+        if (fabs(data[16]) < ldexp(16.0, -30)) {
+            geph->dtaun = data[16];
+        }
         geph->sva = (int)data[17];         /* F_T (user range accuracy index) */
         geph->svh |= ((int)data[18]) << 1; /* extended SVH */
     }
