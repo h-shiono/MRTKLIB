@@ -46,7 +46,7 @@ target_compile_features(app PRIVATE cxx_std_17)
 target_link_libraries(app PRIVATE mrtklib::mrtklib)
 ```
 
-Pin `GIT_TAG` to a full commit hash, or to a release tag (`vX.Y.Z`), so that every build gets the same sources; a branch name follows whatever is pushed to it. Library use needs a version later than v0.7.20. To build against a local checkout instead, pass `-DFETCHCONTENT_SOURCE_DIR_MRTKLIB=/path/to/MRTKLIB`; nothing is downloaded then.
+Pin `GIT_TAG` to a full commit hash, or to a release tag (`vX.Y.Z`), so that every build gets the same sources; a branch name follows whatever is pushed to it. Library use needs v0.7.21 or later. To build against a local checkout instead, pass `-DFETCHCONTENT_SOURCE_DIR_MRTKLIB=/path/to/MRTKLIB`; nothing is downloaded then.
 
 ## Installing and find_package
 
