@@ -27,6 +27,8 @@ The pull request to `main` lists `Closes #N`, one per line, for every issue the 
 
 Checks: the docs build, the pinned formatters, the full suite on the release branch.
 
+`repo-checks` fails on this pull request: it compares with `main`, so it lists every test changed or removed since the last release, each already signed off on its pull request to `develop`. Check that every test in its job summary is one of those, then ask the maintainer to set the label `gate-change`, which the hook refuses to Claude.
+
 ## Stage 2: tag
 
 After the maintainer merged the pull request: an annotated tag `<version>` on the merge commit of `main`. Show the commit and the tag message; push the tag after approval.
