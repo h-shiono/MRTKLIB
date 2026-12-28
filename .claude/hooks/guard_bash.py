@@ -65,12 +65,17 @@ gh: the words of the command and the files it takes text from. It looks at
 added lines only, and it leaves alone a gh command that only reads (`gh pr
 view`, a GET) or that names another repository. It follows a variable
 assigned once on the same line (`S=/tmp/x; gh pr comment 1 -F $S/b.md`), a
-`for` loop over written values, and a here-document of the command.
+`for` loop over written values up to its `done`, and a here-document of the
+command. A file that a here-document of the line writes is read from that
+here-document, and from the disk as well when the writer may be skipped
+(`test -d d && cat > d/f <<'EOF'`).
 
 What it cannot read stops the command, with the reason: text from a pipe or
 from `$(...)` other than `$(cat <<'EOF' ...)`, a variable whose value is not
-on the line, a file that is missing, too large, or written by another
-command of the same line, a push whose destination or refs it cannot
+on the line, a loop without values, a file that is missing, too large, or
+written by another command of the same line, a directory it does not know
+(behind a `cd` that may not run, `pushd` or `popd`), a push whose
+destination or refs it cannot
 resolve (a wildcard, `remote.<name>.push`, a ref that an earlier command of
 the line moves), a gh command that publishes files it does not read (`gh
 gist create`), more commits or files than it reads, and a search that does
@@ -800,6 +805,10 @@ def note_live(text, i):
         LIVE_VARIABLES.add(found.group(1))
 
 
+# Operators that still count for the next command when a line ends with them.
+LINE_END_OPERATORS = {"&", "&&", "||", "|", "|&"}
+
+
 class Words(list):
     """The words of a simple command; `before` is the operator in front of it."""
 
@@ -809,6 +818,8 @@ class Words(list):
 def simple_commands(text):
     """Split a shell command line into simple commands (lists of words)."""
     commands = []
+    # The operator a line ends with, when the command behind it is on a later line.
+    carried = ""
     for line, substitutions in logical_lines(strip_heredocs(text)):
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -820,6 +831,8 @@ def simple_commands(text):
             # Unbalanced quote: fall back to a plain split, a command per line.
             tokens = [tok for part in line.split("\n") for tok in (*part.split(), ";")]
         current = Words()
+        if carried:
+            current.before = carried
         for tok in tokens:
             if tok in OPERATORS or (tok and set(tok) <= set("&|;()")):
                 if current:
@@ -833,6 +846,9 @@ def simple_commands(text):
                 commands.extend([ch] for ch in tok if ch in "()")
             else:
                 current.append(tok)
+        if tokens:
+            # `a &&` or `a &` at a line end: the next command stands behind it.
+            carried = "" if current or current.before not in LINE_END_OPERATORS else current.before
         if current:
             commands.append(current)
         for body in substitutions:
@@ -1354,8 +1370,21 @@ class TermScan:
         self.added = []
         self.variables = {}
         self.docs = split_heredocs(command)[1]
-        # (directory, words) of the commands of the line in front of the current one.
+        # (directory, words) of the commands of the line in front of the current one,
+        # and for each of them (firm, linked, chain): see track().
         self.seen = []
+        self.ran = []
+        self.firm = self.linked = self.certain = self.apart = False
+        # Loops and conditionals open at the current command: for a `for`
+        # loop the name of its variable, else None.
+        self.frames = []
+        # Directories the line may be in instead of the one the hook follows,
+        # after a `cd` that may not have run; `loose` is the one in front of
+        # such a `cd` while its `&&` chain lasts. `shells` keeps both over a
+        # subshell.
+        self.adrift = []
+        self.loose = None
+        self.shells = []
         # git subcommands so far that move a ref or a remote, commits aside.
         self.changed = []
         # For every `git commit` so far: its directory and the commands in
@@ -1401,12 +1430,44 @@ class TermScan:
         why = f"the check itself failed ({self.broken})"
         return [(REASON_TERMS_SCAN.format(why=why), True)]
 
-    def note(self, words, plain, after="\n", shell=True):
+    def note(self, words, plain, after="\n", shell=True, flat=None):
         """`track()`, with a bug in it kept inside the scan."""
         try:
-            self.track(words, plain, after, shell)
+            self.track(words, plain, after, shell, plain if flat is None else flat)
         except Exception as exc:  # noqa: BLE001 - see failed()
             self.failed("", exc, publishes=False)
+
+    def enter(self):
+        """A subshell starts: a `cd` in it ends with it."""
+        self.shells.append((list(self.adrift), self.loose))
+
+    def leave(self):
+        """A subshell ends."""
+        if self.shells:
+            self.adrift, self.loose = self.shells.pop()
+
+    def moved(self, cwd, words):
+        """The directory behind a `cd`; one that may not run leaves the line adrift.
+
+        The hook takes a `cd` that runs to succeed. Whether it runs is
+        another matter: behind `&&` it does for the rest of its chain only,
+        and behind `||`, in a pipe, in the background, in a loop or in a
+        conditional the commands that follow may be in either directory.
+        """
+        try:
+            target = self.expand(words[1]) if len(words) > 1 else "~"
+            if self.apart:
+                self.adrift.append(cwd)
+            elif not self.certain and self.loose is None:
+                self.loose = cwd
+            return os.path.join(cwd or ".", os.path.expanduser(target))
+        except Exception as exc:  # noqa: BLE001 - see failed()
+            self.failed("", exc, publishes=False)
+            return cwd
+
+    def lost(self, cwd):
+        """`pushd`, `popd`: the hook does not follow them."""
+        self.adrift.append(cwd)
 
     def directory(self, text):
         """The directory a `cd` names, with the variables of the line filled in."""
@@ -1420,10 +1481,11 @@ class TermScan:
         """Keep a command of the line for the commands behind it."""
         try:
             self.seen.append((cwd, [self.expand(w) for w in words]))
+            self.ran.append((self.firm, self.linked, self.chain))
         except Exception as exc:  # noqa: BLE001 - see failed()
             self.failed("", exc, publishes=False)
 
-    def track(self, words, plain, after="\n", shell=True):
+    def track(self, words, plain, after="\n", shell=True, flat=True):
         """Remember the variables a plain assignment sets (`S=/tmp/x`, `export S=...`).
 
         A value is followed only when nothing else can give the name another
@@ -1438,14 +1500,35 @@ class TermScan:
         expands `$S` in that command before it applies.
 
         A `for` loop over words written on the line (`for n in 12 13`) gives
-        its variable these values. `shell` is False inside a subshell, whose
-        variables end with it.
+        its variable these values, from its `do` to its `done`. `shell` is
+        False inside a subshell, whose variables end with it.
+
+        The same question is asked of a command that writes a file and of a
+        `cd`: does it run before the commands behind it? `certain` says that
+        the current command does, when the line gets that far (`flat` is
+        `plain` without the subshell: a `cd` holds inside one). `firm` adds
+        that it is not in a subshell, and `linked` that it runs at least
+        before the later commands of its own `&&` chain.
         """
         self.before = getattr(words, "before", "\n")
         if self.before != "&&":
             self.chain += 1
             self.sure = True
+            if self.loose is not None:
+                self.adrift.append(self.loose)
+                self.loose = None
         sure = self.sure
+        if words and words[0] in CLOSERS and self.frames:
+            ended = self.frames.pop()
+            if ended is not None:
+                # Behind `done` the variable keeps a value of the loop, or
+                # the one it had: not one the hook follows.
+                self.loops.pop(ended, None)
+        for i, w in enumerate(words):
+            if w in OPENERS:
+                self.frames.append(words[i + 1] if w == "for" and i + 1 < len(words) else None)
+            elif w not in SHELL_KEYWORDS:
+                break
         names = list(words)
         if names and names[0] in DECLARERS:
             names = [w for w in names[1:] if not w.startswith("-")]
@@ -1460,10 +1543,14 @@ class TermScan:
             literal = literal and self.bound.get(name) == self.looped.get(name)
             if not literal or any(re.search("[$`*?\\[{~" + SUBSTITUTED + "]", v) for v in loop[3:]):
                 self.unknown.add(name)
-            self.loops[name] = self.loops.get(name, []) + loop[3:]
+            self.loops[name] = loop[3:]
             if name in self.unknown:
                 del self.loops[name]
         apart = self.before in ("||", "|", "|&") or after in ("|", "|&", "&")
+        self.apart = apart
+        self.certain = flat and not apart and (self.before != "&&" or sure)
+        self.firm = self.certain and shell
+        self.linked = flat and shell and not apart
         if not assigns or not plain or apart:
             return
         for found in pairs:
@@ -1481,6 +1568,9 @@ class TermScan:
             runs *= len(self.loops[name])
         if runs > SCAN_MAX_RUNS:
             raise ScanError(f"a loop runs this command {runs} times, too many to read")
+        if not runs:
+            # Nothing to search is not the same as nothing found.
+            raise ScanError("a loop around this command has no values on the command line")
         out = []
         for combo in itertools.product(*(self.loops[name] for name in used)):
             value = dict(zip(used, combo))
@@ -1692,10 +1782,13 @@ class TermScan:
     def touched(self, cwd, name):
         """How the commands in front of the current one touch a file it names.
 
-        Returns the delimiter of the here-document that writes the file
-        (`cat > f <<'EOF'`), or None when no command touches it. The hook
-        reads the disk before the line runs: when another command of the line
-        writes or may change the file, what it would read is the old text.
+        Returns (delimiter, sure): the delimiter of the here-document that
+        writes the file (`cat > f <<'EOF'`), or None when no command touches
+        it, and whether that writer runs before the current command for
+        sure. When it may be skipped (`test -d d && cat > f <<'EOF'`), the
+        file goes out as it is on the disk now. The hook reads the disk
+        before the line runs: when another command of the line writes or may
+        change the file in any other way, what it would read is the old text.
         """
         path = os.path.abspath(os.path.join(cwd or ".", os.path.expanduser(name)))
         base = os.path.basename(path)
@@ -1707,9 +1800,13 @@ class TermScan:
                 return True
             return any(c in word for c in "*?[") and fnmatch.fnmatch(base, os.path.basename(word))
 
+        def exact(where, word):
+            return os.path.abspath(os.path.join(where or ".", os.path.expanduser(word))) == path
+
         writer = None
+        sure = False
         changed = any(base in body for _, _, body in self.docs)
-        for where, words in self.seen:
+        for (where, words), (firm, linked, chain) in zip(self.seen, self.ran):
             targets = [(op, t) for op, t in redirect_targets(words) if same(where, t)]
             command = strip_prefix(without_redirections(words))
             if not targets and not any(same(where, w) for w in command[1:]):
@@ -1718,8 +1815,12 @@ class TermScan:
             docs = own_heredocs(words)
             if targets:
                 plain_cat = prog == "cat" and len(command) == 1 and len(docs) == 1
+                # The here-document is the text when the writer writes this
+                # very file, and the only text when it runs for sure.
+                plain_cat = plain_cat and all(exact(where, t) for _, t in targets)
                 if plain_cat and [op for op, _ in targets] == [">"] and writer is None:
                     writer = docs[0]
+                    sure = firm or (linked and chain == self.chain)
                 else:
                     changed = True
             elif prog == "git":
@@ -1731,7 +1832,7 @@ class TermScan:
                 f"another command of the line writes or may change the file {name}, and the "
                 "hook reads it before the line runs: run this command on its own"
             )
-        return writer
+        return writer, sure
 
     def stdin_text(self, raw):
         """The text a command reads from standard input: its here-document or here-string."""
@@ -1761,14 +1862,16 @@ class TermScan:
                 continue
             if "$" in name or "`" in name or SUBSTITUTED in name:
                 raise ScanError(f"the file name {name} holds a variable the hook cannot resolve")
-            writer = self.touched(cwd, name)
+            writer, sure = self.touched(cwd, name)
             if writer is not None:
                 texts.append((f"the here-document that writes {name}", self.doc_text(writer)))
-                continue
+                if sure:
+                    continue
             text = self.read(cwd, name)
-            if text is None:
+            if text is not None:
+                texts.append((f"file {name}", text))
+            elif writer is None:
                 raise ScanError(f"the file {name} is not there to read")
-            texts.append((f"file {name}", text))
         return texts
 
     def new_files(self, where, add_args):
@@ -1846,10 +1949,12 @@ class TermScan:
             prepared = self.read(cwd, path)
             if prepared is not None:
                 texts.append((f"the prepared message {name}", prepared))
-        for add_cwd, add_words, substituted in self.added:
+        for add_cwd, add_variants, substituted in self.added:
             if substituted:
                 raise ScanError("`git add` takes its files from a command substitution")
-            for variant in self.variants(add_words):
+            if isinstance(add_variants, ScanError):
+                raise add_variants
+            for variant in add_variants:
                 _, add_args, _, where = git_subcommand(without_redirections(variant), add_cwd)
                 texts += self.new_files(where, add_args)
         return self.unseen(args, texts)
@@ -2053,6 +2158,14 @@ class TermScan:
         try:
             with self.time_limit():
                 terms = self.terms(cwd)
+                if self.adrift:
+                    if not terms and not any(self.terms(d) for d in self.adrift):
+                        return []
+                    raise ScanError(
+                        "the directory this command runs in is not known: a `cd` in front of "
+                        "it runs under a condition, in a pipe or in the background, or the "
+                        "line uses pushd or popd"
+                    )
                 if not terms:
                     return []
                 if self.broken:
@@ -2099,7 +2212,13 @@ class TermScan:
         sub, args, _, where = git_subcommand(without_redirections(raw), cwd)
         found = []
         if sub in ("add", "stage"):
-            self.added.append((cwd, raw, self.follows))
+            # Its words are filled in now: behind the `done` of a loop the
+            # values of the loop variable are gone.
+            try:
+                filled = self.variants(words)
+            except ScanError as exc:
+                filled = exc
+            self.added.append((cwd, filled, self.follows))
         elif sub == "commit":
             found = self.findings(where, lambda: self.each(words, cwd, self.commit_texts))
             self.commits.append((where, list(self.seen)))
@@ -2336,19 +2455,21 @@ def check_command(command, cwd="", terms=None):
         scan.follows = getattr(words, "substituted", False)
         if words == ["("]:
             saved.append(cwd)
+            scan.enter()
             continue
         if words == [")"]:
             if saved:
                 cwd = saved.pop()
+            scan.leave()
             continue
         # Inside a loop, a conditional or a function a command runs under a
         # condition, or not once: an assignment there is not followed.
         if words[0] in CLOSERS:
             compound = max(compound - 1, 0)
         later = next((c for c in commands[index + 1 :] if c[0] not in "()"), None)
-        plain = not saved and not compound and not scan.follows
-        plain = plain and words[0] not in SHELL_KEYWORDS
-        scan.note(words, plain, getattr(later, "before", "\n"), not saved)
+        flat = not compound and not scan.follows and words[0] not in SHELL_KEYWORDS
+        plain = flat and not saved
+        scan.note(words, plain, getattr(later, "before", "\n"), not saved, flat)
         launches = False
         for w in words:
             if w in OPENERS:
@@ -2358,9 +2479,11 @@ def check_command(command, cwd="", terms=None):
         for w in candidates(words):
             prog = os.path.basename(w[0])
             launches = launches or bool(nested_commands(w))
-            if prog == "cd" and len(w) > 1:
+            if prog == "cd":
                 # Later commands of the line run there (`cd other && git push`).
-                cwd = os.path.join(cwd or ".", os.path.expanduser(scan.directory(w[1])))
+                cwd = scan.moved(cwd, w)
+            elif prog in ("pushd", "popd"):
+                scan.lost(cwd)
             elif prog == "ctest" and not any(a.split("=", 1)[0] in CTEST_READ_ONLY for a in w[1:]):
                 findings.append((REASON_CTEST, True))
             elif prog == "git":
@@ -3236,6 +3359,13 @@ def selftest_terms():
         )
         unread_loop = twice + "for n in $(seq 3); do gh issue edit $n --milestone v2; done"
         expect("deny", unread_loop, main, "is not on the command line")
+        # the values of a loop end at its `done`, and no values is not "nothing found"
+        after = 'gh pr comment 1 --body "about zebrafinch $n"'
+        expect("deny", "for n in; do :; done; " + after, main, "is not on the command line")
+        expect("deny", "for n in 1 2; do :; done; " + after, main, "is not on the command line")
+        expect("deny", "for n in; do " + after + "; done", main, "has no values")
+        late = "for f in clean; do :; done; gh pr comment 1 -F $f.txt"
+        expect("deny", late, main, "cannot resolve")
         many = " ".join(str(n) for n in range(SCAN_MAX_RUNS + 1))
         expect("deny", f"for n in {many}; do gh issue edit $n --body ok; done", main, "times")
         # text that a command substitution brings in
@@ -3339,6 +3469,48 @@ def selftest_terms():
         rewritten = "cat > clean.txt <<'EOF'\nabout zebrafinch\nEOF\n" + post
         expect("deny", rewritten, main, "the here-document that writes clean.txt")
         expect(None, "cat > clean.txt <<'EOF'\nabout the parser\nEOF\n" + post, main)
+        # a writer that may be skipped leaves the file as it is on the disk
+        over = "cat > body.md <<'EOF'\nabout the parser\nEOF\n"
+        send = "gh pr comment 1 -F body.md"
+        expect(None, over + send, main)
+        expect("deny", "false && " + over + send, main, "file body.md")
+        expect("deny", "true || " + over + send, main, "file body.md")
+        expect("deny", "if false; then " + over + "fi\n" + send, main, "file body.md")
+        expect("deny", "for n in; do " + over + "done\n" + send, main, "file body.md")
+        expect("deny", "f() { " + over + "}\n" + send, main, "file body.md")
+        expect("deny", "(" + over + ")\n" + send, main, "file body.md")
+        behind = "cat > body.md <<'EOF' &\nabout the parser\nEOF\n"
+        expect("deny", behind + send, main, "file body.md")
+        chained = "test -d . && cat > body.md <<'EOF' && " + send + "\nabout the parser\nEOF"
+        expect(None, chained, main)
+        expect(None, "false && cat > clean.txt <<'EOF'\nabout the parser\nEOF\n" + post, main)
+        skipped = "false && cat > clean.txt <<'EOF'\nabout zebrafinch\nEOF\n" + post
+        expect("deny", skipped, main, "the here-document that writes clean.txt")
+        expect(None, "false && cat > new.txt <<'EOF'\nabout the parser\nEOF\n" + post, main)
+        # a file of the same name in another directory is another file
+        write(main, "sub/body.md", "plain\n")
+        elsewhere = "cd sub && " + over + "cd .. && " + send
+        expect("deny", elsewhere, main, "may change the file body.md")
+        # a `cd` that may not run leaves the directory of what follows unknown
+        expect(None, "cd sub && " + send, main)
+        expect(None, "test -d sub && cd sub && " + send, main)
+        expect(None, "(cd sub && " + send + ")", main)
+        expect("deny", "false && cd sub; " + send, main, "is not known")
+        expect("deny", "false && cd sub\n" + send, main, "is not known")
+        expect("deny", "true || cd sub; " + send, main, "is not known")
+        expect("deny", "if false; then cd sub; fi; " + send, main, "is not known")
+        expect("deny", "cd sub & " + send, main, "is not known")
+        expect("deny", "cd sub | cat; " + send, main, "is not known")
+        expect("deny", "pushd sub; " + send, main, "is not known")
+        expect("deny", "(false && cd sub; " + send + ")", main, "is not known")
+        expect("deny", "(false && cd sub); " + send, main, "file body.md")
+        expect("deny", "(cd sub); " + send, main, "file body.md")
+        expect("deny", 'echo "$(cd sub && ls)"; ' + send, main, "file body.md")
+        expect(None, "false && cd sub; git status; gh pr view 1", main)
+        said = "gh pr comment 1 --body 'about zebrafinch'"
+        expect(None, f"false && cd {other}; " + said, other)
+        os.remove(os.path.join(main, "sub", "body.md"))
+        os.rmdir(os.path.join(main, "sub"))
         expect(None, "sh -c 'gh pr comment 1 -F clean.txt'", main)
         expect("deny", "sh -c 'gh pr comment 1 -F body.md'", main, "file body.md")
         # a variable is followed only when one plain assignment gives its value
@@ -3349,6 +3521,8 @@ def selftest_terms():
         )
         expect("deny", "S=clean.txt; read S < name.txt; " + named, main, "cannot resolve")
         expect("deny", "false && S=clean.txt; " + named, main, "cannot resolve")
+        expect("deny", "false &&\nS=clean.txt\n" + named, main, "cannot resolve")
+        expect("deny", "S=clean.txt &\n" + named, main, "cannot resolve")
         expect(None, f"cd {main} && S=clean.txt\n" + named, tmp)
         expect("deny", f"cd {main} && S=body.md\n" + named, tmp, "file body.md")
         expect("deny", f"cd {main} && test -f x && S=clean.txt\n" + named, tmp, "cannot resolve")
