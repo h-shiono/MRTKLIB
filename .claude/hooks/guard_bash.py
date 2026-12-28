@@ -40,7 +40,23 @@ How far it reads. The hook has the text of the command and nothing else.
   the script of `sh -c` and the command of `xargs`. A newline inside quotes
   and a line continued with a backslash stay in their command. The body of a
   here-document is data and not commands, except for what the shell runs
-  from it: a `$(...)` behind an unquoted delimiter.
+  from it: a `$(...)` or backquotes behind an unquoted delimiter.
+- Here-documents it cannot place. The lines of a body are hidden from every
+  rule, so none is taken out on a guess. A here-document without its
+  closing line, with a `$` or a backquote in its delimiter, with a closing
+  line that only some shells see (a backslash at the end of the line in
+  front), between backquotes, or with a `$(` in its body that does not end
+  there stops the command, whatever else it holds, and the marker does not
+  change that.
+- Ends it cannot place. Inside double quotes it has to say where a `$(...)`
+  or a pair of backquotes ends, to read what stands behind as commands. An
+  end that is not there, and a quote inside a `${...}` that is itself in
+  double quotes (shells do not agree on what it quotes), stop the command
+  in the same way.
+- Time. The harness waits ten seconds for the hook and lets the command pass
+  when it has no answer. The hook stops a command it has not finished
+  reading after six. The search of item 9 ends a second before that at the
+  latest, so that its stop, which the marker can answer, comes first.
 - The program. In each command it is the word behind env assignments, shell
   reserved words (`do`, `then`, `!`, `{`) and the wrapper words listed
   below (env, sudo, timeout, ...), with or without a path.
@@ -75,13 +91,12 @@ from `$(...)` other than `$(cat <<'EOF' ...)`, a variable whose value is not
 on the line, a loop without values, a file that is missing, too large, or
 written by another command of the same line, a directory it does not know
 (behind a `cd` that may not run, `pushd` or `popd`), a push whose
-destination or refs it cannot
-resolve (a wildcard, `remote.<name>.push`, a ref that an earlier command of
-the line moves), a gh command that publishes files it does not read (`gh
-gist create`), more commits or files than it reads, and a search that does
-not end in its time (6 of the hook's 10 seconds). The files are read before
-the line runs. A commit and a push on one line pass when no command in front
-of the commit can change the files the commit takes.
+destination or refs it cannot resolve (a wildcard, `remote.<name>.push`, a
+ref that an earlier command of the line moves), a gh command that publishes
+files it does not read (`gh gist create`), more commits or files than it
+reads, and a search that does not end in its time (5 seconds). The files
+are read before the line runs. A commit and a push on one line pass when no
+command in front of the commit can change the files the commit takes.
 
 Outside its reach is what the text does not show: `eval`, `env -S`, a
 variable or an alias that expands to a command, a script or a program that
@@ -167,6 +182,8 @@ COMMIT_LONG_VALUE_OPTS = {
     "--pathspec-from-file",
 }
 SHELLS = {"sh", "bash", "zsh", "dash"}
+# Reserved words after which the next word is still a command word.
+COMMAND_STILL_STARTS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"}
 # ctest invocations that list or describe tests without running any.
 CTEST_READ_ONLY = {"-N", "--show-only", "--print-labels", "--help", "-h", "--version", "-version"}
 OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", "|&", ";;", "\n"}
@@ -219,12 +236,35 @@ REASON_GH_SIGNOFF = (
     "leave the label to the maintainer. Another label is added with `gh pr edit "
     "--add-label <name>`, where the hook can read the name."
 )
+REASON_HEREDOC = (
+    "The hook cannot tell where a here-document of this command ends or what runs from it "
+    "({what}), so it cannot tell which of the lines behind it are commands. Write it so "
+    "that it can: the delimiter a plain word, or in single quotes when nothing in the body "
+    "is to be expanded (`<<'EOF'`), the closing line on a line of its own, and a `$(...)` "
+    f"in the body complete. `{ASK_MARKER}` does not help: a command that is not read could "
+    "hold any of the others."
+)
+REASON_UNREAD = (
+    "The hook cannot tell where a part of this command ends ({what}), so it cannot tell "
+    "which of the words behind it are commands. Write that part more plainly, or run the "
+    f"commands one by one. `{ASK_MARKER}` does not help: a command that is not read could "
+    "hold any of the others."
+)
+REASON_SLOW = (
+    "The hook did not finish reading this command in the time it has, and a command it has "
+    "not read to the end could hold any of the others. Run a shorter command, or put the "
+    f"long text in a file. `{ASK_MARKER}` does not help."
+)
 # Item 9. The list is a local file: `.claude/*` is ignored, and so is this name.
 TERMS_FILE = os.path.join(".claude", "private-terms.local")
-# The hook has 10 seconds (.claude/settings.json); past them it is killed and
-# the command runs unchecked, so the scan gives up earlier and says so.
-SCAN_SECONDS = 6
+# Seconds a scan has, and how long before the hook's own limit (HOOK_SECONDS)
+# it ends at the latest: its stop says what was not read and can be answered
+# with the marker, the stop of the whole hook cannot.
+SCAN_SECONDS = 5
+SCAN_MARGIN = 1
 SCAN_FILE_BYTES = 1_000_000
+# A backslash and what it escapes, to find the ones that join two lines.
+CONTINUED = re.compile(r"\\(\\|\n)")
 SCAN_MAX_FILES = 200
 SCAN_MAX_COMMITS = 200
 SCAN_MAX_RUNS = 64
@@ -451,19 +491,100 @@ GIT_VALUE_OPTS = {
 }
 
 
+# Seconds the hook gives itself; the harness gives it ten (.claude/settings.json).
+HOOK_SECONDS = 6
+# While limited() runs: the time.monotonic() at which it gives up.
+HOOK_DEADLINE = []
+
+# A `<<` that is not part of a here-string.
+HEREDOC_MAYBE = re.compile(r"(?<!<)<<(?!<)")
+
+
+class Unreadable(Exception):
+    """A here-document whose end, or what runs from it, the hook cannot tell."""
+
+
+class Unclosed(Unreadable):
+    """A quote, `${`, `$(` or backquote whose end the hook cannot tell."""
+
+
+class OutOfTime(BaseException):
+    """The hook is about to run into its time limit.
+
+    Not an Exception: no `except Exception` on the way may take it for a bug
+    of the hook and go on.
+    """
+
+
+def heredoc_delimiter(line, j):
+    """The delimiter word at line[j:], as the shell reads it: (text, quoted, end).
+
+    Returns None when the word runs into a backslash at the line end: the
+    next line belongs to it. Shells do not agree on a `$` or a backquote in
+    a delimiter, so those are not read at all.
+    """
+    parts = []
+    quoted = False
+    n = len(line)
+    while j < n and line[j] not in " \t;&|<>()":
+        c = line[j]
+        if c == "'":
+            end = line.find("'", j + 1)
+            if end < 0:
+                raise Unreadable("its delimiter has a quote that does not close on the line")
+            parts.append(line[j + 1 : end])
+            quoted = True
+            j = end + 1
+        elif c == '"':
+            j += 1
+            while j < n and line[j] != '"':
+                if line[j] == "\\":
+                    if j + 1 == n:
+                        return None
+                    if line[j + 1] in '$`"\\':
+                        j += 1
+                elif line[j] in "$`":
+                    raise Unreadable("its delimiter holds a `$` or a backquote")
+                parts.append(line[j])
+                j += 1
+            if j >= n:
+                raise Unreadable("its delimiter has a quote that does not close on the line")
+            quoted = True
+            j += 1
+        elif c == "\\":
+            if j + 1 == n:
+                return None
+            parts.append(line[j + 1])
+            quoted = True
+            j += 2
+        elif c in "$`":
+            raise Unreadable("its delimiter holds a `$` or a backquote")
+        else:
+            parts.append(c)
+            j += 1
+    return "".join(parts), quoted, j
+
+
 def heredoc_operators(line, stack):
-    """The here-document operators of one line: [(strip tabs, delimiter, quoted)], continued.
+    """The here-document operators of one line: (operators, continued, unsure).
+
+    An operator is (strip tabs, delimiter, quoted).
 
     `<<` starts a here-document only where the shell reads an operator: not
     inside quotes (`python3 -c 'print(1 << n)'`), not in arithmetic
-    (`$((1 << n))`), not in a comment, and not as part of a here-string
-    (`<<<`). `stack` holds the contexts open at the start of the line and is
-    updated: a quote or a `$(` can stay open over a line end. `continued` is
-    true when the line ends with a backslash that joins the next line to it.
+    (`$((1 << n))`), not in a parameter expansion (`${v:-a <<b}`), not in a
+    comment, and not as part of a here-string (`<<<`). `stack` holds the
+    contexts open at the start of the line and is updated: a quote or a `$(`
+    can stay open over a line end. `continued` is true when the line ends
+    with a backslash that joins the next line to it. `unsure` is true when
+    the line holds what shells read differently (a quote inside a `${...}`
+    that stands in double quotes, a `<<` inside `$[...]`): what follows it
+    may be in another context than the one the hook assumes.
     """
     ops = []
     word_start = True
     continued = False
+    unsure = False
     i = 0
     n = len(line)
     while i < n:
@@ -485,18 +606,38 @@ def heredoc_operators(line, stack):
                 stack.pop()
             i += 1
             continue
+        if ch == "$" and nxt == "(" and top in ('"', "${", "$["):
+            arithmetic = line[i + 2 : i + 3] == "("
+            stack.append("((" if arithmetic else "$(")
+            word_start = True
+            i += 3 if arithmetic else 2
+            continue
+        if ch == "$" and nxt in ("{", "[") and top not in ("((", "(a"):
+            stack.append("$" + nxt)
+            word_start = False
+            i += 2
+            continue
         if top == '"':
             if ch == '"':
                 stack.pop()
-            elif ch == "$" and nxt == "(":
-                arithmetic = line[i + 2 : i + 3] == "("
-                stack.append("((" if arithmetic else "$(")
-                word_start = True
-                i += 3 if arithmetic else 2
-                continue
             elif ch == "`":
                 stack.append("`")
                 word_start = True
+            i += 1
+            continue
+        if top in ("${", "$["):
+            if ch == ("}" if top == "${" else "]"):
+                stack.pop()
+            elif ch == "[" and top == "$[":
+                stack.append("$[")
+            elif ch == "`":
+                stack.append("`")
+                word_start = True
+            elif ch in "'\"" and '"' not in stack:
+                # `${v:+--opt "$v"}` outside double quotes: an ordinary quote.
+                stack.append(ch)
+            elif ch in "'\"" or (top == "$[" and ch == "<" and nxt == "<"):
+                unsure = True
             i += 1
             continue
         if top in ("((", "(a"):
@@ -554,32 +695,41 @@ def heredoc_operators(line, stack):
             j += strip_tabs
             while line[j : j + 1] in (" ", "\t"):
                 j += 1
-            delimiter = []
-            quoted = False
-            while j < n and line[j] not in " \t;&|<>()":
-                c = line[j]
-                if c in "'\"":
-                    end = line.find(c, j + 1)
-                    end = n if end < 0 else end
-                    delimiter.append(line[j + 1 : end])
-                    quoted = True
-                    j = end + 1
-                elif c == "\\":
-                    delimiter.append(line[j + 1 : j + 2])
-                    quoted = True
-                    j += 2
-                else:
-                    delimiter.append(c)
-                    j += 1
-            if delimiter or quoted:
-                ops.append((strip_tabs, "".join(delimiter), quoted))
+            word = heredoc_delimiter(line, j)
+            if word is None:
+                continued = True
+                break
+            delimiter, quoted, j = word
+            if "`" in stack:
+                # The shell takes the backslashes out of that text before it
+                # reads it as a command: the body it sees is another one.
+                raise Unreadable("it stands between backquotes")
+            if delimiter:
+                ops.append((strip_tabs, delimiter, quoted))
+            elif quoted:
+                raise Unreadable("its delimiter is empty")
             word_start = True
             i = j
             continue
         else:
             word_start = ch in " \t;&|"
         i += 1
-    return ops, continued
+    return ops, continued, unsure
+
+
+def in_quoted_word(stack):
+    """True when a line end at this point is inside a quoted word, not between commands."""
+    for context in reversed(stack):
+        if context in ("'", '"', "$'"):
+            return True
+        if context in ("$(", "(", "`"):
+            return False
+    return False
+
+
+def odd_backslashes(line):
+    """True when the line ends with a backslash that is not itself escaped."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
 
 
 def split_heredocs(text):
@@ -590,58 +740,146 @@ def split_heredocs(text):
     after a backslash at the line end. `bodies` is a list of
     (delimiter, quoted, text) in the order of the operators, and `places`
     gives for each the number of script lines in front of it.
+
+    The lines taken out are hidden from every rule, so nothing is taken out
+    on a guess: a here-document without its closing line, and one where
+    shells do not agree on that line, raise Unreadable.
     """
+    if "<<" not in text:
+        return text, [], []
     out = []
     bodies = []
     places = []
     pending = []
     stack = []
+    held = []
+    base = []
     current = None
-    for line in text.split("\n"):
+    source = text.split("\n")
+    # A command line continued over many lines is read again with each of
+    # them. Past this much reading the hook stops the command: a timeout
+    # would let it pass.
+    budget = 4 * len(text) + 6000000
+    # The last line with a `<<` that may be an operator.
+    last = max((n for n, line in enumerate(source) if HEREDOC_MAYBE.search(line)), default=-1)
+    for number, line in enumerate(source):
         if current is not None:
-            strip_tabs, delimiter, quoted, lines = current
+            strip_tabs, delimiter, quoted, lines, joined = current
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                if joined is not None:
+                    raise Unreadable("a backslash joins its closing line to the line in front")
                 bodies.append((delimiter, quoted, "\n".join(lines)))
                 places.append(len(out))
-                current = (*pending.pop(0), []) if pending else None
-            else:
-                lines.append(line)
+                current = (*pending.pop(0), [], None) if pending else None
+                continue
+            lines.append(line)
+            if not quoted:
+                # In an unquoted body bash and zsh join a line that ends with
+                # a backslash to the next one before they look for the
+                # closing line; dash and ksh do not. `joined` is the text
+                # joined so far, kept only while the closing line can still
+                # come out of it: past that it is False, so that a body of
+                # many continued lines is not copied once for each of them.
+                if joined is False:
+                    whole = None
+                else:
+                    whole = (joined or "") + line
+                    if strip_tabs:
+                        whole = whole.lstrip("\t")
+                if odd_backslashes(line):
+                    fits = whole is not None and delimiter.startswith(whole[:-1])
+                    joined = whole[:-1] if fits else False
+                else:
+                    if joined is not None and whole == delimiter:
+                        raise Unreadable("a backslash joins two lines to its closing line")
+                    joined = None
+                current = (strip_tabs, delimiter, quoted, lines, joined)
             continue
         out.append(line)
-        ops, continued = heredoc_operators(line, stack)
+        if not held:
+            base = list(stack)
+        held.append(line)
+        trial = list(base)
+        whole = "".join(part[:-1] for part in held[:-1]) + line
+        budget -= len(whole)
+        if budget < 0:
+            raise Unreadable("a command line in front of it is continued over too many lines")
+        ops, continued, unsure = heredoc_operators(whole, trial)
+        if continued and number + 1 < len(source):
+            continue
+        held = []
+        stack = trial
         pending += ops
-        in_quote = bool(stack) and stack[-1] in ("'", '"', "$'")
-        if pending and not in_quote and not continued:
-            current = (*pending.pop(0), [])
-    if current is not None:
-        bodies.append((current[1], current[2], "\n".join(current[3])))
-        places.append(len(out))
+        if unsure and (last > number or HEREDOC_MAYBE.search(whole)):
+            raise Unreadable(
+                "a quote inside a double-quoted `${...}`, or a `$[...]`, stands before its `<<`"
+            )
+        if pending and not in_quoted_word(stack):
+            current = (*pending.pop(0), [], None)
+    if current is not None or pending:
+        raise Unreadable("its closing line is missing")
     return "\n".join(out), bodies, places
+
+
+def closing_backquote(text, start):
+    """Index of the backquote that closes the one in front of `start`.
+
+    This and the three functions below say where a part of a command ends, so
+    that what stands behind it is read as commands. None of them guesses: an
+    end that is not there, or that shells place differently, raises Unclosed.
+    """
+    i = start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            return i
+        else:
+            i += 1
+    raise Unclosed("a backquote does not close")
+
+
+def backquoted_command(inner, quoted=False):
+    """The command between backquotes: an escaped backslash, backquote or `$` comes out plain.
+
+    Between backquotes that stand in double quotes (`quoted`), an escaped
+    `"` does too.
+    """
+    return re.sub(r'\\([\\`$"])' if quoted else r"\\([\\`$])", r"\1", inner)
 
 
 def heredoc_commands(body):
     """The commands the shell runs from the body of an unquoted here-document.
 
     Such a body is data that the shell expands like a double-quoted word:
-    what stands in a `$(...)` or between backticks in it runs.
+    what stands in a `$(...)` or between backquotes in it runs, and a
+    backslash at a line end joins the two lines. Each command comes back as
+    a command substitution of its own. One that does not end in the body
+    raises Unreadable.
     """
     out = []
+    text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", body)
     i = 0
-    while i < len(body):
-        if body[i] == "\\":
+    while i < len(text):
+        if text[i] == "\\":
             i += 2
-        elif body.startswith("$((", i):
-            end = closing_paren(body, i + 2)
-            out += heredoc_commands(body[i + 3 : end])
+        elif text.startswith("$(", i):
+            try:
+                end = closing_paren(text, i + 2)
+            except Unclosed as exc:
+                raise Unreadable(f"a `$(` in its body does not end there: {exc}") from None
+            out.append(text[i : end + 1])
             i = end + 1
-        elif body.startswith("$(", i):
-            end = closing_paren(body, i + 2)
-            out.append(body[i + 2 : end])
-            i = end + 1
-        elif body[i] == "`":
-            end = body.find("`", i + 1)
-            end = len(body) if end < 0 else end
-            out.append(body[i + 1 : end])
+        elif text[i] == "`":
+            try:
+                end = closing_backquote(text, i + 1)
+                inner = backquoted_command(text[i + 1 : end])
+                whole = closing_paren(inner + "\n)", 0) == len(inner) + 1
+            except Unclosed as exc:
+                raise Unreadable(f"a backquote in its body does not end there: {exc}") from None
+            if not whole:
+                raise Unreadable("the command between backquotes in its body does not end there")
+            out.append("$( " + inner + "\n)")
             i = end + 1
         else:
             i += 1
@@ -652,16 +890,80 @@ def strip_heredocs(text):
     """Remove here-document bodies, which are data and not commands.
 
     What the body of a here-document with an unquoted delimiter runs comes
-    back where the body stood, each command substitution as a subshell: the
-    commands on the lines behind it come after it, as they do in the shell.
+    back where the body stood, as command substitutions: the commands on the
+    lines behind it come after it, as they do in the shell. The result
+    still holds the operators, without their bodies: it must not be given to
+    this function again.
     """
     script, bodies, places = split_heredocs(text)
     lines = script.split("\n")
     for (_, quoted, body), place in reversed(list(zip(bodies, places))):
         if not quoted:
-            ran = ["( " + strip_heredocs(inner) + "\n)" for inner in heredoc_commands(body)]
-            lines[place:place] = ran
+            lines[place:place] = [strip_heredocs(ran) for ran in heredoc_commands(body)]
     return "\n".join(lines)
+
+
+def closing_quote(text, start):
+    """Index of the `"` that closes the one in front of `start`."""
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+        elif ch == '"':
+            return i
+        elif text.startswith("$(", i):
+            i = closing_paren(text, i + 2) + 1
+        elif text.startswith("${", i):
+            i = closing_brace(text, i + 2, True) + 1
+        elif ch == "`":
+            i = closing_backquote(text, i + 1) + 1
+        else:
+            i += 1
+    raise Unclosed('a `"` does not close')
+
+
+def closing_brace(text, start, quoted):
+    """Index of the `}` that closes the `${` in front of `start`.
+
+    `quoted` says that the `${` stands in double quotes. A quote inside it
+    is then read differently from shell to shell (it quotes, or it is a
+    character like any other), so the hook does not say where the `}` is.
+    Outside double quotes it is an ordinary quote.
+    """
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+        elif ch == "}":
+            return i
+        elif ch in "'\"" and quoted:
+            raise Unclosed("a quote stands inside a `${...}` that is in double quotes")
+        elif ch == "'":
+            if text[i - 1 : i] == "$" and i > start:
+                i += 1
+                while i < n and text[i] != "'":
+                    i += 2 if text[i] == "\\" else 1
+            else:
+                end = text.find("'", i + 1)
+                i = n if end < 0 else end
+            if i >= n:
+                raise Unclosed("a `'` does not close")
+            i += 1
+        elif ch == '"':
+            i = closing_quote(text, i + 1) + 1
+        elif text.startswith("$(", i):
+            i = closing_paren(text, i + 2) + 1
+        elif text.startswith("${", i):
+            i = closing_brace(text, i + 2, quoted) + 1
+        elif ch == "`":
+            i = closing_backquote(text, i + 1) + 1
+        else:
+            i += 1
+    raise Unclosed("a `${` does not close")
 
 
 def without_redirections(words):
@@ -685,26 +987,82 @@ def without_redirections(words):
 
 
 def closing_paren(text, start):
-    """Index of the `)` that closes the `(` in front of `start`, or len(text)."""
+    """Index of the `)` that closes the `(` in front of `start`.
+
+    Read as the shell reads commands: a `)` in quotes, in a comment, between
+    backquotes or in `${...}` does not count, and neither does the one that
+    ends a pattern of `case`.
+    """
     depth = 1
+    cases = []
+    word_start = True
+    command = True
     i = start
-    while i < len(text):
+    n = len(text)
+    while i < n:
         ch = text[i]
         if ch == "\\":
+            word_start = command = False
+            i += 2
+        elif ch in " \t":
+            word_start = True
             i += 1
-        elif ch in "'\"":
-            end = text.find(ch, i + 1)
-            if end < 0:
-                return len(text)
-            i = end
+        elif ch in "\n;&|":
+            word_start = command = True
+            i += 1
+        elif ch == "#" and word_start:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif ch == "'":
+            if text[i - 1 : i] == "$" and i > start:
+                # $'...': a backslash escapes the quote.
+                i += 1
+                while i < n and text[i] != "'":
+                    i += 2 if text[i] == "\\" else 1
+            else:
+                end = text.find("'", i + 1)
+                i = n if end < 0 else end
+            if i >= n:
+                raise Unclosed("a `'` does not close")
+            word_start = command = False
+            i += 1
+        elif ch == '"':
+            word_start = command = False
+            i = closing_quote(text, i + 1) + 1
+        elif ch == "`":
+            word_start = command = False
+            i = closing_backquote(text, i + 1) + 1
+        elif text.startswith("${", i):
+            word_start = command = False
+            i = closing_brace(text, i + 2, False) + 1
         elif ch == "(":
             depth += 1
+            word_start = command = True
+            i += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return len(text)
+            if cases and depth == cases[-1]:
+                # The end of a pattern of `case`: the commands of the branch follow.
+                word_start = command = True
+            else:
+                depth -= 1
+                if depth == 0:
+                    return i
+                word_start = True
+                command = False
+            i += 1
+        else:
+            j = i + 1
+            while j < n and text[j] not in " \t\n;&|()'\"`\\" and not text.startswith("${", j):
+                j += 1
+            word = text[i:j]
+            if command and word == "case":
+                cases.append(depth)
+            elif command and word == "esac" and cases:
+                cases.pop()
+            command = command and word in COMMAND_STILL_STARTS
+            word_start = False
+            i = j
+    raise Unclosed("a `$(` does not close")
 
 
 def logical_lines(text):
@@ -723,8 +1081,12 @@ def logical_lines(text):
     subs = []
     quote = None
     word_start = True
+    behind = []
     i = 0
-    while i < len(text):
+    while i < len(text) or behind:
+        if i >= len(text):
+            text, i = behind.pop()
+            continue
         ch = text[i]
         nxt = text[i + 1 : i + 2]
         if quote == "'":
@@ -744,10 +1106,10 @@ def logical_lines(text):
                 cur.append(substitution_mark(text[i + 2 : end]))
                 i = end + 1
             elif ch == "`":
-                end = text.find("`", i + 1)
-                end = len(text) if end < 0 else end
-                subs.append(text[i + 1 : end])
-                cur.append(substitution_mark(text[i + 1 : end]))
+                end = closing_backquote(text, i + 1)
+                inner = backquoted_command(text[i + 1 : end], True)
+                subs.append(inner)
+                cur.append(substitution_mark(inner))
                 i = end + 1
             else:
                 cur.append(ch)
@@ -777,9 +1139,20 @@ def logical_lines(text):
             word_start = False
             i = end + 1
         elif ch == "`":
-            cur.append(" ; ")
-            word_start = True
-            i += 1
+            try:
+                end = closing_backquote(text, i + 1)
+            except Unclosed:
+                # No shell runs this line. What stands behind the backquote
+                # is read as commands all the same.
+                cur.append(" ; ")
+                word_start = True
+                i += 1
+                continue
+            # Read it as `$(...)`: what an escaped backquote nests is then
+            # met as a backquote of its own. The rest of the text waits,
+            # so a comment in the command ends with it.
+            behind.append((text, end + 1))
+            text, i = "$(" + backquoted_command(text[i + 1 : end]) + "\n)", 0
         else:
             if ch in "'\"":
                 quote = ch
@@ -815,12 +1188,16 @@ class Words(list):
     before = "\n"
 
 
-def simple_commands(text):
-    """Split a shell command line into simple commands (lists of words)."""
+def simple_commands(text, stripped=False):
+    """Split a shell command line into simple commands (lists of words).
+
+    `stripped` says that the here-document bodies are out of `text` already:
+    it is a piece of a script that strip_heredocs() has returned.
+    """
     commands = []
     # The operator a line ends with, when the command behind it is on a later line.
     carried = ""
-    for line, substitutions in logical_lines(strip_heredocs(text)):
+    for line, substitutions in logical_lines(text if stripped else strip_heredocs(text)):
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         # logical_lines() has removed the comments; `#` inside a word is text.
@@ -855,7 +1232,7 @@ def simple_commands(text):
             # It runs in its own process: scope it like a subshell. The no-op
             # in front keeps it apart from the last command of the line, which
             # a `(` directly behind it would mark as holding a substitution.
-            commands.extend([[":"], ["("], *simple_commands(body), [")"]])
+            commands.extend([[":"], ["("], *simple_commands(body, stripped=True), [")"]])
     return commands
 
 
@@ -1407,6 +1784,8 @@ class TermScan:
         # own: what the scan knows about the line is then not to be trusted.
         self.broken = ""
         self.deadline = time.monotonic() + SCAN_SECONDS
+        if HOOK_DEADLINE:
+            self.deadline = min(self.deadline, HOOK_DEADLINE[0] - SCAN_MARGIN)
 
     def failed(self, cwd, exc, publishes=True):
         """Findings for a bug in the scan itself.
@@ -1417,6 +1796,9 @@ class TermScan:
         publishes would pass unread. So the failure stays in the scan, and
         where a list is in reach the command that publishes is stopped.
         """
+        if isinstance(exc, Unreadable):
+            # Not a bug: the command is not read, and check_command() refuses it.
+            raise exc
         self.broken = self.broken or type(exc).__name__
         if not publishes:
             return []
@@ -1631,14 +2013,21 @@ class TermScan:
 
         With an unquoted delimiter the shell expands the body. Variables the
         line has set are filled in; anything else it would expand is text the
-        hook does not have.
+        hook does not have. It also joins a line that ends with a backslash
+        to the next one, so a term can stand across the two. Behind a quoted
+        delimiter the lines stay apart, but bash 3.2 joins them inside
+        `"$(...)"`: that text is searched both ways.
         """
         found = [(quoted, body) for name, quoted, body in self.docs if name == delimiter]
         if not found:
             raise ScanError("a here-document of the command line could not be read")
         out = []
         for quoted, body in found:
+            joined = CONTINUED.sub(lambda m: "" if m.group(1) == "\n" else m.group(0), body)
+            if quoted and joined != body:
+                out.append(joined)
             if not quoted:
+                body = joined
                 body = body.replace("\\$", "\ue001").replace("\\`", "\ue002")
                 body = self.expand(body)
                 if re.search(r"\$[A-Za-z_{(0-9@*#?!$-]|`", body):
@@ -1688,9 +2077,10 @@ class TermScan:
         """Stop whatever runs inside when the time of the scan is up.
 
         `tick()` is only reached between steps. One search with a pattern
-        that backtracks, or one read from a slow disk, can outlast the hook's
-        own timeout, and a hook that is killed checks nothing: the other
-        rules of the command would go with it. The timer interrupts the step.
+        that backtracks, or one read from a slow disk, can outlast the scan's
+        time. The timer interrupts the step. It is the timer of limited():
+        the scan ends before the hook does, and on the way out the timer is
+        set to the hook's limit again.
         """
         if not hasattr(signal, "setitimer"):
             yield
@@ -1706,6 +2096,10 @@ class TermScan:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, before)
+            if HOOK_DEADLINE:
+                # The one timer goes back to the limit of the whole hook.
+                left = HOOK_DEADLINE[0] - time.monotonic()
+                signal.setitimer(signal.ITIMER_REAL, max(left, 0.001))
 
     def git_out(self, cwd, *args, may_fail=False):
         """Standard output of `git <args>` run in cwd; None for a failure that `may_fail` allows."""
@@ -2437,10 +2831,23 @@ def check_command(command, cwd="", terms=None):
 
     `terms` replaces the local list of terms (item 9): the self-test gives its own.
     """
+    try:
+        return read_command(command, cwd, terms)
+    except Unclosed as exc:
+        return "deny", REASON_UNREAD.format(what=exc)
+    except Unreadable as exc:
+        return "deny", REASON_HEREDOC.format(what=exc)
+
+
+def read_command(command, cwd, terms):
+    """check_command() without the answer for a command that cannot be read."""
     del SUBSTITUTIONS[:]
     LIVE_VARIABLES.clear()
     findings = []
-    commands = list(expand_nested(simple_commands(command)))
+    try:
+        commands = list(expand_nested(simple_commands(command)))
+    except RecursionError:
+        return "deny", REASON_HEREDOC.format(what="it is nested too deep")
     try:
         bound = bindings(commands)
     except Exception as exc:  # noqa: BLE001 - see TermScan.failed()
@@ -2451,6 +2858,14 @@ def check_command(command, cwd="", terms=None):
         scan = TermScan(command, terms, *bound)
     saved = []
     compound = 0
+    # For each command the next one that is not the mark of a subshell.
+    following = []
+    later = None
+    for words in reversed(commands):
+        following.append(later)
+        if words[0] not in "()":
+            later = words
+    following.reverse()
     for index, words in enumerate(commands):
         scan.follows = getattr(words, "substituted", False)
         if words == ["("]:
@@ -2466,7 +2881,7 @@ def check_command(command, cwd="", terms=None):
         # condition, or not once: an assignment there is not followed.
         if words[0] in CLOSERS:
             compound = max(compound - 1, 0)
-        later = next((c for c in commands[index + 1 :] if c[0] not in "()"), None)
+        later = following[index]
         flat = not compound and not scan.follows and words[0] not in SHELL_KEYWORDS
         plain = flat and not saved
         scan.note(words, plain, getattr(later, "before", "\n"), not saved, flat)
@@ -2836,7 +3251,6 @@ SELFTEST = [
     ("cat <<A <<B\ngit reset --hard\nA\ngit reset --hard\nB", None),
     ("cat <<EOF | grep x\ngit reset --hard\nEOF", None),
     ("python3 - <<PY\nx = 1 << 2\ngit reset --hard\nPY", None),
-    ("cat <<EOF\ngit reset --hard", None),
     # ... but the shell expands the body behind an unquoted delimiter: what a
     # command substitution in it runs is a command of the line
     ("cat <<EOF\n$(git reset --hard)\nEOF", "deny"),
@@ -2853,6 +3267,102 @@ SELFTEST = [
     ("cat <<EOF\nrev $(git rev-parse --short HEAD)\nEOF", None),
     ("cat <<EOF\n$(cd /tmp && ls)\nEOF\ngit status", None),
     ('gh pr comment 1 -F - <<EOF\nHead is $(git rev-parse HEAD), a "quote and (paren\nEOF', None),
+    # the delimiter is the word as the shell reads it, quotes and escapes removed
+    ('cat <<"E\\$OF"\nx\nE$OF\ngit reset --hard', "deny"),
+    ('cat <<"E\\"OF"\nx\nE"OF\ngit reset --hard', "deny"),
+    ("cat <<'E'\"O\"F\nx\nEOF\ngit reset --hard", "deny"),
+    ('cat <<"E\\$OF"\ngit reset --hard\nE$OF', None),
+    # ... over a backslash at the line end too
+    ("cat <<\\\nEOF\nx\nEOF\ngit reset --hard", "deny"),
+    ("cat <<E\\\nOF\nx\nEOF\ngit reset --hard", "deny"),
+    ("cat <<\\\nEOF\ngit reset --hard\nEOF", None),
+    ("cat <<'EOF'\nx \\\nEOF\ngit reset --hard", "deny"),
+    ("cat <<EOF\na \\\nb\nEOF\ngit status", None),
+    # `<<` inside a parameter expansion or the old arithmetic starts none
+    ("echo ${v:-a <<EOF}\ngit reset --hard", "deny"),
+    ("echo ${v:-a <<EOF\n}\ngit reset --hard", "deny"),
+    ('echo ${v:-"<<EOF"}\ngit reset --hard\nEOF', "deny"),
+    ('echo "${v:-a <<EOF}"\ngit reset --hard\nEOF', "deny"),
+    (
+        "gh pr create ${m:+--milestone \"$m\"} -F - <<'EOF'\nuse git reset --hard with care\nEOF",
+        None,
+    ),
+    ('echo "${v:-a}" <<EOF\ngit reset --hard\nEOF', None),
+    # what the hook cannot place is not taken out on a guess: the command stops,
+    # with or without the marker, whatever else it holds
+    ("cat <<EOF\ngit reset --hard", "deny"),
+    ("cat <<EOF\nx", "deny"),
+    ("sh -c 'cat <<EOF\nx'", "deny"),
+    ("cat <<$'EOF'\nx\nEOF\ngit reset --hard", "deny"),
+    ('cat <<$"EOF"\nx\nEOF\ngit status', "deny"),
+    ("cat <<$EOF\nx\n$EOF\ngit status", "deny"),
+    ("cat <<`echo EOF`\nx\nEOF\ngit status", "deny"),
+    ("cat <<''\nx\n\ngit status", "deny"),
+    ("cat <<EOF\nx\nE\\\nOF\ngit reset --hard", "deny"),
+    ("cat <<EOF\nEOF\\\n\ngit status", "deny"),
+    ('echo "${v:-"<<EOF"}"\ngit reset --hard\nEOF', "deny"),
+    ("echo $[1<<2]\ngit reset --hard\n2]", "deny"),
+    ("cat <<EOF\n$(echo a\nEOF", "deny"),
+    ("cat <<EOF\n`echo a\nEOF", "deny"),
+    ("cat <<EOF\n$(cat <<X\n)\nX\ngit reset --hard\n)\nEOF", "deny"),
+    ("MRTK_GUARD_ASK=1 cat <<$'EOF'\nx\nEOF", "deny"),
+    ("echo `cat <<EOF\n\\$(git reset --hard)\nEOF\n`", "deny"),
+    ("echo `cat <<'EOF'\nx\nEOF\n`; git status", "deny"),
+    ("echo $(cat <<EOF\n\\$(git reset --hard)\nEOF\n)", None),
+    # a command substitution in a body ends where the shell ends it: not at a `)`
+    # in a comment, in quotes, in `${...}` or behind a pattern of `case`
+    ("cat <<EOF\n$(echo ok # )\ngit reset --hard\n)\nEOF", "deny"),
+    ("cat <<EOF\n$(case x in x) git reset --hard;; esac)\nEOF", "deny"),
+    ("cat <<EOF\n$(case x in y) echo;; (x) git reset --hard;; esac)\nEOF", "deny"),
+    ('cat <<EOF\n$(echo "a)"; git reset --hard)\nEOF', "deny"),
+    ("cat <<EOF\n$(echo ${v:-)}; git reset --hard)\nEOF", "deny"),
+    ("cat <<EOF\n$\\\n(git reset --hard)\nEOF", "deny"),
+    ("cat <<EOF\n$((echo a); (git reset --hard))\nEOF", "deny"),
+    ('x="$(echo ok # )\ngit reset --hard\n)"', "deny"),
+    ('x="$(case x in x) git reset --hard;; esac)"', "deny"),
+    ("cat <<EOF\n$(echo case; echo esac) at $(git rev-parse HEAD)\nEOF", None),
+    ("cat <<EOF\n$(echo a # b)\necho c)\nEOF", None),
+    ("cat <<EOF\n$((1 << 2))\nEOF\ngit status", None),
+    # a here-document inside a command substitution: its body is read once
+    ('x="$(cat <<EOF\n$(git reset --hard)\nEOF\n)"', "deny"),
+    ('echo "$(cat <<EOF\n`git reset --hard`\nEOF\n)"', "deny"),
+    ("x=\"$(cat <<'EOF'\n$(git reset --hard)\nEOF\n)\"", None),
+    ("gh pr comment 1 --body \"$(cat <<'EOF'\nuse git reset --hard with care\nEOF\n)\"", None),
+    ('x="$(cat <<EOF\nrev $(git rev-parse HEAD)\nEOF\n)"; git status', None),
+    # a backslash in front of a backquote nests a command, in a body and outside
+    ("cat <<EOF\n`echo \\`git reset --hard\\``\nEOF", "deny"),
+    ('echo "`echo \\`git reset --hard\\``"', "deny"),
+    ("echo `echo \\`git reset --hard\\``", "deny"),
+    ("cat <<EOF\n\\`git reset --hard\\`\nEOF", None),
+    ("echo `git rev-parse HEAD`; git status", None),
+    ("echo `echo a # c`; git reset --hard", "deny"),
+    # where a `$(...)`, a `${...}` or a quote in double quotes ends: an end
+    # that is not there, or that shells place differently, stops the command
+    ('echo "$(git status "${v:+"x"}")"; git reset --hard', "deny"),
+    ('echo "$(git status ${v:+"x"})"; git reset --hard', "deny"),
+    ('x="$(git status "${v:-\\"}")"; git reset --hard', "deny"),
+    ('git status "$(git status ${v:-(})"; git reset --hard', "deny"),
+    ('git status "${w:-$(git status ${v:+"x"})}"; git reset --hard', "deny"),
+    ('git status "`git status \\"${v:-\'$(git reset --hard)\'}\\"`"', "deny"),
+    ('git status "$(git status "${v:+"x"}")"', "deny"),
+    ('echo "$(', "deny"),
+    ('echo "`', "deny"),
+    ('echo "$(echo "a)"', "deny"),
+    ('echo "$(git status ${m:+--short "$m"})"; git status', None),
+    ('echo "$(git log -1 --format="%s (%h)" ${n:+-n "$n"})"', None),
+    ('echo "$(echo "${v:-x}" \'a)b\' "c)d")"; git status', None),
+    ('x="${v:+"a b"}"; git status', None),
+    ('echo "$(echo "${v:-x}")"; git reset --hard', "deny"),
+    # a body of continued lines is read once, however long it is
+    ("cat <<EOF\nxE\\\nOF\nEOF\ngit reset --hard", "deny"),
+    ("cat <<EOF\nxE\\\nOF\nEOF\ngit status", None),
+    ("cat <<-EOF\n\t\\\n\tEOF\ngit status", "deny"),
+    ("cat <<EOF\n" + "a\\\n" * 20000 + "x\nEOF\ngit status", None),
+    ("cat <<EOF\n" + "a\\\n" * 20000 + "x\nEOF\ngit reset --hard", "deny"),
+    # reading that grows with the square of the input is cut off as unreadable
+    ("echo a \\\n" * 8000 + "b <<EOF\nx\nEOF", "deny"),
+    ("echo a \\\n" * 300 + "b <<EOF\nx\nEOF", None),
+    ("echo a \\\n" * 8000 + "b", None),
     ("echo $'it\\'s fine'; git status", None),
     ("echo 'use `git reset --hard` with care'", None),
     ('echo "status: [$(git -C "$W" status --short)]"', None),
@@ -2884,8 +3394,6 @@ SELFTEST = [
     ("if", None),
     ("then", None),
     ("exec -a", None),
-    ('echo "$(', None),
-    ('echo "`', None),
     ("echo 'a", None),
     ("git push \\", None),
     ("gh pr", None),
@@ -3458,6 +3966,21 @@ def selftest_terms():
             "deny", "T=zebrafinch; gh pr comment 1 -F - <<EOF\nabout $T\nEOF", main, "'zebrafinch'"
         )
         expect(None, "N=3; gh pr comment 1 -F - <<EOF\nfixes $N cases, costs \\$5\nEOF", main)
+        # a backslash at a line end joins two lines of the body: the shell sends one word
+        expect("deny", "gh pr comment 1 -F - <<EOF\nabout zebra\\\nfinch\nEOF", main, "zebrafinch")
+        expect("deny", "gh pr comment 1 -F - <<\\\nEOF\nzebra\\\nfinch\nEOF", main, "zebrafinch")
+        expect(
+            "deny", 'git commit -m "$(cat <<EOF\nzebra\\\n\\\nfinch\nEOF\n)"', main, "zebrafinch"
+        )
+        expect("deny", "F=finch; gh pr comment 1 -F - <<EOF\nzebra\\\n$F\nEOF", main, "zebrafinch")
+        expect("deny", "cat > new.txt <<EOF\nzebra\\\nfinch\nEOF\ngh pr comment 1 -F new.txt", main)
+        # behind a quoted delimiter bash 3.2 joins them inside "$(...)": searched both ways
+        expect(
+            "deny", "git commit -m \"$(cat <<'EOF'\nzebra\\\nfinch\nEOF\n)\"", main, "zebrafinch"
+        )
+        # an escaped backslash joins nothing
+        expect(None, "gh pr comment 1 -F - <<EOF\nzebra\\\\\nfinch\nEOF", main)
+        expect(None, "gh pr comment 1 -F - <<EOF\nthe parser \\\nis fixed\nEOF", main)
         # a file that another command of the line writes is not the file on the disk
         post = "gh pr comment 1 -F clean.txt"
         expect("deny", "python3 edit.py clean.txt; " + post, main, "may change the file clean.txt")
@@ -3706,7 +4229,43 @@ def selftest():
         decision = got[0] if got else None
         ok = decision == expected
         failed += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {command!r}")
+        shown = repr(command)
+        shown = shown if len(shown) < 300 else shown[:300] + f"... ({len(command)} characters)"
+        print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {shown}")
+
+    def endless():
+        # As a reading that does not end, inside a handler for bugs of the hook.
+        try:
+            while True:
+                pass
+        except Exception:  # noqa: BLE001
+            return None
+
+    def after_scan():
+        # The scan borrows the timer; behind it the hook's limit must still hold.
+        try:
+            with TermScan("true", ()).time_limit():
+                pass
+        except ScanError:
+            pass
+        return endless()
+
+    scan_git = TermScan.git
+    TermScan.git = lambda self, words, cwd: self.failed(cwd, Unreadable("a made-up part"))
+    inside = check_command("git status", terms=())
+    TermScan.git = scan_git
+    checks = [
+        ("the time limit refuses a reading that does not end", limited(0.05, endless), "deny"),
+        ("the time limit leaves a reading that ends alone", limited(5, lambda: None), None),
+        ("the time limit holds behind a term scan", limited(1.2, after_scan), "deny"),
+    ]
+    for what, got, expected in checks if hasattr(signal, "setitimer") else []:
+        ok = (got[0] if got else None) == expected and (not got or got[1] == REASON_SLOW)
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {what}")
+    ok = inside == ("deny", REASON_HEREDOC.format(what="a made-up part"))
+    failed += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} a part the term scan cannot place refuses the command")
     rows, bad = selftest_terms()
     total = len(SELFTEST) + rows
     failed += bad
@@ -3714,18 +4273,52 @@ def selftest():
     return 1 if failed else 0
 
 
+def out_of_time(_signum, _frame):
+    """Signal handler: the time of the hook is up."""
+    raise OutOfTime
+
+
+def limited(seconds, work):
+    """What `work()` returns, or the refusal when it takes longer than `seconds`.
+
+    The harness waits ten seconds for the hook and lets the command pass
+    when no answer has come: a command that takes the hook that long to
+    read is refused before that. The scan of item 9 uses the same timer for
+    its own, earlier limit and hands it back (TermScan.time_limit()).
+    """
+    timed = hasattr(signal, "setitimer")
+    try:
+        if timed:
+            HOOK_DEADLINE[:] = [time.monotonic() + seconds]
+            signal.signal(signal.SIGALRM, out_of_time)
+            signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            return work()
+        finally:
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                del HOOK_DEADLINE[:]
+    except OutOfTime:
+        return "deny", REASON_SLOW
+
+
+def decide():
+    """The decision for the event on stdin; None lets the command pass."""
+    try:
+        event = json.load(sys.stdin)
+        if event.get("tool_name") != "Bash":
+            return None
+        command = (event.get("tool_input") or {}).get("command") or ""
+        return check_command(command, event.get("cwd") or "")
+    except Exception:  # noqa: BLE001 - never block the shell on a bug in the guard
+        return None
+
+
 def main():
     """Hook entry point: read the event on stdin, print a decision if any."""
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         return selftest()
-    try:
-        event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash":
-            return 0
-        command = (event.get("tool_input") or {}).get("command") or ""
-        result = check_command(command, event.get("cwd") or "")
-    except Exception:  # noqa: BLE001 - never block the shell on a bug in the guard
-        return 0
+    result = limited(HOOK_SECONDS, decide)
     if result:
         decision, reason = result
         json.dump(
