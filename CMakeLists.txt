@@ -1033,6 +1033,14 @@ target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
 
+# BeiDou B1I/B2I iono-free fallback in IGS PPP (#798). Includes mrtk_ppp.c
+# to reach the private corr_meas().
+add_executable(utest_ppp_b2i ${_UTEST_DIR}/utest_ppp_b2i.c)
+target_compile_options(utest_ppp_b2i PRIVATE -std=c11)
+target_link_libraries(utest_ppp_b2i PRIVATE mrtklib)
+add_test(NAME utest_ppp_b2i COMMAND utest_ppp_b2i)
+set_tests_properties(utest_ppp_b2i PROPERTIES LABELS "utest")
+
 # PPP-AR partial AR exclusion after a lambda() failure (#611). Includes
 # mrtk_ppp_ar.c to reach the private search_amb_lambda() and exc_sat_par().
 add_executable(utest_ppp_ar_exc_sat ${_UTEST_DIR}/utest_ppp_ar_exc_sat.c)

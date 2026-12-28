@@ -1,7 +1,8 @@
 # MRTKLIB Configuration (TOML v1.0.0)
 # IGS-products float PPP for the issue-135 iono-free frequency fallback
-# regression. The signal set follows the supplied PPP-static sample and keeps
-# BDS C2I/C7I in the run so the fallback path is exercised by the test data.
+# regression. ECJ02 exercises Galileo E5b in the solution. C10 has B1I/B2I
+# but no precise orbit or clock in this product cut, so no BeiDou satellite
+# enters the solution. utest_ppp_b2i checks the B2I fallback separately.
 
 [positioning]
 mode = "ppp-static"
