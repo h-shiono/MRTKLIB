@@ -263,6 +263,8 @@ TERMS_FILE = os.path.join(".claude", "private-terms.local")
 SCAN_SECONDS = 5
 SCAN_MARGIN = 1
 SCAN_FILE_BYTES = 1_000_000
+# A backslash and what it escapes, to find the ones that join two lines.
+CONTINUED = re.compile(r"\\(\\|\n)")
 SCAN_MAX_FILES = 200
 SCAN_MAX_COMMITS = 200
 SCAN_MAX_RUNS = 64
@@ -2011,14 +2013,21 @@ class TermScan:
 
         With an unquoted delimiter the shell expands the body. Variables the
         line has set are filled in; anything else it would expand is text the
-        hook does not have.
+        hook does not have. It also joins a line that ends with a backslash
+        to the next one, so a term can stand across the two. Behind a quoted
+        delimiter the lines stay apart, but bash 3.2 joins them inside
+        `"$(...)"`: that text is searched both ways.
         """
         found = [(quoted, body) for name, quoted, body in self.docs if name == delimiter]
         if not found:
             raise ScanError("a here-document of the command line could not be read")
         out = []
         for quoted, body in found:
+            joined = CONTINUED.sub(lambda m: "" if m.group(1) == "\n" else m.group(0), body)
+            if quoted and joined != body:
+                out.append(joined)
             if not quoted:
+                body = joined
                 body = body.replace("\\$", "\ue001").replace("\\`", "\ue002")
                 body = self.expand(body)
                 if re.search(r"\$[A-Za-z_{(0-9@*#?!$-]|`", body):
@@ -3957,6 +3966,21 @@ def selftest_terms():
             "deny", "T=zebrafinch; gh pr comment 1 -F - <<EOF\nabout $T\nEOF", main, "'zebrafinch'"
         )
         expect(None, "N=3; gh pr comment 1 -F - <<EOF\nfixes $N cases, costs \\$5\nEOF", main)
+        # a backslash at a line end joins two lines of the body: the shell sends one word
+        expect("deny", "gh pr comment 1 -F - <<EOF\nabout zebra\\\nfinch\nEOF", main, "zebrafinch")
+        expect("deny", "gh pr comment 1 -F - <<\\\nEOF\nzebra\\\nfinch\nEOF", main, "zebrafinch")
+        expect(
+            "deny", 'git commit -m "$(cat <<EOF\nzebra\\\n\\\nfinch\nEOF\n)"', main, "zebrafinch"
+        )
+        expect("deny", "F=finch; gh pr comment 1 -F - <<EOF\nzebra\\\n$F\nEOF", main, "zebrafinch")
+        expect("deny", "cat > new.txt <<EOF\nzebra\\\nfinch\nEOF\ngh pr comment 1 -F new.txt", main)
+        # behind a quoted delimiter bash 3.2 joins them inside "$(...)": searched both ways
+        expect(
+            "deny", "git commit -m \"$(cat <<'EOF'\nzebra\\\nfinch\nEOF\n)\"", main, "zebrafinch"
+        )
+        # an escaped backslash joins nothing
+        expect(None, "gh pr comment 1 -F - <<EOF\nzebra\\\\\nfinch\nEOF", main)
+        expect(None, "gh pr comment 1 -F - <<EOF\nthe parser \\\nis fixed\nEOF", main)
         # a file that another command of the line writes is not the file on the disk
         post = "gh pr comment 1 -F clean.txt"
         expect("deny", "python3 edit.py clean.txt; " + post, main, "may change the file clean.txt")
