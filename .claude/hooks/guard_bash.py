@@ -55,7 +55,8 @@ How far it reads. The hook has the text of the command and nothing else.
   in the same way.
 - Time. The harness waits ten seconds for the hook and lets the command pass
   when it has no answer. The hook stops a command it has not finished
-  reading after six.
+  reading after six. The search of item 9 ends a second before that at the
+  latest, so that its stop, which the marker can answer, comes first.
 - The program. In each command it is the word behind env assignments, shell
   reserved words (`do`, `then`, `!`, `{`) and the wrapper words listed
   below (env, sudo, timeout, ...), with or without a path.
@@ -90,13 +91,12 @@ from `$(...)` other than `$(cat <<'EOF' ...)`, a variable whose value is not
 on the line, a loop without values, a file that is missing, too large, or
 written by another command of the same line, a directory it does not know
 (behind a `cd` that may not run, `pushd` or `popd`), a push whose
-destination or refs it cannot
-resolve (a wildcard, `remote.<name>.push`, a ref that an earlier command of
-the line moves), a gh command that publishes files it does not read (`gh
-gist create`), more commits or files than it reads, and a search that does
-not end in its time (6 of the hook's 10 seconds). The files are read before
-the line runs. A commit and a push on one line pass when no command in front
-of the commit can change the files the commit takes.
+destination or refs it cannot resolve (a wildcard, `remote.<name>.push`, a
+ref that an earlier command of the line moves), a gh command that publishes
+files it does not read (`gh gist create`), more commits or files than it
+reads, and a search that does not end in its time (5 seconds). The files
+are read before the line runs. A commit and a push on one line pass when no
+command in front of the commit can change the files the commit takes.
 
 Outside its reach is what the text does not show: `eval`, `env -S`, a
 variable or an alias that expands to a command, a script or a program that
@@ -257,9 +257,11 @@ REASON_SLOW = (
 )
 # Item 9. The list is a local file: `.claude/*` is ignored, and so is this name.
 TERMS_FILE = os.path.join(".claude", "private-terms.local")
-# The hook has 10 seconds (.claude/settings.json); past them it is killed and
-# the command runs unchecked, so the scan gives up earlier and says so.
-SCAN_SECONDS = 6
+# Seconds a scan has, and how long before the hook's own limit (HOOK_SECONDS)
+# it ends at the latest: its stop says what was not read and can be answered
+# with the marker, the stop of the whole hook cannot.
+SCAN_SECONDS = 5
+SCAN_MARGIN = 1
 SCAN_FILE_BYTES = 1_000_000
 SCAN_MAX_FILES = 200
 SCAN_MAX_COMMITS = 200
@@ -489,6 +491,8 @@ GIT_VALUE_OPTS = {
 
 # Seconds the hook gives itself; the harness gives it ten (.claude/settings.json).
 HOOK_SECONDS = 6
+# While limited() runs: the time.monotonic() at which it gives up.
+HOOK_DEADLINE = []
 
 # A `<<` that is not part of a here-string.
 HEREDOC_MAYBE = re.compile(r"(?<!<)<<(?!<)")
@@ -1778,6 +1782,8 @@ class TermScan:
         # own: what the scan knows about the line is then not to be trusted.
         self.broken = ""
         self.deadline = time.monotonic() + SCAN_SECONDS
+        if HOOK_DEADLINE:
+            self.deadline = min(self.deadline, HOOK_DEADLINE[0] - SCAN_MARGIN)
 
     def failed(self, cwd, exc, publishes=True):
         """Findings for a bug in the scan itself.
@@ -1788,6 +1794,9 @@ class TermScan:
         publishes would pass unread. So the failure stays in the scan, and
         where a list is in reach the command that publishes is stopped.
         """
+        if isinstance(exc, Unreadable):
+            # Not a bug: the command is not read, and check_command() refuses it.
+            raise exc
         self.broken = self.broken or type(exc).__name__
         if not publishes:
             return []
@@ -2059,9 +2068,10 @@ class TermScan:
         """Stop whatever runs inside when the time of the scan is up.
 
         `tick()` is only reached between steps. One search with a pattern
-        that backtracks, or one read from a slow disk, can outlast the hook's
-        own timeout, and a hook that is killed checks nothing: the other
-        rules of the command would go with it. The timer interrupts the step.
+        that backtracks, or one read from a slow disk, can outlast the scan's
+        time. The timer interrupts the step. It is the timer of limited():
+        the scan ends before the hook does, and on the way out the timer is
+        set to the hook's limit again.
         """
         if not hasattr(signal, "setitimer"):
             yield
@@ -2077,6 +2087,10 @@ class TermScan:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, before)
+            if HOOK_DEADLINE:
+                # The one timer goes back to the limit of the whole hook.
+                left = HOOK_DEADLINE[0] - time.monotonic()
+                signal.setitimer(signal.ITIMER_REAL, max(left, 0.001))
 
     def git_out(self, cwd, *args, may_fail=False):
         """Standard output of `git <args>` run in cwd; None for a failure that `may_fail` allows."""
@@ -2808,15 +2822,21 @@ def check_command(command, cwd="", terms=None):
 
     `terms` replaces the local list of terms (item 9): the self-test gives its own.
     """
+    try:
+        return read_command(command, cwd, terms)
+    except Unclosed as exc:
+        return "deny", REASON_UNREAD.format(what=exc)
+    except Unreadable as exc:
+        return "deny", REASON_HEREDOC.format(what=exc)
+
+
+def read_command(command, cwd, terms):
+    """check_command() without the answer for a command that cannot be read."""
     del SUBSTITUTIONS[:]
     LIVE_VARIABLES.clear()
     findings = []
     try:
         commands = list(expand_nested(simple_commands(command)))
-    except Unclosed as exc:
-        return "deny", REASON_UNREAD.format(what=exc)
-    except Unreadable as exc:
-        return "deny", REASON_HEREDOC.format(what=exc)
     except RecursionError:
         return "deny", REASON_HEREDOC.format(what="it is nested too deep")
     try:
@@ -2829,6 +2849,14 @@ def check_command(command, cwd="", terms=None):
         scan = TermScan(command, terms, *bound)
     saved = []
     compound = 0
+    # For each command the next one that is not the mark of a subshell.
+    following = []
+    later = None
+    for words in reversed(commands):
+        following.append(later)
+        if words[0] not in "()":
+            later = words
+    following.reverse()
     for index, words in enumerate(commands):
         scan.follows = getattr(words, "substituted", False)
         if words == ["("]:
@@ -2844,7 +2872,7 @@ def check_command(command, cwd="", terms=None):
         # condition, or not once: an assignment there is not followed.
         if words[0] in CLOSERS:
             compound = max(compound - 1, 0)
-        later = next((c for c in commands[index + 1 :] if c[0] not in "()"), None)
+        later = following[index]
         flat = not compound and not scan.follows and words[0] not in SHELL_KEYWORDS
         plain = flat and not saved
         scan.note(words, plain, getattr(later, "before", "\n"), not saved, flat)
@@ -4189,14 +4217,31 @@ def selftest():
         except Exception:  # noqa: BLE001
             return None
 
+    def after_scan():
+        # The scan borrows the timer; behind it the hook's limit must still hold.
+        try:
+            with TermScan("true", ()).time_limit():
+                pass
+        except ScanError:
+            pass
+        return endless()
+
+    scan_git = TermScan.git
+    TermScan.git = lambda self, words, cwd: self.failed(cwd, Unreadable("a made-up part"))
+    inside = check_command("git status", terms=())
+    TermScan.git = scan_git
     checks = [
         ("the time limit refuses a reading that does not end", limited(0.05, endless), "deny"),
         ("the time limit leaves a reading that ends alone", limited(5, lambda: None), None),
+        ("the time limit holds behind a term scan", limited(1.2, after_scan), "deny"),
     ]
     for what, got, expected in checks if hasattr(signal, "setitimer") else []:
         ok = (got[0] if got else None) == expected and (not got or got[1] == REASON_SLOW)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {what}")
+    ok = inside == ("deny", REASON_HEREDOC.format(what="a made-up part"))
+    failed += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} a part the term scan cannot place refuses the command")
     rows, bad = selftest_terms()
     total = len(SELFTEST) + rows
     failed += bad
@@ -4214,11 +4259,13 @@ def limited(seconds, work):
 
     The harness waits ten seconds for the hook and lets the command pass
     when no answer has come: a command that takes the hook that long to
-    read is refused before that.
+    read is refused before that. The scan of item 9 uses the same timer for
+    its own, earlier limit and hands it back (TermScan.time_limit()).
     """
     timed = hasattr(signal, "setitimer")
     try:
         if timed:
+            HOOK_DEADLINE[:] = [time.monotonic() + seconds]
             signal.signal(signal.SIGALRM, out_of_time)
             signal.setitimer(signal.ITIMER_REAL, seconds)
         try:
@@ -4226,6 +4273,7 @@ def limited(seconds, work):
         finally:
             if timed:
                 signal.setitimer(signal.ITIMER_REAL, 0)
+                del HOOK_DEADLINE[:]
     except OutOfTime:
         return "deny", REASON_SLOW
 
