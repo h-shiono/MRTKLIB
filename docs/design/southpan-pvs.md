@@ -228,11 +228,35 @@ cssrlib `test_ppppvs.py` on the same ALBY / ALIC inputs (static): 0.10 / 0.53 m 
 0.29 / 0.78 m. ALIC is poor in both, about 1 m low at the end of the hour. The
 header positions of both stations agree with the IGS weekly SINEX to about 1 cm,
 and float PPP of the same ALIC observations with CODE final products (Galileo
-E1/E5a) ends within 0.17 m, so the offset is in the DAS-logged PVS corrections
-of that hour (details in `tests/data/southpan/README.md`). The DAS path is not
-validated in #418; that, and the cause of the ALIC offset, are tracked in #462.
+E1/E5a) ends within 0.17 m, so the offset is in the PVS corrections. They were
+about four times noisier then, in the SIS as well as in DAS (§7.1). The DAS path
+is not validated with a recent log; that is tracked in #462.
 Converged accuracy against the IOC targets still needs a long DAS log with daily
 IGS RINEX (§3.3).
 
 Regression tests: `utest_pvs`, `pvs_*` / `rtkrcv_pvs` on `g5p3_296u-v1`, and
 `pvs_alby_*` / `pvs_alic_*` on `southpan-v1` (tests/data/southpan/README.md).
+
+### 7.1 Correction noise by date (2026-12-28, #462)
+
+Corrected orbit (line of sight) minus clock against CODE final products, after
+removing a constant per satellite and a common term per epoch and system, rms over
+one hour; range over GPS / Galileo and four Australian stations (ALIC, ALBY, HOB2,
+NEBO; for 2025-315 HOB2, NEBO, OUS2, TID1). Position: 3D length of the mean static
+error over the last 20 min of the hour, truth from the weekly AUS SINEX.
+
+| Hour | Path | Correction error | Static position error |
+|------|------|------------------|-----------------------|
+| 2023-308 c | SIS | 7.4-10.0 cm | 0.52-0.68 m |
+| 2023-347 m | DAS | 7.0-10.3 cm | 0.26-1.32 m |
+| 2025-046 r | SIS | 5.6-14.7 cm | 0.23-0.65 m |
+| 2025-110 f | DAS | 7.7-8.7 cm | 0.87-1.18 m |
+| 2025-178 a | SIS | 7.3-8.6 cm | 0.62-0.75 m |
+| 2025-233 h | SIS | 1.7-1.9 cm | 0.09-0.28 m |
+| 2025-315 b | Ginan demo file | 1.7-2.1 cm | - |
+| 2026-296 u | SIS | 1.8-2.1 cm | 0.04-0.13 m |
+
+With the time-varying part of the error taken out of the ALIC 2025-110 observations,
+the static error at 50 to 60 min goes from about 1.0 m to 0.07 m. The service became
+better between 2025-06-27 and 2025-08-21; the exact date and the reason are not known.
+Take PVS recordings from 2025-08-21 or later to judge accuracy.

@@ -148,10 +148,10 @@ Float PPP, last 20 min of one hour against the RINEX header position:
 
 About 12 satellites were used per epoch. One hour is shorter than the IOC
 convergence target (≤ 80 min to HPE 0.375 m / VPE 0.525 m, 95 %), and these
-numbers are not a service performance figure. A DAS log of ALIC
-(2025-04-20) gives about 1 m in MRTKLIB and in cssrlib; the reference position
-and the observations are fine (IGS SINEX, CODE-products PPP), so the offset is
-in the DAS-logged corrections of that hour (#462).
+numbers are not a service performance figure. Older recordings give a worse
+result: in five one-hour samples up to 2025-06-27 the corrections were about
+four times noisier than in three samples from 2025-08-21 on, and the mean
+position error at the end of the hour was 0.2 to 1.4 m (#462).
 
 ---
 

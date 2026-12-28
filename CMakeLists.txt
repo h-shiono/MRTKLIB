@@ -1033,6 +1033,14 @@ target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
 
+# BeiDou B1I/B2I iono-free fallback in IGS PPP (#798). Includes mrtk_ppp.c
+# to reach the private corr_meas().
+add_executable(utest_ppp_b2i ${_UTEST_DIR}/utest_ppp_b2i.c)
+target_compile_options(utest_ppp_b2i PRIVATE -std=c11)
+target_link_libraries(utest_ppp_b2i PRIVATE mrtklib)
+add_test(NAME utest_ppp_b2i COMMAND utest_ppp_b2i)
+set_tests_properties(utest_ppp_b2i PROPERTIES LABELS "utest")
+
 # PPP-AR partial AR exclusion after a lambda() failure (#611). Includes
 # mrtk_ppp_ar.c to reach the private search_amb_lambda() and exc_sat_par().
 add_executable(utest_ppp_ar_exc_sat ${_UTEST_DIR}/utest_ppp_ar_exc_sat.c)
@@ -5675,12 +5683,15 @@ set_tests_properties(pvs_ppp PROPERTIES
     LABELS            "regression;pvs;ppp"
 )
 
-# Thresholds: measured 2026-12-27 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU -0.023/-0.002/+0.173 m (horiz 0.023, 3D 0.175),
-# replay -0.021/-0.002/+0.174 m (horiz 0.021, 3D 0.175), 10.4 satellites
-# (GPS L1/L5 + Galileo E1/E5a). Gates as b2b_ppp_check (0.30 m horiz, 0.60 m
-# 3D). Post: 3499 of 3557 epochs (0.984); the replay has 3498 and is not
-# bit-reproducible, hence 0.90.
+# Thresholds, last 20 min against the reference, measured 2026-12-27
+# (igs14_L5copy.atx) and equal to 2 mm with Accelerate and with the internal
+# solver: post H95 0.132 / V95 0.244 m, replay (5 runs, all equal) 0.134 /
+# 0.245 m, 10.2 satellites (GPS L1/L5 + Galileo E1/E5a). H95 and V95 gates 2x.
+# The gate on the mean (0.30 m horiz, 0.60 m 3D) passed with half the clock
+# correction and without Galileo; these do not. A run without the orbit
+# corrections still passes here, the pvs_alby_* checks fail on it. Mean
+# satellite count >= 9: one system alone has at most 5.4. Post: 3499 of 3557
+# epochs (0.984); the replay has 3498 and is not bit-reproducible, hence 0.90.
 add_test(NAME pvs_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
         ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos
@@ -5689,8 +5700,9 @@ add_test(NAME pvs_ppp_check
         --min-ratio 0.95
         --interval 1
         --last-min 20
-        --max-horiz 0.30
-        --max-3d 0.60
+        --max-h95 0.27
+        --max-v95 0.49
+        --min-mean-ns 9
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(pvs_ppp_check PROPERTIES
@@ -5719,8 +5731,9 @@ add_test(NAME rtkrcv_pvs_check
         --min-ratio 0.90
         --interval 1
         --last-min 20
-        --max-horiz 0.30
-        --max-3d 0.60
+        --max-h95 0.27
+        --max-v95 0.49
+        --min-mean-ns 9
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_pvs_check PROPERTIES
@@ -5757,7 +5770,8 @@ set_tests_properties(southpan_setup PROPERTIES
 )
 set(_PVS_ATX ${CMAKE_SOURCE_DIR}/tests/data/claslib/igs14_L5copy.atx)
 
-function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends)
+# max_h95 / max_v95: empty for a case without an accuracy gate
+function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_h95 max_v95 min_ns depends)
     set(_conf ${CMAKE_BINARY_DIR}/pvs/${name}.toml)
     file(READ ${CMAKE_SOURCE_DIR}/conf/pvs/ppp_southpan_pvs.toml _t)
     string(REPLACE "mode = \"ppp-kine\"" "mode = \"${mode}\"" _t "${_t}")
@@ -5774,6 +5788,10 @@ function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends
         TIMEOUT           180
         LABELS            "regression;pvs;ppp")
     separate_arguments(_ref UNIX_COMMAND "${ref_xyz}")
+    set(_acc "")
+    if(NOT max_h95 STREQUAL "")
+        set(_acc --max-h95 ${max_h95} --max-v95 ${max_v95})
+    endif()
     add_test(NAME ${name}_check
         COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
             ${CMAKE_BINARY_DIR}/out_${name}.pos
@@ -5782,8 +5800,8 @@ function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends
             --min-ratio 0.95
             --interval 1
             --last-min 20
-            --max-horiz ${max_horiz}
-            --max-3d ${max_3d}
+            ${_acc}
+            --min-mean-ns ${min_ns}
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(${name}_check PROPERTIES
         DEPENDS           ${name}
@@ -5798,22 +5816,25 @@ set_tests_properties(pvs_alic_das2sbs PROPERTIES
     FIXTURES_REQUIRED southpan_data
     LABELS            "regression;pvs")
 
-# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference (11.7 / 11.0 satellites):
-#   pvs_alby_kin     dENU +0.002/-0.046/+0.114 m (horiz 0.046, 3D 0.123)
-#   pvs_alby_static  dENU +0.060/-0.051/+0.055 m (horiz 0.079, 3D 0.096)
-#   pvs_alic_kin     dENU -0.584/-0.198/-0.906 m (horiz 0.617, 3D 1.10)
-# ALBY gates ~2x. ALIC: cssrlib (test_ppppvs.py, static) also ends ~1.1 m low
-# on this hour. The reference matches IGS SINEX to ~1 cm and CODE-products
-# PPP (Galileo E1/E5a) of the same observations ends within 0.17 m, so the
-# offset is in the DAS-logged corrections. DAS input is not validated (#462);
-# its gate only catches a broken DAS path. See tests/data/southpan/README.md.
+# Thresholds, last 20 min against the reference, measured 2026-12-27
+# (igs14_L5copy.atx), equal to 1 mm with Accelerate and the internal solver:
+#   pvs_alby_kin     H95 0.073 / V95 0.167 m, 11.2 satellites
+#   pvs_alby_static  H95 0.114 / V95 0.078 m, 11.2 satellites
+# H95 and V95 gates 2x, mean satellite count >= 10 (one system alone has at
+# most 6.3). The gates on the mean (0.15 m horiz, 0.30 / 0.25 m 3D) passed
+# without GPS, and the static one without Galileo; these do not.
+#   pvs_alic_kin     no accuracy gate, 10.4 satellites
+# The PVS corrections of 2025-04 were about four times noisier than those of
+# 2025-08 and later (#462), so the solution is about 1 m off (H95 0.950 / V95
+# 1.212 m) for a reason outside MRTKLIB. The check only shows that a DAS log
+# reaches the engine: epoch count and mean satellite count >= 9.
+# See tests/data/southpan/README.md.
 _pvs_ppp(pvs_alby_kin ppp-kine ALBY233h.obs BRD4233h.rnx ALBY233h.sbs
-    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.30 "")
+    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.34 10 "")
 _pvs_ppp(pvs_alby_static ppp-static ALBY233h.obs BRD4233h.rnx ALBY233h.sbs
-    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.25 "")
+    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.23 0.16 10 "")
 _pvs_ppp(pvs_alic_kin ppp-kine ALIC110f.obs BRD4110f.rnx ALIC110f.sbs
-    "-4052052.9320 4212835.9496 -2545104.3074" 3660 1.20 2.00 pvs_alic_das2sbs)
+    "-4052052.9320 4212835.9496 -2545104.3074" 3660 "" "" 9 pvs_alic_das2sbs)
 
 # PPP keeps its ambiguities while only the corrections are missing (#764): the
 # ALBY hour without the messages of 70 s, from 07:40:00 on. Each satellite is
