@@ -4224,6 +4224,11 @@ def selftest_terms():
 def selftest():
     """Check every SELFTEST row and the rows of item 9; return the process exit status."""
     failed = 0
+    # The rows are decided as on a feature branch: a bare `git push` is refused
+    # on main only, and the checkout this runs in may be main (CI on a push).
+    global current_branch
+    branch_of_checkout = current_branch
+    current_branch = lambda cwd: "feat/selftest"  # noqa: E731
     for command, expected in SELFTEST:
         got = check_command(command, terms=())
         decision = got[0] if got else None
@@ -4232,6 +4237,16 @@ def selftest():
         shown = repr(command)
         shown = shown if len(shown) < 300 else shown[:300] + f"... ({len(command)} characters)"
         print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {shown}")
+    current_branch = lambda cwd: "main"  # noqa: E731
+    on_main = (("git push", "deny"), ("git push \\", "deny"), ("git push origin HEAD", "deny"))
+    for command, expected in on_main:
+        got = check_command(command, terms=())
+        decision = got[0] if got else None
+        ok = decision == expected
+        failed += not ok
+        shown = f"{command!r} on main"
+        print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {shown}")
+    current_branch = branch_of_checkout
 
     def endless():
         # As a reading that does not end, inside a handler for bugs of the hook.
@@ -4267,7 +4282,7 @@ def selftest():
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} a part the term scan cannot place refuses the command")
     rows, bad = selftest_terms()
-    total = len(SELFTEST) + rows
+    total = len(SELFTEST) + len(on_main) + rows
     failed += bad
     print(f"{total - failed}/{total} passed")
     return 1 if failed else 0

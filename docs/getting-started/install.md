@@ -12,7 +12,7 @@ Every [GitHub Release](https://github.com/h-shiono/MRTKLIB/releases) since v0.7.
 They need glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8, Raspberry Pi OS Bullseye and later) and nothing else: the matrix library (OpenBLAS) is linked in.
 
 ```bash
-VER=v0.7.20
+VER=v0.7.21
 ARCH=x86_64            # or aarch64 (check with: uname -m)
 BASE=https://github.com/h-shiono/MRTKLIB/releases/download/$VER
 

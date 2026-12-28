@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(MRTKLIB VERSION 0.7.20 LANGUAGES C)
+project(MRTKLIB VERSION 0.7.21 LANGUAGES C)
 
 # ── Standalone or embedded (docs/guide/library.md) ───────────────────────────
 # MRTKLIB is the top-level project when it is configured on its own, and

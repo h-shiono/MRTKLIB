@@ -10,7 +10,7 @@ project(consumer LANGUAGES CXX)
 include(FetchContent)
 FetchContent_Declare(mrtklib
     GIT_REPOSITORY https://github.com/h-shiono/MRTKLIB.git
-    GIT_TAG        v0.7.20
+    GIT_TAG        v0.7.21
 )
 FetchContent_MakeAvailable(mrtklib)
 
