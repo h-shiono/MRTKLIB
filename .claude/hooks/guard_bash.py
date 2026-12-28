@@ -44,6 +44,14 @@ How far it reads. The hook has the text of the command and nothing else.
   front), between backquotes, or with a `$(` in its body that does not end
   there stops the command, whatever else it holds, and the marker does not
   change that.
+- Ends it cannot place. Inside double quotes it has to say where a `$(...)`
+  or a pair of backquotes ends, to read what stands behind as commands. An
+  end that is not there, and a quote inside a `${...}` that is itself in
+  double quotes (shells do not agree on what it quotes), stop the command
+  in the same way.
+- Time. The harness waits ten seconds for the hook and lets the command pass
+  when it has no answer. The hook stops a command it has not finished
+  reading after six.
 - The program. In each command it is the word behind env assignments, shell
   reserved words (`do`, `then`, `!`, `{`) and the wrapper words listed
   below (env, sudo, timeout, ...), with or without a path.
@@ -77,6 +85,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -192,6 +201,17 @@ REASON_HEREDOC = (
     "is to be expanded (`<<'EOF'`), the closing line on a line of its own, and a `$(...)` "
     f"in the body complete. `{ASK_MARKER}` does not help: a command that is not read could "
     "hold any of the others."
+)
+REASON_UNREAD = (
+    "The hook cannot tell where a part of this command ends ({what}), so it cannot tell "
+    "which of the words behind it are commands. Write that part more plainly, or run the "
+    f"commands one by one. `{ASK_MARKER}` does not help: a command that is not read could "
+    "hold any of the others."
+)
+REASON_SLOW = (
+    "The hook did not finish reading this command in the time it has, and a command it has "
+    "not read to the end could hold any of the others. Run a shorter command, or put the "
+    f"long text in a file. `{ASK_MARKER}` does not help."
 )
 ESCAPE_HINT = (
     f" If this is a false positive, or the user has agreed to this command, prefix it "
@@ -323,8 +343,27 @@ GIT_VALUE_OPTS = {
 }
 
 
+# Seconds the hook gives itself; the harness gives it ten (.claude/settings.json).
+HOOK_SECONDS = 6
+
+# A `<<` that is not part of a here-string.
+HEREDOC_MAYBE = re.compile(r"(?<!<)<<(?!<)")
+
+
 class Unreadable(Exception):
     """A here-document whose end, or what runs from it, the hook cannot tell."""
+
+
+class Unclosed(Unreadable):
+    """A quote, `${`, `$(` or backquote whose end the hook cannot tell."""
+
+
+class OutOfTime(BaseException):
+    """The hook is about to run into its time limit.
+
+    Not an Exception: no `except Exception` on the way may take it for a bug
+    of the hook and go on.
+    """
 
 
 def heredoc_delimiter(line, j):
@@ -571,6 +610,8 @@ def split_heredocs(text):
     # them. Past this much reading the hook stops the command: a timeout
     # would let it pass.
     budget = 4 * len(text) + 6000000
+    # The last line with a `<<` that may be an operator.
+    last = max((n for n, line in enumerate(source) if HEREDOC_MAYBE.search(line)), default=-1)
     for number, line in enumerate(source):
         if current is not None:
             strip_tabs, delimiter, quoted, lines, joined = current
@@ -585,15 +626,21 @@ def split_heredocs(text):
             if not quoted:
                 # In an unquoted body bash and zsh join a line that ends with
                 # a backslash to the next one before they look for the
-                # closing line; dash and ksh do not.
-                whole = (joined or "") + line
-                if odd_backslashes(line):
-                    joined = whole[:-1]
+                # closing line; dash and ksh do not. `joined` is the text
+                # joined so far, kept only while the closing line can still
+                # come out of it: past that it is False, so that a body of
+                # many continued lines is not copied once for each of them.
+                if joined is False:
+                    whole = None
                 else:
-                    if (
-                        joined is not None
-                        and (whole.lstrip("\t") if strip_tabs else whole) == delimiter
-                    ):
+                    whole = (joined or "") + line
+                    if strip_tabs:
+                        whole = whole.lstrip("\t")
+                if odd_backslashes(line):
+                    fits = whole is not None and delimiter.startswith(whole[:-1])
+                    joined = whole[:-1] if fits else False
+                else:
+                    if joined is not None and whole == delimiter:
                         raise Unreadable("a backslash joins two lines to its closing line")
                     joined = None
                 current = (strip_tabs, delimiter, quoted, lines, joined)
@@ -613,7 +660,7 @@ def split_heredocs(text):
         held = []
         stack = trial
         pending += ops
-        if unsure and re.search(r"(?<!<)<<(?!<)", "\n".join([whole, *source[number + 1 :]])):
+        if unsure and (last > number or HEREDOC_MAYBE.search(whole)):
             raise Unreadable(
                 "a quote inside a double-quoted `${...}`, or a `$[...]`, stands before its `<<`"
             )
@@ -625,7 +672,12 @@ def split_heredocs(text):
 
 
 def closing_backquote(text, start):
-    """Index of the backquote that closes the one in front of `start`, or len(text)."""
+    """Index of the backquote that closes the one in front of `start`.
+
+    This and the three functions below say where a part of a command ends, so
+    that what stands behind it is read as commands. None of them guesses: an
+    end that is not there, or that shells place differently, raises Unclosed.
+    """
     i = start
     while i < len(text):
         if text[i] == "\\":
@@ -634,12 +686,16 @@ def closing_backquote(text, start):
             return i
         else:
             i += 1
-    return len(text)
+    raise Unclosed("a backquote does not close")
 
 
-def backquoted_command(inner):
-    """The command between backquotes: an escaped backslash, backquote or `$` comes out plain."""
-    return re.sub(r"\\([\\`$])", r"\1", inner)
+def backquoted_command(inner, quoted=False):
+    """The command between backquotes: an escaped backslash, backquote or `$` comes out plain.
+
+    Between backquotes that stand in double quotes (`quoted`), an escaped
+    `"` does too.
+    """
+    return re.sub(r'\\([\\`$"])' if quoted else r"\\([\\`$])", r"\1", inner)
 
 
 def heredoc_commands(body):
@@ -658,17 +714,20 @@ def heredoc_commands(body):
         if text[i] == "\\":
             i += 2
         elif text.startswith("$(", i):
-            end = closing_paren(text, i + 2)
-            if end == len(text):
-                raise Unreadable("a `$(` in its body does not end there")
+            try:
+                end = closing_paren(text, i + 2)
+            except Unclosed as exc:
+                raise Unreadable(f"a `$(` in its body does not end there: {exc}") from None
             out.append(text[i : end + 1])
             i = end + 1
         elif text[i] == "`":
-            end = closing_backquote(text, i + 1)
-            if end == len(text):
-                raise Unreadable("a backquote in its body does not end there")
-            inner = backquoted_command(text[i + 1 : end])
-            if closing_paren(inner + "\n)", 0) != len(inner) + 1:
+            try:
+                end = closing_backquote(text, i + 1)
+                inner = backquoted_command(text[i + 1 : end])
+                whole = closing_paren(inner + "\n)", 0) == len(inner) + 1
+            except Unclosed as exc:
+                raise Unreadable(f"a backquote in its body does not end there: {exc}") from None
+            if not whole:
                 raise Unreadable("the command between backquotes in its body does not end there")
             out.append("$( " + inner + "\n)")
             i = end + 1
@@ -695,7 +754,7 @@ def strip_heredocs(text):
 
 
 def closing_quote(text, start):
-    """Index of the `"` that closes the one in front of `start`, or len(text)."""
+    """Index of the `"` that closes the one in front of `start`."""
     i = start
     n = len(text)
     while i < n:
@@ -707,19 +766,21 @@ def closing_quote(text, start):
         elif text.startswith("$(", i):
             i = closing_paren(text, i + 2) + 1
         elif text.startswith("${", i):
-            i = closing_brace(text, i + 2) + 1
+            i = closing_brace(text, i + 2, True) + 1
         elif ch == "`":
             i = closing_backquote(text, i + 1) + 1
         else:
             i += 1
-    return n
+    raise Unclosed('a `"` does not close')
 
 
-def closing_brace(text, start):
-    """Index of the `}` that closes the `${` in front of `start`, or len(text).
+def closing_brace(text, start, quoted):
+    """Index of the `}` that closes the `${` in front of `start`.
 
-    A quote inside `${...}` is read differently from shell to shell: the end
-    is then not found.
+    `quoted` says that the `${` stands in double quotes. A quote inside it
+    is then read differently from shell to shell (it quotes, or it is a
+    character like any other), so the hook does not say where the `}` is.
+    Outside double quotes it is an ordinary quote.
     """
     i = start
     n = len(text)
@@ -729,21 +790,34 @@ def closing_brace(text, start):
             i += 2
         elif ch == "}":
             return i
-        elif ch in "'\"":
-            return n
+        elif ch in "'\"" and quoted:
+            raise Unclosed("a quote stands inside a `${...}` that is in double quotes")
+        elif ch == "'":
+            if text[i - 1 : i] == "$" and i > start:
+                i += 1
+                while i < n and text[i] != "'":
+                    i += 2 if text[i] == "\\" else 1
+            else:
+                end = text.find("'", i + 1)
+                i = n if end < 0 else end
+            if i >= n:
+                raise Unclosed("a `'` does not close")
+            i += 1
+        elif ch == '"':
+            i = closing_quote(text, i + 1) + 1
         elif text.startswith("$(", i):
             i = closing_paren(text, i + 2) + 1
         elif text.startswith("${", i):
-            i = closing_brace(text, i + 2) + 1
+            i = closing_brace(text, i + 2, quoted) + 1
         elif ch == "`":
             i = closing_backquote(text, i + 1) + 1
         else:
             i += 1
-    return n
+    raise Unclosed("a `${` does not close")
 
 
 def closing_paren(text, start):
-    """Index of the `)` that closes the `(` in front of `start`, or len(text).
+    """Index of the `)` that closes the `(` in front of `start`.
 
     Read as the shell reads commands: a `)` in quotes, in a comment, between
     backquotes or in `${...}` does not count, and neither does the one that
@@ -778,6 +852,8 @@ def closing_paren(text, start):
             else:
                 end = text.find("'", i + 1)
                 i = n if end < 0 else end
+            if i >= n:
+                raise Unclosed("a `'` does not close")
             word_start = command = False
             i += 1
         elif ch == '"':
@@ -788,7 +864,7 @@ def closing_paren(text, start):
             i = closing_backquote(text, i + 1) + 1
         elif text.startswith("${", i):
             word_start = command = False
-            i = closing_brace(text, i + 2) + 1
+            i = closing_brace(text, i + 2, False) + 1
         elif ch == "(":
             depth += 1
             word_start = command = True
@@ -816,7 +892,7 @@ def closing_paren(text, start):
             command = command and word in COMMAND_STILL_STARTS
             word_start = False
             i = j
-    return n
+    raise Unclosed("a `$(` does not close")
 
 
 def logical_lines(text):
@@ -861,7 +937,7 @@ def logical_lines(text):
                 i = end + 1
             elif ch == "`":
                 end = closing_backquote(text, i + 1)
-                subs.append(backquoted_command(text[i + 1 : end]))
+                subs.append(backquoted_command(text[i + 1 : end], True))
                 cur.append("x")
                 i = end + 1
             else:
@@ -890,17 +966,20 @@ def logical_lines(text):
             word_start = False
             i = end + 1
         elif ch == "`":
-            end = closing_backquote(text, i + 1)
-            if end < len(text):
-                # Read it as `$(...)`: what an escaped backquote nests is then
-                # met as a backquote of its own. The rest of the text waits,
-                # so a comment in the command ends with it.
-                behind.append((text, end + 1))
-                text, i = "$(" + backquoted_command(text[i + 1 : end]) + "\n)", 0
-            else:
+            try:
+                end = closing_backquote(text, i + 1)
+            except Unclosed:
+                # No shell runs this line. What stands behind the backquote
+                # is read as commands all the same.
                 cur.append(" ; ")
                 word_start = True
                 i += 1
+                continue
+            # Read it as `$(...)`: what an escaped backquote nests is then
+            # met as a backquote of its own. The rest of the text waits,
+            # so a comment in the command ends with it.
+            behind.append((text, end + 1))
+            text, i = "$(" + backquoted_command(text[i + 1 : end]) + "\n)", 0
         else:
             if ch in "'\"":
                 quote = ch
@@ -1430,6 +1509,8 @@ def check_command(command, cwd=""):
     saved = []
     try:
         commands = expand_nested(simple_commands(command))
+    except Unclosed as exc:
+        return "deny", REASON_UNREAD.format(what=exc)
     except Unreadable as exc:
         return "deny", REASON_HEREDOC.format(what=exc)
     except RecursionError:
@@ -1880,6 +1961,29 @@ SELFTEST = [
     ("cat <<EOF\n\\`git reset --hard\\`\nEOF", None),
     ("echo `git rev-parse HEAD`; git status", None),
     ("echo `echo a # c`; git reset --hard", "deny"),
+    # where a `$(...)`, a `${...}` or a quote in double quotes ends: an end
+    # that is not there, or that shells place differently, stops the command
+    ('echo "$(git status "${v:+"x"}")"; git reset --hard', "deny"),
+    ('echo "$(git status ${v:+"x"})"; git reset --hard', "deny"),
+    ('x="$(git status "${v:-\\"}")"; git reset --hard', "deny"),
+    ('git status "$(git status ${v:-(})"; git reset --hard', "deny"),
+    ('git status "${w:-$(git status ${v:+"x"})}"; git reset --hard', "deny"),
+    ('git status "`git status \\"${v:-\'$(git reset --hard)\'}\\"`"', "deny"),
+    ('git status "$(git status "${v:+"x"}")"', "deny"),
+    ('echo "$(', "deny"),
+    ('echo "`', "deny"),
+    ('echo "$(echo "a)"', "deny"),
+    ('echo "$(git status ${m:+--short "$m"})"; git status', None),
+    ('echo "$(git log -1 --format="%s (%h)" ${n:+-n "$n"})"', None),
+    ('echo "$(echo "${v:-x}" \'a)b\' "c)d")"; git status', None),
+    ('x="${v:+"a b"}"; git status', None),
+    ('echo "$(echo "${v:-x}")"; git reset --hard', "deny"),
+    # a body of continued lines is read once, however long it is
+    ("cat <<EOF\nxE\\\nOF\nEOF\ngit reset --hard", "deny"),
+    ("cat <<EOF\nxE\\\nOF\nEOF\ngit status", None),
+    ("cat <<-EOF\n\t\\\n\tEOF\ngit status", "deny"),
+    ("cat <<EOF\n" + "a\\\n" * 20000 + "x\nEOF\ngit status", None),
+    ("cat <<EOF\n" + "a\\\n" * 20000 + "x\nEOF\ngit reset --hard", "deny"),
     # reading that grows with the square of the input is cut off as unreadable
     ("echo a \\\n" * 8000 + "b <<EOF\nx\nEOF", "deny"),
     ("echo a \\\n" * 300 + "b <<EOF\nx\nEOF", None),
@@ -1915,8 +2019,6 @@ SELFTEST = [
     ("if", None),
     ("then", None),
     ("exec -a", None),
-    ('echo "$(', None),
-    ('echo "`', None),
     ("echo 'a", None),
     ("git push \\", None),
     ("gh pr", None),
@@ -2183,22 +2285,70 @@ def selftest():
         shown = repr(command)
         shown = shown if len(shown) < 300 else shown[:300] + f"... ({len(command)} characters)"
         print(f"{'ok  ' if ok else 'FAIL'} {str(decision):5} (want {str(expected):5})  {shown}")
+
+    def endless():
+        # As a reading that does not end, inside a handler for bugs of the hook.
+        try:
+            while True:
+                pass
+        except Exception:  # noqa: BLE001
+            return None
+
+    checks = [
+        ("the time limit refuses a reading that does not end", limited(0.05, endless), "deny"),
+        ("the time limit leaves a reading that ends alone", limited(5, lambda: None), None),
+    ]
+    for what, got, expected in checks if hasattr(signal, "setitimer") else []:
+        ok = (got[0] if got else None) == expected and (not got or got[1] == REASON_SLOW)
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {what}")
     print(f"{len(SELFTEST) - failed}/{len(SELFTEST)} passed")
     return 1 if failed else 0
+
+
+def out_of_time(_signum, _frame):
+    """Signal handler: the time of the hook is up."""
+    raise OutOfTime
+
+
+def limited(seconds, work):
+    """What `work()` returns, or the refusal when it takes longer than `seconds`.
+
+    The harness waits ten seconds for the hook and lets the command pass
+    when no answer has come: a command that takes the hook that long to
+    read is refused before that.
+    """
+    timed = hasattr(signal, "setitimer")
+    try:
+        if timed:
+            signal.signal(signal.SIGALRM, out_of_time)
+            signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            return work()
+        finally:
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except OutOfTime:
+        return "deny", REASON_SLOW
+
+
+def decide():
+    """The decision for the event on stdin; None lets the command pass."""
+    try:
+        event = json.load(sys.stdin)
+        if event.get("tool_name") != "Bash":
+            return None
+        command = (event.get("tool_input") or {}).get("command") or ""
+        return check_command(command, event.get("cwd") or "")
+    except Exception:  # noqa: BLE001 - never block the shell on a bug in the guard
+        return None
 
 
 def main():
     """Hook entry point: read the event on stdin, print a decision if any."""
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
         return selftest()
-    try:
-        event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash":
-            return 0
-        command = (event.get("tool_input") or {}).get("command") or ""
-        result = check_command(command, event.get("cwd") or "")
-    except Exception:  # noqa: BLE001 - never block the shell on a bug in the guard
-        return 0
+    result = limited(HOOK_SECONDS, decide)
     if result:
         decision, reason = result
         json.dump(
