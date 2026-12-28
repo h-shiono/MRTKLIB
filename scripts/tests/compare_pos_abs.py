@@ -90,6 +90,8 @@ Options
     --ttff-v FLOAT      TTFF vertical bound in metres (default 0.50)
     --hold FLOAT        Seconds the TTFF / convergence criteria must hold (300)
     --skip-epochs INT   Skip N initial epochs (convergence transient)
+    --min-mean-ns FLOAT Require this mean satellite count (Fix/Float/PPP epochs)
+    --selftest          Judge --min-mean-ns on synthetic epochs, then exit
     --use-2d            Evaluate pass/fail on 2D horizontal error (default: 3D)
     --plot              Generate ENU error time-series plot
 
@@ -815,7 +817,51 @@ def _criterion(label, value_m, tolerance_m, ref_precision_m):
     return ok
 
 
+def mean_ns_ok(m, min_mean_ns):
+    """True if the mean satellite count over the Fix/Float/PPP epochs reaches the limit.
+
+    A run without such epochs fails: it has no satellite count to judge.
+    """
+    return m["n_precise"] > 0 and m["ns_mean"] >= min_mean_ns
+
+
+def selftest():
+    """Judge --min-mean-ns on synthetic epochs; return 0 if each case is judged right."""
+    lat, lon, h = 35.0, 139.0, 50.0
+    true_xyz = blh2xyz(lat, lon, h)
+
+    def rows(ns_list, q=6):
+        return [(lat, lon, h, q, ns, float(t)) for t, ns in enumerate(ns_list)]
+
+    cases = [
+        ("above the limit", rows([20] * 100), 0, True),
+        ("equal to the limit", rows([18] * 100), 0, True),
+        ("below the limit", rows([15] * 100), 0, False),
+        ("mean of mixed counts at the limit", rows([17, 19] * 50), 0, True),
+        ("mean of mixed counts below the limit", rows([17, 18] * 50), 0, False),
+        ("no Fix/Float/PPP epoch", rows([20] * 100, q=5), 0, False),
+        (
+            "Single epochs left out of the mean",
+            rows([20] * 100) + rows([4] * 100, q=5),
+            0,
+            True,
+        ),
+        ("low start counted", rows([5] * 20 + [20] * 80), 0, False),
+        ("low start skipped by --skip-epochs", rows([5] * 20 + [20] * 80), 20, True),
+    ]
+    nfail = 0
+    for name, case_rows, skip, expect in cases:
+        m = compute_abs_metrics(true_xyz, case_rows, skip)
+        if mean_ns_ok(m, 18.0) != expect:
+            print(f"SELFTEST FAIL: {name}")
+            nfail += 1
+    print(f"selftest: {len(cases) - nfail}/{len(cases)} cases judged right")
+    return 1 if nfail else 0
+
+
 def main():  # noqa: D103
+    if "--selftest" in sys.argv[1:]:
+        return selftest()
     p = argparse.ArgumentParser(
         description="Absolute accuracy check of RTKLIB .pos vs geodetic truth"
     )
@@ -854,6 +900,13 @@ def main():  # noqa: D103
         default=None,
         help="Require at least this many evaluated epochs (after --skip-epochs): "
         "the percentiles alone pass on a run that stopped early",
+    )
+    p.add_argument(
+        "--min-mean-ns",
+        type=float,
+        default=None,
+        help="Require a mean satellite count of at least this over the Fix/Float/PPP "
+        "epochs: a constellation that silently drops out can still meet the tolerance",
     )
     p.add_argument(
         "--min-fix-rate",
@@ -1078,6 +1131,13 @@ def main():  # noqa: D103
         rel = ">=" if ok_n else "<"
         print(f"{tag} [epochs]: {m['n']} {rel} min {args.min_epochs}")
         passed = passed and ok_n
+
+    if args.min_mean_ns is not None:
+        ok_ns = mean_ns_ok(m, args.min_mean_ns)
+        tag = "PASS" if ok_ns else "FAIL"
+        rel = ">=" if ok_ns else "<"
+        print(f"{tag} [satellites]: mean {m['ns_mean']:.2f} {rel} min {args.min_mean_ns:.2f}")
+        passed = passed and ok_ns
 
     print()
     print("RESULT: PASS" if passed else "RESULT: FAIL")

@@ -306,69 +306,283 @@ extern int solve(const char* tr, const double* A, const double* Y, int n, int m,
 
 #else /* without LAPACK/BLAS or MKL */
 
+#define MRTK_MAT_STACK_N 32
+#define MRTK_MAT_STACK_NN (MRTK_MAT_STACK_N * MRTK_MAT_STACK_N)
+
+/* 4x4 register-blocked C = alpha * A * B + beta * C ("NN") ------------------*/
+static void matmul_nn(int n, int k, int m, double alpha, const double* A, const double* B, double beta, double* C) {
+    int i, j, x, l;
+
+    for (i = 0; i + 4 <= n; i += 4) {
+        for (j = 0; j + 4 <= k; j += 4) {
+            double d0[4] = {0.0, 0.0, 0.0, 0.0};
+            double d1[4] = {0.0, 0.0, 0.0, 0.0};
+            double d2[4] = {0.0, 0.0, 0.0, 0.0};
+            double d3[4] = {0.0, 0.0, 0.0, 0.0};
+            const double* b0 = B + j * m;
+            const double* b1 = B + (j + 1) * m;
+            const double* b2 = B + (j + 2) * m;
+            const double* b3 = B + (j + 3) * m;
+            for (x = 0; x < m; x++) {
+                const double* a4 = A + x * n + i;
+                double bv0 = b0[x], bv1 = b1[x], bv2 = b2[x], bv3 = b3[x];
+                for (l = 0; l < 4; l++) {
+                    d0[l] += a4[l] * bv0;
+                    d1[l] += a4[l] * bv1;
+                    d2[l] += a4[l] * bv2;
+                    d3[l] += a4[l] * bv3;
+                }
+            }
+            double* c0 = C + j * n + i;
+            double* c1 = C + (j + 1) * n + i;
+            double* c2 = C + (j + 2) * n + i;
+            double* c3 = C + (j + 3) * n + i;
+            if (beta == 0.0) {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l];
+                    c1[l] = alpha * d1[l];
+                    c2[l] = alpha * d2[l];
+                    c3[l] = alpha * d3[l];
+                }
+            } else {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l] + beta * c0[l];
+                    c1[l] = alpha * d1[l] + beta * c1[l];
+                    c2[l] = alpha * d2[l] + beta * c2[l];
+                    c3[l] = alpha * d3[l] + beta * c3[l];
+                }
+            }
+        }
+        for (; j < k; j++) {
+            double d0[4] = {0.0, 0.0, 0.0, 0.0};
+            const double* b0 = B + j * m;
+            for (x = 0; x < m; x++) {
+                const double* a4 = A + x * n + i;
+                double bv = b0[x];
+                for (l = 0; l < 4; l++) {
+                    d0[l] += a4[l] * bv;
+                }
+            }
+            double* c0 = C + j * n + i;
+            if (beta == 0.0) {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l];
+                }
+            } else {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l] + beta * c0[l];
+                }
+            }
+        }
+    }
+    for (; i < n; i++) {
+        for (j = 0; j < k; j++) {
+            double d = 0.0;
+            const double* b0 = B + j * m;
+            for (x = 0; x < m; x++) {
+                d += A[i + x * n] * b0[x];
+            }
+            if (beta == 0.0) {
+                C[i + j * n] = alpha * d;
+            } else {
+                C[i + j * n] = alpha * d + beta * C[i + j * n];
+            }
+        }
+    }
+}
+/* 4x4 register-blocked C = alpha * A * B' + beta * C ("NT") -----------------*/
+static void matmul_nt(int n, int k, int m, double alpha, const double* A, const double* B, double beta, double* C) {
+    int i, j, x, l;
+
+    for (i = 0; i + 4 <= n; i += 4) {
+        for (j = 0; j + 4 <= k; j += 4) {
+            double d0[4] = {0.0, 0.0, 0.0, 0.0};
+            double d1[4] = {0.0, 0.0, 0.0, 0.0};
+            double d2[4] = {0.0, 0.0, 0.0, 0.0};
+            double d3[4] = {0.0, 0.0, 0.0, 0.0};
+            for (x = 0; x < m; x++) {
+                const double* a4 = A + x * n + i;
+                const double* b4 = B + x * k + j;
+                double bv0 = b4[0], bv1 = b4[1], bv2 = b4[2], bv3 = b4[3];
+                for (l = 0; l < 4; l++) {
+                    d0[l] += a4[l] * bv0;
+                    d1[l] += a4[l] * bv1;
+                    d2[l] += a4[l] * bv2;
+                    d3[l] += a4[l] * bv3;
+                }
+            }
+            double* c0 = C + j * n + i;
+            double* c1 = C + (j + 1) * n + i;
+            double* c2 = C + (j + 2) * n + i;
+            double* c3 = C + (j + 3) * n + i;
+            if (beta == 0.0) {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l];
+                    c1[l] = alpha * d1[l];
+                    c2[l] = alpha * d2[l];
+                    c3[l] = alpha * d3[l];
+                }
+            } else {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l] + beta * c0[l];
+                    c1[l] = alpha * d1[l] + beta * c1[l];
+                    c2[l] = alpha * d2[l] + beta * c2[l];
+                    c3[l] = alpha * d3[l] + beta * c3[l];
+                }
+            }
+        }
+        for (; j < k; j++) {
+            double d0[4] = {0.0, 0.0, 0.0, 0.0};
+            for (x = 0; x < m; x++) {
+                const double* a4 = A + x * n + i;
+                double bv = B[j + x * k];
+                for (l = 0; l < 4; l++) {
+                    d0[l] += a4[l] * bv;
+                }
+            }
+            double* c0 = C + j * n + i;
+            if (beta == 0.0) {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l];
+                }
+            } else {
+                for (l = 0; l < 4; l++) {
+                    c0[l] = alpha * d0[l] + beta * c0[l];
+                }
+            }
+        }
+    }
+    for (; i < n; i++) {
+        for (j = 0; j < k; j++) {
+            double d = 0.0;
+            for (x = 0; x < m; x++) {
+                d += A[i + x * n] * B[j + x * k];
+            }
+            if (beta == 0.0) {
+                C[i + j * n] = alpha * d;
+            } else {
+                C[i + j * n] = alpha * d + beta * C[i + j * n];
+            }
+        }
+    }
+}
 /* multiply matrix -----------------------------------------------------------*/
 extern void matmul(const char* tr, int n, int k, int m, double alpha, const double* A, const double* B, double beta,
                    double* C) {
-    double d;
     int i, j, x, f;
 
+    if (n <= 0 || k <= 0 || m <= 0) {
+        return;
+    }
     if (tr[0] == 'N') {
         f = tr[1] == 'N' ? 1 : 2;
     } else {
         f = tr[1] == 'N' ? 3 : 4;
     }
 
-    for (i = 0; i < n; i++)
-        for (j = 0; j < k; j++) {
-            d = 0.0;
-            switch (f) {
-                case 1:
-                    for (x = 0; x < m; x++) d += A[i + x * n] * B[x + j * m];
-                    break;
-                case 2:
-                    for (x = 0; x < m; x++) d += A[i + x * n] * B[j + x * k];
-                    break;
-                case 3:
-                    for (x = 0; x < m; x++) d += A[x + i * m] * B[x + j * m];
-                    break;
-                case 4:
-                    for (x = 0; x < m; x++) d += A[x + i * m] * B[j + x * k];
-                    break;
+    if (f == 1) {
+        matmul_nn(n, k, m, alpha, A, B, beta, C);
+        return;
+    }
+    if (f == 2) {
+        matmul_nt(n, k, m, alpha, A, B, beta, C);
+        return;
+    }
+    if (k < 4) {
+        for (i = 0; i < n; i++) {
+            const double* a_col = A + i * m;
+            for (j = 0; j < k; j++) {
+                double d = 0.0;
+                if (f == 3) {
+                    const double* b_col = B + j * m;
+                    for (x = 0; x < m; x++) {
+                        d += a_col[x] * b_col[x];
+                    }
+                } else {
+                    for (x = 0; x < m; x++) {
+                        d += a_col[x] * B[j + x * k];
+                    }
+                }
+                if (beta == 0.0) {
+                    C[i + j * n] = alpha * d;
+                } else {
+                    C[i + j * n] = alpha * d + beta * C[i + j * n];
+                }
             }
-            if (beta == 0.0)
-                C[i + j * n] = alpha * d;
-            else
-                C[i + j * n] = alpha * d + beta * C[i + j * n];
         }
+        return;
+    }
+    {
+        double at_stack[MRTK_MAT_STACK_NN];
+        double* at = (n * m <= MRTK_MAT_STACK_NN) ? at_stack : mat(n, m);
+        for (i = 0; i < n; i++) {
+            const double* a_col = A + i * m;
+            for (x = 0; x < m; x++) {
+                at[i + x * n] = a_col[x];
+            }
+        }
+        if (f == 3) {
+            matmul_nn(n, k, m, alpha, at, B, beta, C);
+        } else {
+            matmul_nt(n, k, m, alpha, at, B, beta, C);
+        }
+        if (at != at_stack) {
+            free(at);
+        }
+    }
 }
-/* LU decomposition ----------------------------------------------------------*/
-static int ludcmp(double* A, int n, int* indx, double* d) {
-    double big, s, tmp, *vv = mat(n, 1);
-    int i, imax = 0, j, k;
+/* LU decomposition with caller-provided scaling buffer ----------------------*/
+static int ludcmp_buf(double* A, int n, int* indx, double* d, double* vv) {
+    double big, s, tmp;
+    int i, imax = 0, j, k, l;
 
     *d = 1.0;
     for (i = 0; i < n; i++) {
         big = 0.0;
-        for (j = 0; j < n; j++)
-            if ((tmp = fabs(A[i + j * n])) > big) big = tmp;
-        if (big > 0.0)
+        for (j = 0; j < n; j++) {
+            if ((tmp = fabs(A[i + j * n])) > big) {
+                big = tmp;
+            }
+        }
+        if (big > 0.0) {
             vv[i] = 1.0 / big;
-        else {
-            free(vv);
+        } else {
             return -1;
         }
     }
     for (j = 0; j < n; j++) {
+        double* aj = A + j * n;
         for (i = 0; i < j; i++) {
-            s = A[i + j * n];
-            for (k = 0; k < i; k++) s -= A[i + k * n] * A[k + j * n];
-            A[i + j * n] = s;
+            s = aj[i];
+            for (k = 0; k < i; k++) {
+                s -= A[i + k * n] * aj[k];
+            }
+            aj[i] = s;
         }
         big = 0.0;
-        for (i = j; i < n; i++) {
-            s = A[i + j * n];
-            for (k = 0; k < j; k++) s -= A[i + k * n] * A[k + j * n];
-            A[i + j * n] = s;
+        for (i = j; i + 4 <= n; i += 4) {
+            double s4[4] = {aj[i], aj[i + 1], aj[i + 2], aj[i + 3]};
+            for (k = 0; k < j; k++) {
+                double akj = aj[k];
+                const double* ak = A + k * n + i;
+                for (l = 0; l < 4; l++) {
+                    s4[l] -= ak[l] * akj;
+                }
+            }
+            for (l = 0; l < 4; l++) {
+                aj[i + l] = s4[l];
+                if ((tmp = vv[i + l] * fabs(s4[l])) >= big) {
+                    big = tmp;
+                    imax = i + l;
+                }
+            }
+        }
+        for (; i < n; i++) {
+            s = aj[i];
+            for (k = 0; k < j; k++) {
+                s -= A[i + k * n] * aj[k];
+            }
+            aj[i] = s;
             if ((tmp = vv[i] * fabs(s)) >= big) {
                 big = tmp;
                 imax = i;
@@ -384,17 +598,62 @@ static int ludcmp(double* A, int n, int* indx, double* d) {
             vv[imax] = vv[j];
         }
         indx[j] = imax;
-        if (A[j + j * n] == 0.0) {
-            free(vv);
+        if (aj[j] == 0.0) {
             return -1;
         }
         if (j != n - 1) {
-            tmp = 1.0 / A[j + j * n];
-            for (i = j + 1; i < n; i++) A[i + j * n] *= tmp;
+            tmp = 1.0 / aj[j];
+            for (i = j + 1; i < n; i++) {
+                aj[i] *= tmp;
+            }
         }
     }
-    free(vv);
     return 0;
+}
+/* 4-column simultaneous LU back-substitution --------------------------------*/
+static void lubksb_x4(const double* restrict A, int n, const int* restrict indx, double* restrict rhs) {
+    int i, ii = -1, ip, j, l;
+
+    for (i = 0; i < n; i++) {
+        ip = indx[i];
+        double* rip = rhs + 4 * ip;
+        double* ri = rhs + 4 * i;
+        double s[4] = {rip[0], rip[1], rip[2], rip[3]};
+        rip[0] = ri[0];
+        rip[1] = ri[1];
+        rip[2] = ri[2];
+        rip[3] = ri[3];
+        if (ii >= 0) {
+            for (j = ii; j < i; j++) {
+                double aij = A[i + j * n];
+                const double* rj = rhs + 4 * j;
+                for (l = 0; l < 4; l++) {
+                    s[l] -= aij * rj[l];
+                }
+            }
+        } else if (s[0] != 0.0 || s[1] != 0.0 || s[2] != 0.0 || s[3] != 0.0) {
+            ii = i;
+        }
+        ri[0] = s[0];
+        ri[1] = s[1];
+        ri[2] = s[2];
+        ri[3] = s[3];
+    }
+    for (i = n - 1; i >= 0; i--) {
+        double* ri = rhs + 4 * i;
+        double s[4] = {ri[0], ri[1], ri[2], ri[3]};
+        for (j = i + 1; j < n; j++) {
+            double aij = A[i + j * n];
+            const double* rj = rhs + 4 * j;
+            for (l = 0; l < 4; l++) {
+                s[l] -= aij * rj[l];
+            }
+        }
+        double diag = A[i + i * n];
+        for (l = 0; l < 4; l++) {
+            ri[l] = s[l] / diag;
+        }
+    }
 }
 /* LU back-substitution ------------------------------------------------------*/
 static void lubksb(const double* A, int n, const int* indx, double* b) {
@@ -405,52 +664,110 @@ static void lubksb(const double* A, int n, const int* indx, double* b) {
         ip = indx[i];
         s = b[ip];
         b[ip] = b[i];
-        if (ii >= 0)
-            for (j = ii; j < i; j++) s -= A[i + j * n] * b[j];
-        else if (s)
+        if (ii >= 0) {
+            for (j = ii; j < i; j++) {
+                s -= A[i + j * n] * b[j];
+            }
+        } else if (s) {
             ii = i;
+        }
         b[i] = s;
     }
     for (i = n - 1; i >= 0; i--) {
         s = b[i];
-        for (j = i + 1; j < n; j++) s -= A[i + j * n] * b[j];
+        for (j = i + 1; j < n; j++) {
+            s -= A[i + j * n] * b[j];
+        }
         b[i] = s / A[i + i * n];
     }
 }
 /* inverse of matrix ---------------------------------------------------------*/
 extern int matinv(double* A, int n) {
-    double d, *B;
-    int i, j, *indx;
+    double d;
+    double B_stack[MRTK_MAT_STACK_NN], vv_stack[MRTK_MAT_STACK_N], rhs_stack[4 * MRTK_MAT_STACK_N];
+    int indx_stack[MRTK_MAT_STACK_N];
+    double *B, *vv, *rhs;
+    int *indx, i, j;
 
-    indx = imat(n, 1);
-    B = mat(n, n);
+    if (n <= 0) {
+        return 0;
+    }
+    if (n <= MRTK_MAT_STACK_N) {
+        B = B_stack;
+        vv = vv_stack;
+        rhs = rhs_stack;
+        indx = indx_stack;
+    } else {
+        indx = imat(n, 1);
+        B = mat(n, n);
+        vv = mat(n, 1);
+        rhs = mat(4 * n, 1);
+    }
     matcpy(B, A, n, n);
-    if (ludcmp(B, n, indx, &d)) {
-        free(indx);
-        free(B);
+    if (ludcmp_buf(B, n, indx, &d, vv)) {
+        if (n > MRTK_MAT_STACK_N) {
+            free(indx);
+            free(B);
+            free(vv);
+            free(rhs);
+        }
         return -1;
     }
-    for (j = 0; j < n; j++) {
-        for (i = 0; i < n; i++) A[i + j * n] = 0.0;
-        A[j + j * n] = 1.0;
-        lubksb(B, n, indx, A + j * n);
+    for (j = 0; j + 4 <= n; j += 4) {
+        double* c0 = A + j * n;
+        double* c1 = A + (j + 1) * n;
+        double* c2 = A + (j + 2) * n;
+        double* c3 = A + (j + 3) * n;
+        memset(rhs, 0, sizeof(double) * 4 * (size_t)n);
+        rhs[4 * j] = 1.0;
+        rhs[4 * (j + 1) + 1] = 1.0;
+        rhs[4 * (j + 2) + 2] = 1.0;
+        rhs[4 * (j + 3) + 3] = 1.0;
+        lubksb_x4(B, n, indx, rhs);
+        for (i = 0; i < n; i++) {
+            c0[i] = rhs[4 * i];
+            c1[i] = rhs[4 * i + 1];
+            c2[i] = rhs[4 * i + 2];
+            c3[i] = rhs[4 * i + 3];
+        }
     }
-    free(indx);
-    free(B);
+    for (; j < n; j++) {
+        double* col = A + j * n;
+        for (i = 0; i < n; i++) {
+            col[i] = 0.0;
+        }
+        col[j] = 1.0;
+        lubksb(B, n, indx, col);
+    }
+    if (n > MRTK_MAT_STACK_N) {
+        free(indx);
+        free(B);
+        free(vv);
+        free(rhs);
+    }
     return 0;
 }
 /* solve linear equation -----------------------------------------------------*/
 extern int solve(const char* tr, const double* A, const double* Y, int n, int m, double* X) {
-    double* B = mat(n, n);
+    double B_stack[MRTK_MAT_STACK_NN];
+    double* B = (n <= MRTK_MAT_STACK_N) ? B_stack : mat(n, n);
     int info;
 
     matcpy(B, A, n, n);
-    if (!(info = matinv(B, n))) matmul(tr[0] == 'N' ? "NN" : "TN", n, m, n, 1.0, B, Y, 0.0, X);
-    free(B);
+    if (!(info = matinv(B, n))) {
+        matmul(tr[0] == 'N' ? "NN" : "TN", n, m, n, 1.0, B, Y, 0.0, X);
+    }
+    if (B != B_stack) {
+        free(B);
+    }
     return info;
 }
 #endif
 /* end of matrix routines ----------------------------------------------------*/
+
+#ifndef MRTK_MAT_STACK_N
+#define MRTK_MAT_STACK_N 32
+#endif
 
 /*============================================================================
  * Estimation Algorithms
@@ -468,19 +785,22 @@ extern int solve(const char* tr, const double* A, const double* Y, int n, int m,
  *          matirix stored by column-major order (fortran convention)
  *-----------------------------------------------------------------------------*/
 extern int lsq(const double* A, const double* y, int n, int m, double* x, double* Q) {
+    double Ay_stack[MRTK_MAT_STACK_N];
     double* Ay;
     int info;
 
     if (m < n) {
         return -1;
     }
-    Ay = mat(n, 1);
+    Ay = (n <= MRTK_MAT_STACK_N) ? Ay_stack : mat(n, 1);
     matmul("NN", n, 1, m, 1.0, A, y, 0.0, Ay); /* Ay=A*y */
     matmul("NT", n, n, m, 1.0, A, A, 0.0, Q);  /* Q=A*A' */
     if (!(info = matinv(Q, n))) {
         matmul("NN", n, 1, n, 1.0, Q, Ay, 0.0, x); /* x=Q^-1*Ay */
     }
-    free(Ay);
+    if (Ay != Ay_stack) {
+        free(Ay);
+    }
     return info;
 }
 /* kalman filter ---------------------------------------------------------------

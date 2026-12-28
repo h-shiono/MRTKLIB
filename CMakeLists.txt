@@ -1,5 +1,55 @@
 cmake_minimum_required(VERSION 3.15)
-project(MRTKLIB VERSION 0.7.20 LANGUAGES C)
+project(MRTKLIB VERSION 0.7.21 LANGUAGES C)
+
+# ── Standalone or embedded (docs/guide/library.md) ───────────────────────────
+# MRTKLIB is the top-level project when it is configured on its own, and
+# embedded when another project brings it in with add_subdirectory() or
+# FetchContent. PROJECT_IS_TOP_LEVEL needs CMake 3.21; this is the 3.15 form.
+# Embedded, only the library is built by default: no applications, tests,
+# documentation or install rules, and no external BLAS/LAPACK.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(MRTK_IS_TOP_LEVEL ON)
+else()
+    set(MRTK_IS_TOP_LEVEL OFF)
+endif()
+option(MRTK_BUILD_APPS "Build the mrtk command-line application" ${MRTK_IS_TOP_LEVEL})
+if(MRTK_IS_TOP_LEVEL AND MRTK_BUILD_APPS)
+    set(_mrtk_tests_default ON)
+else()
+    set(_mrtk_tests_default OFF)
+endif()
+option(MRTK_BUILD_TESTS "Build and register the MRTKLIB test suite (needs MRTK_BUILD_APPS)"
+    ${_mrtk_tests_default})
+unset(_mrtk_tests_default)
+option(MRTK_BUILD_SIM "Build the observation simulator `mrtk sim` into the mrtk application" ON)
+option(MRTK_BUILD_DOCS "Define the mrtk_doc (Doxygen) target when Doxygen is found"
+    ${MRTK_IS_TOP_LEVEL})
+option(MRTK_BUILD_UTILS "Build the utility tools under util/" OFF)
+option(MRTK_INSTALL "Generate the MRTKLIB install rules" ${MRTK_IS_TOP_LEVEL})
+option(MRTK_USE_LAPACK "Use an external BLAS/LAPACK for the matrix operations (OFF: internal)"
+    ${MRTK_IS_TOP_LEVEL})
+option(MRTK_DETERMINISTIC_BLAS
+    "Pin BLAS to single-threaded OpenBLAS for bit-reproducible results" OFF)
+# The test suite runs $<TARGET_FILE:mrtk> and its paths assume the source and
+# build trees of a standalone configuration.
+if(MRTK_BUILD_TESTS AND NOT MRTK_IS_TOP_LEVEL)
+    message(FATAL_ERROR
+        "MRTK_BUILD_TESTS=ON is supported only when MRTKLIB is the top-level "
+        "project. To run the MRTKLIB tests, configure MRTKLIB on its own:\n"
+        "  cmake --preset default   (in the MRTKLIB source tree)\n"
+        "  cmake --build build\n"
+        "  ctest --test-dir build --output-on-failure")
+endif()
+if(MRTK_BUILD_TESTS AND NOT MRTK_BUILD_APPS)
+    message(FATAL_ERROR
+        "MRTK_BUILD_TESTS=ON needs MRTK_BUILD_APPS=ON: the tests run the mrtk application.")
+endif()
+if(MRTK_DETERMINISTIC_BLAS AND NOT MRTK_USE_LAPACK)
+    message(FATAL_ERROR
+        "MRTK_DETERMINISTIC_BLAS=ON pins the external OpenBLAS, but MRTK_USE_LAPACK=OFF "
+        "selects the internal matrix operations. Set MRTK_USE_LAPACK=ON, or leave "
+        "MRTK_DETERMINISTIC_BLAS OFF.")
+endif()
 
 # ── Version header generation ─────────────────────────────────────────────────
 set(MRTKLIB_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
@@ -7,21 +57,23 @@ set(MRTKLIB_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(MRTKLIB_VERSION_PATCH ${PROJECT_VERSION_PATCH})
 set(MRTKLIB_VERSION_STRING ${PROJECT_VERSION})
 configure_file(
-    ${CMAKE_SOURCE_DIR}/include/mrtklib/mrtk_version.h.in
-    ${CMAKE_BINARY_DIR}/include/mrtklib/mrtk_version.h
+    ${PROJECT_SOURCE_DIR}/include/mrtklib/mrtk_version.h.in
+    ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_version.h
     @ONLY
 )
 
 # ── Build-time git hash for `mrtk --version` (#120) ──────────────────────────
-# Regenerates ${CMAKE_BINARY_DIR}/generated/mrtk_git_version.c on every build.
+# Regenerates ${PROJECT_BINARY_DIR}/generated/mrtk_git_version.c on every build.
 # The script only rewrites the file when the resolved hash changes, so a
-# no-op build does not recompile unrelated translation units.
-set(MRTK_GIT_VERSION_C ${CMAKE_BINARY_DIR}/generated/mrtk_git_version.c)
+# no-op build does not recompile unrelated translation units. It reads the
+# git checkout of MRTKLIB itself: an embedded copy without its own .git
+# reports "unknown", never the hash of the enclosing project.
+set(MRTK_GIT_VERSION_C ${PROJECT_BINARY_DIR}/generated/mrtk_git_version.c)
 add_custom_target(mrtk_git_version_gen ALL
     COMMAND ${CMAKE_COMMAND}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
-        -DBINARY_DIR=${CMAKE_BINARY_DIR}
-        -P ${CMAKE_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DBINARY_DIR=${PROJECT_BINARY_DIR}
+        -P ${PROJECT_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
     BYPRODUCTS ${MRTK_GIT_VERSION_C}
     COMMENT "Refreshing mrtk git version metadata"
     VERBATIM
@@ -30,9 +82,9 @@ add_custom_target(mrtk_git_version_gen ALL
 # compile; subsequent builds get refreshed by the custom target above.
 execute_process(
     COMMAND ${CMAKE_COMMAND}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
-        -DBINARY_DIR=${CMAKE_BINARY_DIR}
-        -P ${CMAKE_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DBINARY_DIR=${PROJECT_BINARY_DIR}
+        -P ${PROJECT_SOURCE_DIR}/cmake/GenerateGitVersion.cmake
 )
 
 # Expose POSIX/BSD APIs hidden by -ansi (matches makefile platform detection)
@@ -64,6 +116,11 @@ add_library(mrtklib STATIC
     src/core/mrtk_sys.c
     src/core/mrtk_trace.c
     src/core/mrtk_cli.c
+    # Defaults of the progress callbacks, one per object file so that a
+    # program can replace any of them alone (mrtk_const.h).
+    src/core/mrtk_cb_showmsg.c
+    src/core/mrtk_cb_settspan.c
+    src/core/mrtk_cb_settime.c
     # ── models/ (物理・環境モデル) ─────────────────────────────────────────────
     src/models/mrtk_atmos.c
     src/models/mrtk_astro.c
@@ -109,6 +166,7 @@ add_library(mrtklib STATIC
     src/madoca/mrtk_madoca_local_comb.c
     # ── has/ (Galileo HAS処理) ─────────────────────────────────────────────────
     src/has/mrtk_has.c
+    src/has/mrtk_has_bnc.c
     src/has/mrtk_has_rs.c
     # ── b2b/ (BeiDou PPP-B2b処理) ──────────────────────────────────────────────
     src/b2b/mrtk_b2b.c
@@ -139,25 +197,61 @@ add_library(mrtklib STATIC
     # Generated at every build by mrtk_git_version_gen (see top of file).
     ${MRTK_GIT_VERSION_C}
 )
+add_library(mrtklib::mrtklib ALIAS mrtklib)
 add_dependencies(mrtklib mrtk_git_version_gen)
 set_source_files_properties(${MRTK_GIT_VERSION_C} PROPERTIES GENERATED TRUE)
-target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
+# The installed include directory comes from install(TARGETS ... INCLUDES).
+target_include_directories(mrtklib PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
 # Coverage builds: atomic gcov counters for the code that tests run on several
-# threads. utest_geoid_threads calls geoidh() from four threads; with plain
-# counters concurrent increments are lost and gcovr fails on the negative
-# counts GCC derives from them. Atomic counters for every file made the test
-# run 6.5 times slower (466 s to over 3000 s, CLAS VRS-RTK timeouts), so they
-# are limited to these files. Add a file here when a test runs it on threads.
+# threads. utest_geoid_threads calls geoidh() from four threads,
+# utest_trace_sink traces from several threads, and the server and stream code
+# runs on the server and console threads of the rtkrcv_console* and
+# rtkrcv_status_rtcm tests; with plain counters concurrent increments are lost
+# and gcovr fails on the negative counts GCC derives from them. Atomic counters
+# for every file made the test run 6.5 times slower (466 s to over 3000 s, CLAS
+# VRS-RTK timeouts), so they are limited to these files. Add a file here when a
+# test runs it on threads.
+# The files of `mrtk run` have their own list after the mrtk target: an entry
+# here would be lost when that section sets their COMPILE_OPTIONS.
 if(CMAKE_C_FLAGS MATCHES "--coverage")
-    set_source_files_properties(src/models/mrtk_geoid.c
+    set_source_files_properties(src/models/mrtk_geoid.c src/core/mrtk_trace.c
+        src/stream/mrtk_rtksvr.c src/stream/mrtk_stream.c
         PROPERTIES COMPILE_OPTIONS -fprofile-update=atomic)
 endif()
-target_compile_definitions(mrtklib PUBLIC
-    ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=5 NEXOBS=5 TRACE
+# Macros that change the layout of the public structs. They are PUBLIC, so a
+# program linking mrtklib compiles with the same values. MRTK_USE_BUILD_CONFIG
+# makes mrtk_foundation.h include the generated mrtk_build_config.h and stop
+# the compilation with #error when a program has defined one of them to a
+# value the library was not built with. A compiler run outside CMake does not
+# define it and is not checked, as before. The library compiles with the
+# check on too, so these values and the definitions below cannot drift apart.
+set(MRTK_NFREQ 5)
+set(MRTK_NEXOBS 5)
+# The header default (mrtk_foundation.h); MRTKLIB does not define MAXOBS.
+set(MRTK_MAXOBS 96)
+# 1: the system is enabled (ENA* defined below), 0: not.
+set(MRTK_ENAGLO 1)
+set(MRTK_ENAGAL 1)
+set(MRTK_ENAQZS 1)
+set(MRTK_ENACMP 1)
+set(MRTK_ENAIRN 1)
+set(MRTK_ENALEO 0)
+configure_file(
+    ${PROJECT_SOURCE_DIR}/include/mrtklib/mrtk_build_config.h.in
+    ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_build_config.h
+    @ONLY
 )
+target_compile_definitions(mrtklib PUBLIC
+    ENAGLO ENAGAL ENAQZS ENACMP ENAIRN NFREQ=${MRTK_NFREQ} NEXOBS=${MRTK_NEXOBS} MRTK_USE_BUILD_CONFIG=1
+)
+# Trace output to a file (mrtk_trace.c). Only the library tests it, so it is
+# not passed on to the programs that link the library.
+target_compile_definitions(mrtklib PRIVATE TRACE)
 # Server sockets (tcpsvr/udpsvr in mrtk_stream.c) set SO_REUSEADDR so a
 # restarted relay/run can rebind while an old connection is in FIN-WAIT-2
 # (#367). The #ifdef is in the library, so the define must be on mrtklib.
@@ -172,84 +266,123 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(mrtklib PUBLIC Threads::Threads)
 
-# ── System LAPACK/BLAS integration for fast matrix operations ────────────────
-# Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
-if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
-    if(DEFINED BLA_SIZEOF_INTEGER AND NOT "${BLA_SIZEOF_INTEGER}" STREQUAL "4")
-        message(FATAL_ERROR
-            "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface). "
-            "Set -DBLA_SIZEOF_INTEGER=4 or unset it.")
-    endif()
-    set(BLA_SIZEOF_INTEGER 4 CACHE STRING
-        "BLAS/LAPACK integer size (MRTKLIB requires 4)")
-endif()
-
-# Opt-in reproducible-numerics build: pin the BLAS provider to single-threaded
-# OpenBLAS so every run is bit-identical. The default (this option OFF) uses
-# whatever LAPACK CMake finds (Accelerate on macOS, system LAPACK on Linux),
-# which is faster but whose threaded reductions are not run-to-run reproducible.
-# Needed for stable benchmarking/regression of AR-margin (storm-day) cases.
-option(MRTK_DETERMINISTIC_BLAS
-    "Pin BLAS to single-threaded OpenBLAS for bit-reproducible results" OFF)
-if(MRTK_DETERMINISTIC_BLAS)
-    set(BLA_VENDOR OpenBLAS)
-    message(STATUS "MRTK_DETERMINISTIC_BLAS=ON: pinning BLAS provider to OpenBLAS (single-threaded).")
-endif()
-
-find_package(LAPACK)
-if(LAPACK_FOUND)
-    target_compile_definitions(mrtklib PRIVATE LAPACK)
-    target_link_libraries(mrtklib PRIVATE LAPACK::LAPACK)
-    if(MRTK_DETERMINISTIC_BLAS)
-        # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
-        # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
-        # mrtk_mat.c references openblas_set_num_threads(), which would then
-        # fail at link time with a confusing error. Verify the resolved
-        # libraries actually are OpenBLAS before enabling the pin.
-        string(TOLOWER "${LAPACK_LIBRARIES}" _mrtk_lapack_lower)
-        if(NOT _mrtk_lapack_lower MATCHES "openblas")
-            message(FATAL_ERROR
-                "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
-                "LAPACK is: ${LAPACK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
-                "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
-                "OpenBLAS install.")
-        endif()
-        unset(_mrtk_lapack_lower)
-        # Force a single thread at load time (mrtk_mat.c constructor) so the
-        # reduction order is deterministic; OpenBLAS otherwise threads by default.
-        target_compile_definitions(mrtklib PRIVATE MRTK_DETERMINISTIC_BLAS)
-        message(STATUS "Reproducible numerics: OpenBLAS forced to a single thread at startup.")
-    endif()
-    message(STATUS "Matrix backend: LAPACK/BLAS (${LAPACK_LIBRARIES})")
-elseif(MRTK_DETERMINISTIC_BLAS)
-    message(FATAL_ERROR
-        "MRTK_DETERMINISTIC_BLAS=ON but OpenBLAS LAPACK was not found. "
-        "Install OpenBLAS (e.g. 'brew install openblas') and/or pass "
-        "-DCMAKE_PREFIX_PATH=<openblas-prefix>.")
+# gzopen is called from the library, so zlib is linked here.
+if(EMSCRIPTEN)
+    target_compile_options(mrtklib PUBLIC -sUSE_ZLIB=1)
+    target_link_options(mrtklib INTERFACE -sUSE_ZLIB=1)
 else()
-    message(WARNING "LAPACK not found. Falling back to internal (slower) matrix math.")
-    message(STATUS "Matrix backend: internal LU")
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(mrtklib PUBLIC ZLIB::ZLIB)
 endif()
 
-# ── mrtk (unified CLI) ────────────────────────────────────────────────────────
-set(_MRTK_APP_SOURCES
-    apps/mrtk/mrtk_main.c
-    apps/rnx2rtkp/rnx2rtkp.c
-    apps/rtkrcv/rtkrcv.c
-    apps/rtkrcv/vt.c
-    apps/str2str/str2str.c
-    apps/convbin/convbin.c
-    apps/ssr2obs/ssr2obs.c
-    apps/ssr2osr/ssr2osr.c
-    apps/recvbias/recvbias.c
-    apps/dumpcssr/dumpcssr.c
-    apps/dumpcssr/cssr_parse.c
-    apps/cssr2rtcm3/cssr2rtcm3.c
-    apps/l6extract/l6extract.c
-)
-add_executable(mrtk ${_MRTK_APP_SOURCES})
-target_include_directories(mrtk PRIVATE apps/rtkrcv)
-target_link_libraries(mrtk PRIVATE mrtklib pthread)
+# ── System LAPACK/BLAS integration for fast matrix operations ────────────────
+# MRTK_USE_LAPACK=OFF (the default when embedded) uses the internal matrix
+# operations and skips this block whole: no BLAS/LAPACK search, no BLA_*
+# variable set, and nothing taken from a LAPACK the enclosing project found.
+# The backend is fixed when the library is built.
+set(MRTK_PACKAGE_BACKEND internal)
+set(MRTK_PACKAGE_LAPACK_ITEMS "")
+set(MRTK_PACKAGE_LAPACK_PROVIDER "")
+set(MRTK_PACKAGE_LAPACK_UNSUPPORTED "")
+set(MRTK_LAPACK_LINK_LIBRARIES "")
+set(MRTK_LAPACK_LINK_OPTIONS "")
+if(MRTK_USE_LAPACK)
+    # Request LP64 BLAS/LAPACK integer ABI; ILP64 silently breaks our int* wrappers (#108).
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
+        if(DEFINED BLA_SIZEOF_INTEGER AND NOT "${BLA_SIZEOF_INTEGER}" STREQUAL "4")
+            message(FATAL_ERROR
+                "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface). "
+                "Set -DBLA_SIZEOF_INTEGER=4 or unset it.")
+        endif()
+        if(MRTK_IS_TOP_LEVEL)
+            set(BLA_SIZEOF_INTEGER 4 CACHE STRING
+                "BLAS/LAPACK integer size (MRTKLIB requires 4)")
+        else()
+            # A normal variable: the request holds in this directory and
+            # leaves the cache of the enclosing project as it was.
+            set(BLA_SIZEOF_INTEGER 4)
+        endif()
+    endif()
+
+    # Opt-in reproducible-numerics build: pin the BLAS provider to single-threaded
+    # OpenBLAS so every run is bit-identical. The default (this option OFF) uses
+    # whatever LAPACK CMake finds (Accelerate on macOS, system LAPACK on Linux),
+    # which is faster but whose threaded reductions are not run-to-run reproducible.
+    # Needed for stable benchmarking/regression of AR-margin (storm-day) cases.
+    if(MRTK_DETERMINISTIC_BLAS)
+        set(BLA_VENDOR OpenBLAS)
+        message(STATUS "MRTK_DETERMINISTIC_BLAS=ON: pinning BLAS provider to OpenBLAS (single-threaded).")
+    endif()
+
+    find_package(LAPACK)
+    if(LAPACK_FOUND)
+        include(${PROJECT_SOURCE_DIR}/cmake/mrtklibBlas.cmake)
+        include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
+        # Linked through a target of MRTKLIB's own rather than LAPACK::LAPACK,
+        # which FindLAPACK defines only from CMake 3.18. The installed package
+        # refers to this name and finds the libraries again where it is used
+        # (mrtklibBlas.cmake), instead of carrying the paths of this machine.
+        # Same link items, in the same order, as LAPACK::LAPACK, with the BLAS
+        # of this search in place of BLAS::BLAS (mrtk_lapack_link_items); a
+        # LAPACK::LAPACK of the enclosing project is not used. The checks
+        # below and the package look at these lists only.
+        mrtk_lapack_link_items(MRTK_LAPACK_LINK_LIBRARIES MRTK_LAPACK_LINK_OPTIONS)
+        foreach(_mrtk_lib IN LISTS MRTK_LAPACK_LINK_LIBRARIES)
+            _mrtklib_blas_ilp64_name(_mrtk_ilp64 "${_mrtk_lib}")
+            if(_mrtk_ilp64)
+                message(FATAL_ERROR
+                    "MRTKLIB requires LP64 BLAS/LAPACK (32-bit integer interface), but "
+                    "${_mrtk_ilp64} is named as an ILP64 build (#108). Point "
+                    "CMAKE_PREFIX_PATH or LAPACK_LIBRARIES at an LP64 build, or "
+                    "configure with -DMRTK_USE_LAPACK=OFF.")
+            endif()
+        endforeach()
+        add_library(mrtklib::lapack INTERFACE IMPORTED)
+        set_target_properties(mrtklib::lapack PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${MRTK_LAPACK_LINK_LIBRARIES}")
+        if(MRTK_LAPACK_LINK_OPTIONS)
+            set_target_properties(mrtklib::lapack PROPERTIES
+                INTERFACE_LINK_OPTIONS "${MRTK_LAPACK_LINK_OPTIONS}")
+        endif()
+        target_compile_definitions(mrtklib PRIVATE LAPACK)
+        target_link_libraries(mrtklib PRIVATE mrtklib::lapack)
+        set(MRTK_PACKAGE_BACKEND lapack)
+        mrtk_lapack_package_items(MRTK_PACKAGE_LAPACK_ITEMS MRTK_PACKAGE_LAPACK_PROVIDER
+            MRTK_PACKAGE_LAPACK_UNSUPPORTED
+            ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
+        if(MRTK_DETERMINISTIC_BLAS)
+            # BLA_VENDOR is only a hint to FindLAPACK: an explicit LAPACK_LIBRARIES/
+            # BLAS_LIBRARIES override can still resolve a non-OpenBLAS provider, and
+            # mrtk_mat.c references openblas_set_num_threads(), which would then
+            # fail at link time with a confusing error. Verify the resolved
+            # libraries actually are OpenBLAS before enabling the pin.
+            string(TOLOWER "${MRTK_LAPACK_LINK_LIBRARIES}" _mrtk_lapack_lower)
+            if(NOT _mrtk_lapack_lower MATCHES "openblas")
+                message(FATAL_ERROR
+                    "MRTK_DETERMINISTIC_BLAS=ON requires OpenBLAS, but the resolved "
+                    "LAPACK is: ${MRTK_LAPACK_LINK_LIBRARIES}. Remove LAPACK_LIBRARIES/"
+                    "BLAS_LIBRARIES overrides or point CMAKE_PREFIX_PATH at an "
+                    "OpenBLAS install.")
+            endif()
+            unset(_mrtk_lapack_lower)
+            # Force a single thread at load time (mrtk_mat.c constructor) so the
+            # reduction order is deterministic; OpenBLAS otherwise threads by default.
+            target_compile_definitions(mrtklib PRIVATE MRTK_DETERMINISTIC_BLAS)
+            message(STATUS "Reproducible numerics: OpenBLAS forced to a single thread at startup.")
+        endif()
+        message(STATUS "Matrix backend: LAPACK/BLAS (${LAPACK_LIBRARIES})")
+    elseif(MRTK_DETERMINISTIC_BLAS)
+        message(FATAL_ERROR
+            "MRTK_DETERMINISTIC_BLAS=ON but OpenBLAS LAPACK was not found. "
+            "Install OpenBLAS (e.g. 'brew install openblas') and/or pass "
+            "-DCMAKE_PREFIX_PATH=<openblas-prefix>.")
+    else()
+        message(WARNING "LAPACK not found. Falling back to internal (slower) matrix math.")
+        message(STATUS "Matrix backend: internal LU")
+    endif()
+else()
+    message(STATUS "Matrix backend: internal LU (MRTK_USE_LAPACK=OFF)")
+endif()
 
 # ── WebAssembly (Emscripten, #709) ────────────────────────────────────────────
 # `emcmake cmake --preset wasm` builds the same sources twice over:
@@ -264,44 +397,253 @@ target_link_libraries(mrtk PRIVATE mrtklib pthread)
 # which the release workflow checks, so the tests cover what is shipped.
 # 128 MB initial memory: the static data alone needs 63 MB plus the 8 MB
 # stack, which the main thread of a native build also has.
+# These link settings are for the executables of this directory (mrtk,
+# mrtk_web, the tests) and not for a program that links the library: they
+# are directory options, set before the first executable is created, and
+# not interface options of mrtklib. Only -sUSE_ZLIB=1 is passed on.
 if(EMSCRIPTEN)
     set(_MRTK_WASM_COMMON
         -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB
         -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1)
-    target_link_options(mrtklib INTERFACE
+    add_link_options(
         ${_MRTK_WASM_COMMON}
         "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:MRTK_WASM_WEB>>>:-sNODERAWFS=1;-sEXECUTABLE=1>")
+endif()
 
-    add_executable(mrtk_web ${_MRTK_APP_SOURCES})
-    target_include_directories(mrtk_web PRIVATE apps/rtkrcv)
-    target_link_libraries(mrtk_web PRIVATE mrtklib)
-    set_target_properties(mrtk_web PROPERTIES
-        MRTK_WASM_WEB ON
-        OUTPUT_NAME mrtk
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
-    target_link_options(mrtk_web PRIVATE
-        -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
-        -sINVOKE_RUN=0 -lworkerfs.js
-        -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+# ── mrtk (unified CLI) ────────────────────────────────────────────────────────
+if(MRTK_BUILD_APPS)
+    set(_MRTK_APP_SOURCES
+        apps/mrtk/mrtk_main.c
+        apps/rnx2rtkp/rnx2rtkp.c
+        apps/rtkrcv/rtkrcv.c
+        apps/rtkrcv/rcvcmd.c
+        apps/rtkrcv/rcvevent.c
+        apps/rtkrcv/vt.c
+        apps/str2str/str2str.c
+        apps/convbin/convbin.c
+        apps/ssr2obs/ssr2obs.c
+        apps/ssr2osr/ssr2osr.c
+        apps/recvbias/recvbias.c
+        apps/dumpcssr/dumpcssr.c
+        apps/dumpcssr/cssr_parse.c
+        apps/cssr2rtcm3/cssr2rtcm3.c
+        apps/l6extract/l6extract.c
+    )
+    set(_MRTK_APP_INCLUDES apps/rtkrcv)
+    if(MRTK_BUILD_SIM)
+        set(_MRTK_SIM_SOURCES
+            apps/sim/sim.c
+            apps/sim/sim_config.c
+            apps/sim/sim_events.c
+            apps/sim/sim_gen.c
+            apps/sim/sim_gmf.c
+            apps/sim/sim_model.c
+            apps/sim/sim_rng.c
+            apps/sim/sim_series.c
+            apps/sim/sim_sha256.c
+            apps/sim/sim_truth.c
+        )
+        list(APPEND _MRTK_APP_SOURCES ${_MRTK_SIM_SOURCES})
+        # mrtk sim walks its configuration file with the TOML parser itself, to
+        # reject the keys the option loader of the library only warns about.
+        list(APPEND _MRTK_APP_INCLUDES src/core/tomlc99)
+        # New code, written in C11 (designated initializers, snprintf).
+        set_source_files_properties(${_MRTK_SIM_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+        )
+        # On the source file, not on a target: mrtk and mrtk_web share it.
+        set_source_files_properties(apps/mrtk/mrtk_main.c PROPERTIES
+            COMPILE_DEFINITIONS MRTK_BUILD_SIM)
+    endif()
+    add_executable(mrtk ${_MRTK_APP_SOURCES})
+    target_include_directories(mrtk PRIVATE ${_MRTK_APP_INCLUDES})
+    target_link_libraries(mrtk PRIVATE mrtklib pthread)
+    # rtkrcv.c and vt.c use C11 atomics for the console state and stop request
+    # their threads share, and the command layer uses C11 as the core does;
+    # override the global -ansi (P-01).
+    set_source_files_properties(apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c PROPERTIES
+        COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
+    )
+    # Coverage builds: atomic gcov counters, as for the library files above. The
+    # console tests (rtkrcv_console*, rtkrcv_status_rtcm, utest_vt,
+    # utest_rcvcmd_events) run these files on the console, collector and main
+    # threads (#822). APPEND keeps the -std=c11 just set.
+    if(CMAKE_C_FLAGS MATCHES "--coverage")
+        set_property(SOURCE apps/rtkrcv/rtkrcv.c apps/rtkrcv/vt.c apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c
+            APPEND PROPERTY COMPILE_OPTIONS -fprofile-update=atomic)
+    endif()
+
+    # Browser build (see the WebAssembly section above).
+    if(EMSCRIPTEN)
+        add_executable(mrtk_web ${_MRTK_APP_SOURCES})
+        target_include_directories(mrtk_web PRIVATE ${_MRTK_APP_INCLUDES})
+        target_link_libraries(mrtk_web PRIVATE mrtklib)
+        set_target_properties(mrtk_web PROPERTIES
+            MRTK_WASM_WEB ON
+            OUTPUT_NAME mrtk
+            RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/web)
+        target_link_options(mrtk_web PRIVATE
+            -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createMrtk
+            -sINVOKE_RUN=0 -lworkerfs.js
+            -sEXPORTED_RUNTIME_METHODS=callMain,FS,WORKERFS)
+    endif()
+
+    target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
 endif()
 
 # Warning classes at zero in the library and the application (#671 S3). The
 # "Warning gate" step of build.yaml turns them into errors.
-foreach(_target mrtklib mrtk)
+# The frame limit of 1 MiB is what "never on the stack" means for the large
+# types (docs/dev/pitfalls-public.md P-10): one rtcm_t, has_t or clas_corr_t
+# as a local variable is over it. The largest frame today is 0.56 MiB.
+set(_mrtk_warn_targets mrtklib)
+if(MRTK_BUILD_APPS)
+    list(APPEND _mrtk_warn_targets mrtk)
+endif()
+foreach(_target IN LISTS _mrtk_warn_targets)
     target_compile_options(${_target} PRIVATE
         -Wshadow
+        -Wframe-larger-than=1048576
         $<$<C_COMPILER_ID:Clang,AppleClang>:-Wconditional-uninitialized>)
 endforeach()
-target_link_options(mrtk PRIVATE $<$<OR:$<PLATFORM_ID:Linux>,$<PLATFORM_ID:FreeBSD>>:-rdynamic>)
+unset(_mrtk_warn_targets)
 
 # ── Install ───────────────────────────────────────────────────────────────────
-# cmake --install build  →  copies binaries to bin/ (matches make install)
-install(TARGETS mrtk RUNTIME DESTINATION bin)
+# Two components (docs/guide/library.md):
+#   Runtime      the mrtk application, to bin/ (cmake --install build, as before)
+#   Development  the static library, the public headers and the CMake package
+#                read by find_package(mrtklib CONFIG)
+# The Development files never go into the MRTKLIB source tree: headers there
+# would be found before the ones the build generates. The default preset
+# installs to the source tree, so it installs the application only; the
+# library preset installs the library to build-library/install. The prefix is
+# checked here and again by cmake --install, where --prefix and DESTDIR can
+# change it.
+if(MRTK_INSTALL)
+    include(GNUInstallDirs)
+    include(${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake)
+    set(_mrtk_cmakedir ${CMAKE_INSTALL_LIBDIR}/cmake/mrtklib)
+    set(_mrtk_dev_dirs ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib ${CMAKE_INSTALL_LIBDIR} ${_mrtk_cmakedir})
+    set(_mrtk_no_package "")
+    set(_mrtk_no_package_level STATUS)
+    if(EMSCRIPTEN)
+        set(_mrtk_no_package "it is not generated for WebAssembly")
+    else()
+        mrtk_install_refused(_mrtk_refused "${CMAKE_INSTALL_PREFIX}" "" "${PROJECT_SOURCE_DIR}"
+            "${PROJECT_BINARY_DIR}" ${_mrtk_dev_dirs})
+        if(_mrtk_refused)
+            string(CONCAT _mrtk_no_package
+                "CMAKE_INSTALL_PREFIX (${CMAKE_INSTALL_PREFIX}) puts it into the MRTKLIB "
+                "source tree (${_mrtk_refused}). The library preset installs it to "
+                "build-library/install, and any prefix outside the source tree will do.")
+        elseif(MRTK_PACKAGE_LAPACK_UNSUPPORTED)
+            string(CONCAT _mrtk_no_package
+                "the package supports the internal matrix operations, Apple Accelerate, "
+                "a shared OpenBLAS and the shared LAPACK and BLAS of a Linux "
+                "distribution, and this build links ${MRTK_PACKAGE_LAPACK_UNSUPPORTED}. "
+                "Configure with -DMRTK_USE_LAPACK=OFF, or with a supported "
+                "BLAS/LAPACK, to install the library.")
+            set(_mrtk_no_package_level WARNING)
+        endif()
+    endif()
+    if(NOT _mrtk_no_package AND MRTK_PACKAGE_BACKEND STREQUAL "lapack")
+        # The package is generated only for a library whose BLAS/LAPACK passes
+        # the LP64 test, the one mrtklibConfig.cmake runs where it is used. A
+        # library found to be ILP64 would fail in MRTKLIB itself (#108); one
+        # that could not be tested only gets no package.
+        set(_mrtk_openblas FALSE)
+        if(MRTK_PACKAGE_LAPACK_PROVIDER STREQUAL "OpenBLAS")
+            set(_mrtk_openblas TRUE)
+        endif()
+        # The link items of mrtklib::lapack: shared libraries only (a static
+        # one gets no package), where a repeated entry adds nothing.
+        set(_mrtk_blas_link ${MRTK_LAPACK_LINK_LIBRARIES} ${MRTK_LAPACK_LINK_OPTIONS})
+        list(REMOVE_DUPLICATES _mrtk_blas_link)
+        _mrtklib_blas_check(_mrtk_blas_error _mrtk_blas_ilp64 "${_mrtk_blas_link}" ${_mrtk_openblas})
+        if(_mrtk_blas_ilp64)
+            message(FATAL_ERROR "MRTKLIB: ${_mrtk_blas_error}\n"
+                "Point CMAKE_PREFIX_PATH or LAPACK_LIBRARIES at an LP64 build, or "
+                "configure with -DMRTK_USE_LAPACK=OFF.")
+        elseif(_mrtk_blas_error)
+            string(CONCAT _mrtk_no_package
+                "its BLAS/LAPACK could not be checked for the LP64 interface: "
+                "${_mrtk_blas_error}")
+            set(_mrtk_no_package_level WARNING)
+        endif()
+    endif()
+
+    # First of the rules of the Development component: refuse a prefix in
+    # the source tree before anything is written.
+    if(NOT _mrtk_no_package)
+        set(_mrtk_check "include(\"${PROJECT_SOURCE_DIR}/cmake/MrtkPackage.cmake\")\n")
+        string(APPEND _mrtk_check "mrtk_install_check(\"\${CMAKE_INSTALL_PREFIX}\" \"\$ENV{DESTDIR}\"")
+        foreach(_mrtk_arg "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}" ${_mrtk_dev_dirs})
+            string(APPEND _mrtk_check " \"${_mrtk_arg}\"")
+        endforeach()
+        string(APPEND _mrtk_check ")")
+        install(CODE "${_mrtk_check}" COMPONENT Development)
+    endif()
+
+    if(MRTK_BUILD_APPS)
+        install(TARGETS mrtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
+    endif()
+
+    if(_mrtk_no_package)
+        message(${_mrtk_no_package_level} "MRTKLIB library package not installed: ${_mrtk_no_package}")
+        # The reason as a quoted argument of the install script.
+        set(_mrtk_text "${_mrtk_no_package}")
+        string(REPLACE "\\" "\\\\" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "\"" "\\\"" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "$" "\\$" _mrtk_text "${_mrtk_text}")
+        string(REPLACE "\n" "\\n" _mrtk_text "${_mrtk_text}")
+        install(CODE "message(${_mrtk_no_package_level} \"MRTKLIB library package not installed: ${_mrtk_text}\")"
+            COMPONENT Development)
+    else()
+        include(CMakePackageConfigHelpers)
+        install(TARGETS mrtklib EXPORT mrtklibTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+        # The public headers (not the .h.in templates) and the two generated
+        # ones. include/rtklib.h, the wrapper for builds inside this tree,
+        # stays here: it would clash with RTKLIB's own rtklib.h.
+        install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/mrtklib/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib COMPONENT Development
+            FILES_MATCHING PATTERN "*.h")
+        install(FILES
+            ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_version.h
+            ${PROJECT_BINARY_DIR}/include/mrtklib/mrtk_build_config.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mrtklib COMPONENT Development)
+        install(EXPORT mrtklibTargets NAMESPACE mrtklib::
+            DESTINATION ${_mrtk_cmakedir} COMPONENT Development)
+        # Read by mrtklibConfig.cmake.in.
+        if(MRTK_DETERMINISTIC_BLAS)
+            set(MRTK_PACKAGE_DETERMINISTIC ON)
+        else()
+            set(MRTK_PACKAGE_DETERMINISTIC OFF)
+        endif()
+        configure_package_config_file(
+            ${PROJECT_SOURCE_DIR}/cmake/mrtklibConfig.cmake.in
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfig.cmake
+            INSTALL_DESTINATION ${_mrtk_cmakedir})
+        # v0.x: the public structs change between versions, so a program is
+        # built against the version it asks for and no other (ExactVersion:
+        # major.minor.patch).
+        write_basic_package_version_file(
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfigVersion.cmake
+            COMPATIBILITY ExactVersion)
+        install(FILES
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfig.cmake
+            ${PROJECT_BINARY_DIR}/package/mrtklibConfigVersion.cmake
+            ${PROJECT_SOURCE_DIR}/cmake/mrtklibBlas.cmake
+            DESTINATION ${_mrtk_cmakedir} COMPONENT Development)
+    endif()
+endif()
 
 # ── Utility tools (optional) ─────────────────────────────────────────────────
-# Build with: cmake --preset default -DBUILD_UTILS=ON
-option(BUILD_UTILS "Build utility tools" OFF)
-if(BUILD_UTILS)
+# Build with: cmake --preset default -DMRTK_BUILD_UTILS=ON. The earlier
+# -DBUILD_UTILS=ON still works in a standalone build; it is not an option of
+# its own, so an embedded MRTKLIB leaves that generic name to its parent.
+if(MRTK_BUILD_UTILS OR (MRTK_IS_TOP_LEVEL AND BUILD_UTILS))
     # Tools that depend on mrtklib
     add_executable(mrtk_rnx2rtcm  util/rnx2rtcm/rnx2rtcm.c)
     # Excluded (depend on removed/changed internal types):
@@ -322,21 +664,32 @@ if(BUILD_UTILS)
 endif()
 
 # ── Doxygen documentation ────────────────────────────────────────────────────
-# Build with: cmake --build build --target doc
-find_package(Doxygen)
-if(DOXYGEN_FOUND)
-    configure_file(
-        ${CMAKE_SOURCE_DIR}/Doxyfile.in
-        ${CMAKE_BINARY_DIR}/Doxyfile
-        @ONLY
-    )
-    add_custom_target(doc
-        COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_BINARY_DIR}/Doxyfile
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        COMMENT "Generating API documentation with Doxygen"
-        VERBATIM
-    )
+# Build with: cmake --build build --target mrtk_doc (or doc, standalone)
+if(MRTK_BUILD_DOCS)
+    find_package(Doxygen)
+    if(DOXYGEN_FOUND)
+        configure_file(
+            ${PROJECT_SOURCE_DIR}/Doxyfile.in
+            ${PROJECT_BINARY_DIR}/Doxyfile
+            @ONLY
+        )
+        add_custom_target(mrtk_doc
+            COMMAND ${DOXYGEN_EXECUTABLE} ${PROJECT_BINARY_DIR}/Doxyfile
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMENT "Generating API documentation with Doxygen"
+            VERBATIM
+        )
+        # The earlier name; target names are global, so only standalone.
+        if(MRTK_IS_TOP_LEVEL)
+            add_custom_target(doc DEPENDS mrtk_doc)
+        endif()
+    endif()
 endif()
+
+# ── Tests (MRTK_BUILD_TESTS) ─────────────────────────────────────────────────
+# Everything from here to the end of the file is the test suite. It stays at
+# the top indentation level; the matching endif() is the last line.
+if(MRTK_BUILD_TESTS)
 
 # ── Regression tests ──────────────────────────────────────────────────────────
 # Run with: ctest --test-dir build --output-on-failure -j16
@@ -362,8 +715,8 @@ set_tests_properties(dataset_fetch_selftest PROPERTIES TIMEOUT 60 LABELS "utest"
 set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
-    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_ppp t_preceph
-    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_lli t_rinex_facility t_ppp_varerr t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
+    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_peph_status t_ppp t_preceph
+    t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_glut t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
 # These write plot data files that no test reads: into the build tree, not
 # into their working directory, which is the source tree (#723).
@@ -398,6 +751,26 @@ add_test(NAME utest_t_snrmask_post
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_snrmask_post)
 set_tests_properties(utest_t_snrmask_post PROPERTIES LABELS "utest")
 
+# resolve_correction(): every (mode, correction, satellite_ephemeris) triple,
+# and every bundled configuration must pass it (#172).
+file(GLOB_RECURSE _CONF_TOML CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/conf/*.toml)
+add_executable(t_correction ${_UTEST_DIR}/t_correction.c)
+target_compile_options(t_correction PRIVATE -std=c11)
+target_link_libraries(t_correction PRIVATE mrtklib)
+add_test(NAME utest_t_correction COMMAND t_correction ${_CONF_TOML})
+set_tests_properties(utest_t_correction PROPERTIES LABELS "utest")
+
+# Status of postpos() over several sessions (#646): a session without data is
+# an error at the end, whichever session it is, and the others still write
+# their solutions. Writes .pos files, so it runs in its own directory.
+add_executable(t_postpos_status ${_UTEST_DIR}/t_postpos_status.c)
+target_link_libraries(t_postpos_status PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+add_test(NAME utest_t_postpos_status
+         COMMAND t_postpos_status ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/utest_postpos_status)
+set_tests_properties(utest_t_postpos_status PROPERTIES LABELS "utest")
+
 # Galileo HAS RS(255,32,224) erasure decoder test. The source is named
 # utest_has_rs.c (not t_*.c) and the test name must be utest_has_rs, so it is
 # registered explicitly rather than via the t_* loop above (which prepends
@@ -422,6 +795,16 @@ target_link_libraries(utest_has_mt1 PRIVATE mrtklib)
 add_test(NAME utest_has_mt1 COMMAND utest_has_mt1
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_has_mt1 PROPERTIES LABELS "utest")
+
+# Galileo HAS corrections as BNC broadcast-correction text (#763): golden text
+# from synthetic MT1 messages, repeats, IODref of clock-only messages, record
+# against ssr_t. The has-v2 run of the same binary is utest_has_bnc_data.
+add_executable(utest_has_bnc ${_UTEST_DIR}/utest_has_bnc.c)
+target_compile_options(utest_has_bnc PRIVATE -std=c11)
+target_link_libraries(utest_has_bnc PRIVATE mrtklib)
+add_test(NAME utest_has_bnc COMMAND utest_has_bnc
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_has_bnc PROPERTIES LABELS "utest")
 
 # RTCM local-correction lazy-allocation test (issue #295). Drives the public
 # rtcm_lclblk()/encode/decode path for RTCM3 types 2001-2016 (no regression
@@ -557,6 +940,38 @@ target_link_libraries(utest_nf_reject PRIVATE mrtklib)
 add_test(NAME utest_nf_reject COMMAND utest_nf_reject $<TARGET_FILE:mrtk>)
 set_tests_properties(utest_nf_reject PROPERTIES LABELS "utest")
 
+# Full station table: a message, and the stored biases stay the same.
+add_executable(utest_sta_limit ${_UTEST_DIR}/utest_sta_limit.c)
+target_compile_options(utest_sta_limit PRIVATE -std=c11)
+target_link_libraries(utest_sta_limit PRIVATE mrtklib)
+add_test(NAME utest_sta_limit COMMAND utest_sta_limit)
+set_tests_properties(utest_sta_limit PROPERTIES LABELS "utest")
+
+# A damaged Bias-SINEX must make readbsnx report it and skip or reject it, while
+# mrtk post keeps processing.
+# A healthy file keeps the same bias fingerprint.
+add_executable(utest_bias_incoherent ${_UTEST_DIR}/utest_bias_incoherent.c)
+target_compile_options(utest_bias_incoherent PRIVATE -std=c11)
+target_link_libraries(utest_bias_incoherent PRIVATE mrtklib)
+add_test(NAME utest_bias_incoherent
+    COMMAND utest_bias_incoherent $<TARGET_FILE:mrtk>
+            ${CMAKE_SOURCE_DIR}/tests/data/igs/COD0MGXFIN_2026021_01D_OSB_recvbias.BIA
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(utest_bias_incoherent PROPERTIES LABELS "utest")
+
+# fork() and execl() are unavailable under Emscripten. The wasm job skips this
+# test the same way as utest_nf_reject (MRTK_WASM_SKIP).
+# A .gz RINEX must be processed with no gzip command on PATH.
+add_executable(utest_gzip_zlib ${_UTEST_DIR}/utest_gzip_zlib.c)
+target_compile_options(utest_gzip_zlib PRIVATE -std=c11)
+target_link_libraries(utest_gzip_zlib PRIVATE mrtklib)
+add_test(NAME utest_gzip_zlib
+    COMMAND utest_gzip_zlib $<TARGET_FILE:mrtk>
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+            ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(utest_gzip_zlib PROPERTIES LABELS "utest")
+
 # RTK measurement error variance under unset error ratios (#556). Includes
 # mrtk_rtkpos.c to reach the private varerr().
 add_executable(utest_rtk_varerr ${_UTEST_DIR}/utest_rtk_varerr.c)
@@ -617,6 +1032,14 @@ target_compile_options(utest_rtk_holdamb PRIVATE -std=c11)
 target_link_libraries(utest_rtk_holdamb PRIVATE mrtklib)
 add_test(NAME utest_rtk_holdamb COMMAND utest_rtk_holdamb)
 set_tests_properties(utest_rtk_holdamb PROPERTIES LABELS "utest")
+
+# BeiDou B1I/B2I iono-free fallback in IGS PPP (#798). Includes mrtk_ppp.c
+# to reach the private corr_meas().
+add_executable(utest_ppp_b2i ${_UTEST_DIR}/utest_ppp_b2i.c)
+target_compile_options(utest_ppp_b2i PRIVATE -std=c11)
+target_link_libraries(utest_ppp_b2i PRIVATE mrtklib)
+add_test(NAME utest_ppp_b2i COMMAND utest_ppp_b2i)
+set_tests_properties(utest_ppp_b2i PROPERTIES LABELS "utest")
 
 # PPP-AR partial AR exclusion after a lambda() failure (#611). Includes
 # mrtk_ppp_ar.c to reach the private search_amb_lambda() and exc_sat_par().
@@ -775,6 +1198,14 @@ target_link_libraries(utest_stream_bytes PRIVATE mrtklib)
 add_test(NAME utest_stream_bytes COMMAND utest_stream_bytes)
 set_tests_properties(utest_stream_bytes PROPERTIES LABELS "utest;stream")
 
+# FTP/HTTP path decoding without a password in decodeftppath() / stropen().
+add_executable(utest_stream_ftp_path ${_UTEST_DIR}/utest_stream_ftp_path.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_stream_ftp_path PRIVATE -std=c11)
+target_link_libraries(utest_stream_ftp_path PRIVATE mrtklib)
+add_test(NAME utest_stream_ftp_path COMMAND utest_stream_ftp_path)
+set_tests_properties(utest_stream_ftp_path PROPERTIES LABELS "utest;stream")
+
 # BeiDou PPP-B2b decoder test. Drives the public b2b_input_msg() API with
 # synthetic 61-byte messages (no real signal data); same explicit registration
 # as utest_has_mt1 (source name is utest_b2b.c, not t_*.c).
@@ -816,6 +1247,14 @@ target_link_libraries(utest_ntrip_server_response PRIVATE mrtklib)
 add_test(NAME utest_ntrip_server_response COMMAND utest_ntrip_server_response)
 set_tests_properties(utest_ntrip_server_response PROPERTIES LABELS "utest")
 
+# NTRIP caster: rejected requests trace fixed text at level 2 with no request
+# text. Includes mrtk_stream.c to reach the private rsp_ntripc().
+add_executable(utest_ntripc_request ${_UTEST_DIR}/utest_ntripc_request.c)
+target_compile_options(utest_ntripc_request PRIVATE -std=c11)
+target_link_libraries(utest_ntripc_request PRIVATE mrtklib)
+add_test(NAME utest_ntripc_request COMMAND utest_ntripc_request)
+set_tests_properties(utest_ntripc_request PROPERTIES LABELS "utest")
+
 # SBF QZSS SVID 181-190 -> J01-J10 (#471) in MeasEpoch, QZSRawL1CA and QZSNav.
 # Fixtures tests/utest/sbfqzs_*: real SBF blocks
 # (scripts/tests/make_sbf_qzss_svid_fixtures.py).
@@ -855,6 +1294,76 @@ target_link_libraries(utest_geoid_threads PRIVATE mrtklib)
 add_test(NAME utest_geoid_threads COMMAND utest_geoid_threads)
 set_tests_properties(utest_geoid_threads PROPERTIES LABELS "utest" TIMEOUT 60)
 
+# RTK server lifecycle: isolate crashes and hangs to one case per process.
+add_executable(utest_rtksvr_lifecycle ${_UTEST_DIR}/utest_rtksvr_lifecycle.c)
+target_compile_options(utest_rtksvr_lifecycle PRIVATE -std=c11)
+target_link_libraries(utest_rtksvr_lifecycle PRIVATE mrtklib)
+foreach(case start_state stop_after_start start_failure_cleanup stop_without_start double_stop small_buffer)
+    add_test(NAME utest_rtksvr_lifecycle_${case}
+             COMMAND utest_rtksvr_lifecycle ${case} ${_UTEST_DIR}/l6_frames.bin
+             WORKING_DIRECTORY ${_UTEST_DIR})
+    set_tests_properties(utest_rtksvr_lifecycle_${case} PROPERTIES LABELS "utest" TIMEOUT 30)
+endforeach()
+set_tests_properties(utest_rtksvr_lifecycle_small_buffer PROPERTIES SKIP_RETURN_CODE 77)
+
+# Trace sink: one process per case, including stream credential checks.
+add_executable(utest_trace_sink ${_UTEST_DIR}/utest_trace_sink.c)
+target_compile_options(utest_trace_sink PRIVATE -std=c11)
+target_link_libraries(utest_trace_sink PRIVATE mrtklib)
+foreach(case levels_without_file levels_with_file level_change register_rules tracet_no_prefix
+             truncation long_with_file nul_in_message file_threads dumps_not_delivered threads
+             ntripc_secret ftp_secret)
+    add_test(NAME utest_trace_sink_${case} COMMAND utest_trace_sink ${case})
+    set_tests_properties(utest_trace_sink_${case} PROPERTIES LABELS "utest" TIMEOUT 30)
+endforeach()
+set_tests_properties(utest_trace_sink_ftp_secret PROPERTIES SKIP_RETURN_CODE 77)
+
+# Command-layer events: sequential cases share its sole process-global instance.
+add_executable(utest_rcvcmd_events ${_UTEST_DIR}/utest_rcvcmd_events.c
+    apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c)
+target_compile_options(utest_rcvcmd_events PRIVATE -std=c11)
+target_include_directories(utest_rcvcmd_events PRIVATE apps/rtkrcv)
+target_link_libraries(utest_rcvcmd_events PRIVATE mrtklib)
+add_test(NAME utest_rcvcmd_events COMMAND utest_rcvcmd_events)
+set_tests_properties(utest_rcvcmd_events PROPERTIES LABELS "utest" TIMEOUT 30)
+add_test(NAME utest_rcvcmd_events_errbuf COMMAND utest_rcvcmd_events errbuf
+    ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
+set_tests_properties(utest_rcvcmd_events_errbuf PROPERTIES
+    LABELS "utest" TIMEOUT 40 FIXTURES_REQUIRED regression_data)
+# Displays and option changes while a notice or a confirmation holds a transition.
+add_test(NAME utest_rcvcmd_events_holds COMMAND utest_rcvcmd_events holds)
+set_tests_properties(utest_rcvcmd_events_holds PROPERTIES LABELS "utest" TIMEOUT 30)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(utest_rcvcmd_events PRIVATE RCVCMD_TEST_THREADS)
+    target_link_options(utest_rcvcmd_events PRIVATE
+        -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join -Wl,--wrap=rtksvrstop
+        -Wl,--wrap=rtksvrstart -Wl,--wrap=rtksvrlock -Wl,--wrap=rtksvrunlock)
+    foreach(case close_without_initialize destroy_without_initialize collector_create_failure collector_bounds
+            reader_exclusion)
+        add_test(NAME utest_rcvcmd_events_${case} COMMAND utest_rcvcmd_events ${case})
+        set_tests_properties(utest_rcvcmd_events_${case} PROPERTIES LABELS "utest" TIMEOUT 5)
+    endforeach()
+endif()
+
+# Event ring of the rtkrcv command layer: sequence, wraparound and solution reads.
+add_executable(utest_rcvevent ${_UTEST_DIR}/utest_rcvevent.c apps/rtkrcv/rcvevent.c)
+target_compile_options(utest_rcvevent PRIVATE -std=c11)
+target_include_directories(utest_rcvevent PRIVATE apps/rtkrcv)
+target_link_libraries(utest_rcvevent PRIVATE mrtklib)
+add_test(NAME utest_rcvevent COMMAND utest_rcvevent)
+set_tests_properties(utest_rcvevent PROPERTIES LABELS "utest")
+
+# Virtual console output: a line longer than the buffer of vt_printf() is cut (#793).
+add_executable(utest_vt ${_UTEST_DIR}/utest_vt.c apps/rtkrcv/vt.c)
+target_compile_options(utest_vt PRIVATE -std=c11)
+target_include_directories(utest_vt PRIVATE apps/rtkrcv)
+target_link_libraries(utest_vt PRIVATE mrtklib)
+add_test(NAME utest_vt COMMAND utest_vt)
+# A client that does not read: the console waits, a stop request ends the wait (#792).
+add_test(NAME utest_vt_stop COMMAND utest_vt stop)
+set_tests_properties(utest_vt utest_vt_stop PROPERTIES LABELS "utest" TIMEOUT 30)
+
 # ── RINEX 4 test data fixture (decompress BRD400 NAV) ────────────────────────
 set(_RINEX4_DIR ${CMAKE_SOURCE_DIR}/tests/data/rinex4)
 set(_BRD400_GZ  ${_RINEX4_DIR}/BRD400DLR_S_20260680000_01D_MN.rnx.gz)
@@ -887,7 +1396,22 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_ubx_x20.py
             $<TARGET_FILE:mrtk>)
     set_tests_properties(ubx_x20_signals PROPERTIES LABELS "regression;ubx" TIMEOUT 40)
+    add_test(NAME rtkrcv_console
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console.py
+            $<TARGET_FILE:mrtk> ${CMAKE_SOURCE_DIR}/tests/data/malib/MALIB_OSS_data_obsnav_240822-1100.sbf)
+    set_tests_properties(rtkrcv_console PROPERTIES
+        LABELS "utest" TIMEOUT 60 FIXTURES_REQUIRED regression_data)
+    # The two checks CI runs on a pull request without a build
+    # (.github/workflows/repo-checks.yaml) test themselves here.
+    add_test(NAME gate_diff_selftest
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tools/gate_diff.py --selftest)
+    add_test(NAME check_blob_size_selftest
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tools/check_blob_size.py
+            --selftest)
+    set_tests_properties(gate_diff_selftest check_blob_size_selftest
+        PROPERTIES LABELS "utest" TIMEOUT 60)
 endif()
+
 set(_COMPARE_POS      ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos.py)
 set(_COMPARE_POS_ABS  ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos_abs.py)
 set(_COMPARE_NMEA_ABS ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea_abs.py)
@@ -912,12 +1436,45 @@ add_test(NAME qgc_tools
         ${CMAKE_BINARY_DIR}/qgc_tools)
 set_tests_properties(qgc_tools PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# `status` of mrtk run lists more RTCM 3 message types than fit a line buffer.
+add_test(NAME rtkrcv_status_rtcm
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_status_rtcm.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_status_rtcm PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # tcpsvr rebind after a restart with a client still connected: SO_REUSEADDR
 # must reach the library's server sockets (#367).
 add_test(NAME stream_tcpsvr_rebind
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_tcpsvr_rebind.py
         $<TARGET_FILE:mrtk>)
 set_tests_properties(stream_tcpsvr_rebind PROPERTIES TIMEOUT 60 LABELS "utest;stream")
+
+# mrtk run reclaims the slot of a remote console dropped without `exit`.
+add_test(NAME rtkrcv_console_slots
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_slots.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_slots PROPERTIES TIMEOUT 60 LABELS "utest")
+
+# mrtk run closes a console connection that fails to open (reset by the client).
+# Open-file limit 32, 80 resets. Measured on Linux without the fix: 80 of 80
+# resets leaked a descriptor (3 runs), and the test failed after 34 resets.
+add_test(NAME rtkrcv_console_reset
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_reset.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_reset PROPERTIES TIMEOUT 60 LABELS "utest")
+
+# mrtk run exits on SIGTERM whatever its local or remote console does: input,
+# a repeating display, output nobody reads, a !command (#792).
+add_test(NAME rtkrcv_console_stop
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_console_stop.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_console_stop PROPERTIES TIMEOUT 120 LABELS "utest")
+
+# mrtk run warns at start when signals lists a code that SBF input never has (#653).
+add_test(NAME rtkrcv_sbf_signals
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_rtkrcv_sbf_signals.py
+        $<TARGET_FILE:mrtk>)
+set_tests_properties(rtkrcv_sbf_signals PROPERTIES TIMEOUT 120 LABELS "utest")
 
 # Benchmark fix-reliability metrics (correct fixes, misfix events, recovery)
 # on a synthetic grid (#582).
@@ -1045,6 +1602,63 @@ set_tests_properties(rnx2rtkp_spp_check PROPERTIES
     DEPENDS           rnx2rtkp_spp
     FIXTURES_REQUIRED regression_data
     LABELS            "regression;spp"
+)
+
+# ── mrtk post: -sys replaces the systems of the -k file (#522) ───────────────
+# conf/benchmark/single.toml sets GPS, Galileo, QZSS and BeiDou. -sys G,J was
+# OR-ed into that set and changed nothing; the status file must now name GPS
+# and QZSS satellites only, and both.
+add_test(NAME post_sys_override
+    COMMAND bash -c [=["$0" post -k "$1" -sys G -sys J -y 2 -o "$2" "$3" "$4" || exit 1
+        sys=$(grep '^\$SAT' "$2.stat" | cut -d, -f4 | cut -c1 | sort -u | tr -d '\n')
+        echo "systems in $2.stat: $sys"; [ "$sys" = GJ ]]=]
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_SOURCE_DIR}/conf/benchmark/single.toml
+        ${CMAKE_BINARY_DIR}/out_post_sys_override.pos
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.obs
+        ${_TESTDATA}/MALIB_OSS_data_obsnav_240822-1100.nav
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(post_sys_override PROPERTIES
+    FIXTURES_REQUIRED regression_data
+    TIMEOUT           60
+    LABELS            "regression;spp"
+)
+
+# ── mrtk post: a session that cannot run is an error (#646) ──────────────────
+# Without observation or navigation data mrtk post used to print the error and
+# exit 0, so a test whose inputs were missing passed. The exit status must be
+# an error of mrtk post itself (254 or 255 natively), not a signal (128 + n),
+# and the message must name the cause.
+# Arguments: mrtk, the message, the options and files of mrtk post.
+set(_POST_REFUSED_SH [=[want=$1; shift; out=$("$0" post "$@" 2>&1); rc=$?; echo "$out"; echo "exit status $rc"; [ $rc -ne 0 ] && { [ $rc -lt 128 ] || [ $rc -ge 254 ]; } && grep -qF "$want" <<<"$out"]=])
+add_test(NAME post_no_obs_exit
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "error : no obs data"
+        -p 0 -o ${CMAKE_BINARY_DIR}/out_post_no_obs.pos
+        ${CMAKE_BINARY_DIR}/no_such_file.obs
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+add_test(NAME post_no_nav_exit
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "error : no nav data"
+        -p 0 -o ${CMAKE_BINARY_DIR}/out_post_no_nav.pos
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+        ${CMAKE_BINARY_DIR}/no_such_file.nav)
+# A satellite_ephemeris that contradicts the correction is refused before any
+# input is read (#172).
+set(_CORR_SATEPH_CONF ${CMAKE_BINARY_DIR}/post_correction_sateph.toml)
+file(WRITE ${_CORR_SATEPH_CONF}
+"[positioning]\nmode = \"ppp-static\"\ncorrection = \"igs\"\nsatellite_ephemeris = \"brdc+ssrapc\"\n")
+add_test(NAME post_correction_sateph_exit
+    COMMAND bash -c "${_POST_REFUSED_SH}" $<TARGET_FILE:mrtk>
+        "invalid satellite_ephemeris=brdc+ssrapc for correction=igs"
+        -k ${_CORR_SATEPH_CONF}
+        -o ${CMAKE_BINARY_DIR}/out_post_correction_sateph.pos
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05n)
+set_tests_properties(post_no_obs_exit post_no_nav_exit post_correction_sateph_exit PROPERTIES
+    TIMEOUT 60
+    LABELS  "regression;spp"
 )
 
 # ── recvbias regression ──────────────────────────────────────────────────────
@@ -3714,6 +4328,14 @@ set_tests_properties(utest_t_preceph PROPERTIES
     FIXTURES_REQUIRED igs_data
 )
 
+# The RINEX header of 3034 names the antenna TRM159900.00 GSI6, which has no
+# IGS calibration. The shipped configs take the type from the header
+# (type = "*"), and searchpcv() then falls back to the first receiver_atx
+# entry of the same antenna name. This overlay pins NONE so that the tests do
+# not depend on the entry order (#619). igs_ppp runs without it, so that
+# igs_ppp_check guards the shipped default: the two give identical outputs.
+set(_IGS_3034_ANTENNA ${CMAKE_SOURCE_DIR}/tests/cmake/igs_3034_antenna.toml)
+
 # ── rnx2rtkp conventional IGS float PPP ──────────────────────────────────────
 add_test(NAME igs_ppp
     COMMAND $<TARGET_FILE:mrtk> post
@@ -3733,11 +4355,15 @@ set_tests_properties(igs_ppp PROPERTIES
 )
 
 # ── absolute-accuracy check vs published GSI F5 coordinate ────────────────────
+# The float IFLC solution is the one 3034 check that sees the receiver antenna
+# model: 3D 95% 0.76 cm with it, 8.25 cm without (#619). Tolerance 0.05 m.
+# igs_ppp uses the shipped config alone (type = "*"), so this check fails if
+# the receiver antenna type is removed from conf/igs/rnx2rtkp_ppp.toml.
 add_test(NAME igs_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
-        --tolerance 0.15
+        --tolerance 0.05
         --skip-epochs 30
         --min-epochs 200
         ${CMAKE_BINARY_DIR}/out_igs_ppp.pos
@@ -3759,11 +4385,19 @@ set_tests_properties(igs_ppp_check PROPERTIES
 # (semicodeless_code_factor, #616); with equal C1C/C2W weights the WL-only
 # output is ~5 cm off on the sparse Fujisawa geometry. igs_pppar_ge and the
 # shipped configs keep the default (1.0, upstream-identical).
+# The GPS-only checks skip the first 30 min (60 epochs): with 6 satellites the
+# float Up is about -19 cm until the 7th satellite rises at 00:30 and the
+# narrow-lane fixes (TTFF 1830 s). Without the receiver antenna model (#619) a
+# +9 cm antenna error cancelled half of it and skip 30 passed (95% 11.5 cm);
+# with the model skip 30 gives 20 cm and skip 60 gives 10.0-10.2 cm. That is at
+# a code/phase ratio of 100; igs_pppar_gps gives 4.3 cm since its config uses 200
+# (#621), the two receiver-bias configs keep 100.
 set(_IGS_GPS_SEMICODELESS ${CMAKE_SOURCE_DIR}/tests/cmake/igs_pppar_semicodeless.toml)
 add_test(NAME igs_pppar_gps
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
         ${_IGSDATA}/30340210.26o
@@ -3783,8 +4417,8 @@ add_test(NAME igs_pppar_gps_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3797,6 +4431,7 @@ set_tests_properties(igs_pppar_gps_check PROPERTIES
 add_test(NAME igs_pppar_ge
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge.pos
         ${_IGSDATA}/30340210.26o
@@ -3836,6 +4471,7 @@ set_tests_properties(igs_pppar_ge_check PROPERTIES
 add_test(NAME igs_pppar_ge_tsonly
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_tsonly.pos
         ${_IGSDATA}/30340210.26o
@@ -3867,6 +4503,164 @@ set_tests_properties(igs_pppar_ge_tsonly_check PROPERTIES
     LABELS            "absolute;igs;ppp;pppar"
 )
 
+# Same case with a Bias-SINEX that gives Galileo only the C / Q codes (C1C,
+# C5Q, L1C, L5Q), while 3034 (Trimble) logs C1X / C5X. The OSB was looked up
+# by the observed code only, so Galileo had no phase bias and the run fixed on
+# GPS alone (Q=1 40.8 % after 30 epochs). The OSB of another code of the same
+# signal is now taken (component <-> combined, as the HAS path, #473): 100 %.
+# Real products give one tracking mode per signal, e.g. GFZ MGEX: Galileo X only.
+add_test(NAME igs_pppar_ge_cqbias
+    COMMAND bash -c "awk '!($1==\"OSB\" && $3 ~ /^E/ && $4 ~ /X$/)' \
+        ${_IGSDATA}/COD0MGXFIN_2026021_01D_OSB.BIA > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA && \
+        printf '[files]\\nbias_sinex = \"%s\"\\n' ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.BIA \
+        > ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${CMAKE_BINARY_DIR}/igs_pppar_ge_cqbias.toml \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos \
+        ${_IGSDATA}/30340210.26o \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK \
+        2> ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+# The replay is the setup of igs_pppar_ge_cqbias_out. DEPENDS would only
+# order tests already selected, so `ctest -R igs_pppar_ge_cqbias_warning`
+# alone would read a missing or old log (#659).
+set_tests_properties(igs_pppar_ge_cqbias PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_cqbias_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_cqbias_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 80
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_cqbias_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# the fallback is reported, once per satellite and code (the defect was silent).
+# E02 is not in the 3034 window, so a count on that satellite stays 0. No
+# warning line may repeat, whichever satellites are actually tracked.
+add_test(NAME igs_pppar_ge_cqbias_warning
+    COMMAND bash -c "grep -q 'warning : Bias-SINEX has no phase bias L1X for E[0-9]*, the bias of L1C is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        grep -q 'warning : Bias-SINEX has no code bias C5X for E[0-9]*, the bias of C5Q is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err && \
+        test -z \"$(grep -o 'warning : Bias-SINEX has no .* is used' \
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_cqbias.err | sort | uniq -d)\""
+)
+set_tests_properties(igs_pppar_ge_cqbias_warning PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_cqbias_out"
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME shift_rinex_obs_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py --selftest)
+set_tests_properties(shift_rinex_obs_selftest PROPERTIES LABELS "utest")
+
+# Same case with a receiver GPS-Galileo bias of ~53 m: 50 m added to every
+# Galileo code and phase of 3034 (its own bias is ~3 m). With precise
+# ephemerides the PPP clocks were initialized from the SPP GPS clock alone, so
+# every Galileo prefit residual exceeded the 30 m innovation gate and the run
+# fixed on GPS alone (Q=1 42 % after 30 epochs, 95 % 3D 28.7 cm). The SPP
+# inter-system terms are now added (#521): 100 %, as without the shift.
+add_test(NAME igs_pppar_ge_isb
+    COMMAND bash -c "${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py \
+        ${_IGSDATA}/30340210.26o ${CMAKE_BINARY_DIR}/igs_pppar_ge_isb.obs --sys E --offset 50 && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${_IGS_3034_ANTENNA} \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_isb.pos \
+        ${CMAKE_BINARY_DIR}/igs_pppar_ge_isb.obs \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_isb PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_isb_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_isb_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 30
+        --min-fix-rate 90
+        --min-epochs 200
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_isb.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_isb_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_isb_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
+# Observations every 120 s with a steady ionospheric change (#802): the L1
+# delay of every GPS and Galileo satellite grows by 1 mm/s from the first
+# epoch, so the geometry-free phase changes by 7.8 cm (GPS L1-L2) and 9.5 cm
+# (Galileo E1-E5a) between two epochs. The geometry-free slip test compared
+# that change with the 0.05 m threshold whatever the interval, reset every
+# ambiguity at every epoch and never fixed (Q=1 0 %, 95 % 3D 2.16 m after 8
+# epochs). It now removes the rate of the previous interval when both
+# intervals are longer than 30 s: 100 %, 7.3 cm. At 30 s the change stays
+# below the threshold, and the same input fixes before and after the change
+# (100 %, 8.2 cm after 30 epochs).
+add_test(NAME igs_pppar_ge_ti120
+    COMMAND bash -c "${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/shift_rinex_obs.py \
+        ${_IGSDATA}/30340210.26o ${CMAKE_BINARY_DIR}/igs_pppar_ge_ti120.obs --sys GE --iono-rate 0.001 && \
+        $<TARGET_FILE:mrtk> post \
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar.toml \
+        -k ${_IGS_3034_ANTENNA} \
+        -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00 -ti 120 \
+        -o ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_ti120.pos \
+        ${CMAKE_BINARY_DIR}/igs_pppar_ge_ti120.obs \
+        ${_IGSDATA}/BRDC00IGS_2026021_GE.rnx \
+        ${_IGSDATA}/COD0MGXFIN_2026021_05M_ORB.SP3 \
+        ${_IGSDATA}/COD0MGXFIN_2026021_30S_CLK.CLK"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_ti120 PROPERTIES
+    FIXTURES_REQUIRED igs_data
+    FIXTURES_SETUP    igs_pppar_ge_ti120_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;pppar"
+)
+
+add_test(NAME igs_pppar_ge_ti120_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --f5 ${_IGSDATA}/93034.26.pos
+        --date 2026/01/21
+        --tolerance 0.15
+        --skip-epochs 8
+        --min-fix-rate 90
+        --min-epochs 40
+        ${CMAKE_BINARY_DIR}/out_igs_pppar_ge_ti120.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_pppar_ge_ti120_check PROPERTIES
+    FIXTURES_REQUIRED "igs_data;igs_pppar_ge_ti120_out"
+    LABELS            "absolute;igs;ppp;pppar"
+)
+
 # ── receiver code bias coverage (#263) ───────────────────────────────────────
 # The COD MGEX bias-sinex product used above has no station-level (receiver)
 # OSB records, so nav->osb.rsatcb/rsyscb are never populated by the tests
@@ -3882,6 +4676,7 @@ add_test(NAME igs_pppar_gps_recvbias
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps_recvbias.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
         ${_IGSDATA}/30340210.26o
@@ -3901,8 +4696,8 @@ add_test(NAME igs_pppar_gps_recvbias_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_recvbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3921,6 +4716,7 @@ add_test(NAME igs_pppar_gps_recvbias_unbias
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps_unbias.toml
         -k ${_IGS_GPS_SEMICODELESS}
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
         ${_IGSDATA}/30340210.26o
@@ -3940,8 +4736,8 @@ add_test(NAME igs_pppar_gps_recvbias_unbias_check
         --f5 ${_IGSDATA}/93034.26.pos
         --date 2026/01/21
         --tolerance 0.15
-        --skip-epochs 30
-        --min-epochs 200
+        --skip-epochs 60
+        --min-epochs 170
         ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias.pos
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -3960,6 +4756,7 @@ add_test(NAME igs_pppar_gps_unbias_missing
         -x 4
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_gps.toml
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_igspppar_unbias.toml
+        -k ${_IGS_3034_ANTENNA}
         -ts 2026/01/21 0:00:00 -te 2026/01/21 2:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_pppar_gps_unbias_missing.pos
         ${_IGSDATA}/30340210.26o
@@ -3987,45 +4784,41 @@ set_tests_properties(igs_pppar_gps_unbias_missing_check PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
-# IGS-products iono-free frequency fallback regression (#135)
+# IGS-products iono-free float PPP on ECJ02 (#135, #476, #141)
 # Source: ECJ02 u-blox raw log, 2026-05-01, first 1 h window.
 # Reference coordinate: full-day static PPP median from the same raw log.
-# Test data archive: tests/data/igs/igs_iflc_testdata.tar.gz
+# Dataset igs_iflc-v1: provenance in tests/data/igs_iflc/README.md. The
+# [files] paths of the config point into the dataset directory.
 # -----------------------------------------------------------------------------
-add_test(NAME igs_iflc_setup
-    COMMAND bash -c "tar xzf ${_IGSDATA}/igs_iflc_testdata.tar.gz -C ${_IGSDATA}"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
+set(_IFLCDATA ${CMAKE_BINARY_DIR}/tests/data/igs_iflc)
+mrtk_dataset_setup_test(igs_iflc_setup igs_iflc-v1 ${_IFLCDATA})
 set_tests_properties(igs_iflc_setup PROPERTIES
     FIXTURES_SETUP  igs_iflc_data
-    TIMEOUT         30
     LABELS          "regression;igs;ppp;iflc"
 )
 
-add_test(NAME igs_iflc_cleanup
-    COMMAND bash -c "rm -f \
-        ${_IGSDATA}/ECJ02_26050100_01H.obs \
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx \
-        ${_IGSDATA}/igs20_iflc_trim.atx \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_01D_OSB.BIA \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3 \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_12H_ERP.ERP \
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK"
-)
-set_tests_properties(igs_iflc_cleanup PROPERTIES
-    FIXTURES_CLEANUP igs_iflc_data
-    LABELS           "regression;igs;ppp;iflc"
-)
+set(_IFLC_CONF_IN ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml)
+set(_IFLC_CONF ${CMAKE_BINARY_DIR}/igs_iflc/rnx2rtkp_iflc_fallback.toml)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_IFLC_CONF_IN})
+file(READ ${_IFLC_CONF_IN} _iflc_toml)
+string(FIND "${_iflc_toml}" "\"./tests/data/igs/" _pos)
+if(_pos EQUAL -1)
+    message(FATAL_ERROR "${_IFLC_CONF_IN}: no ./tests/data/igs/ path to point at the dataset")
+endif()
+string(REPLACE "\"./tests/data/igs/" "\"${_IFLCDATA}/" _iflc_toml "${_iflc_toml}")
+file(WRITE ${_IFLC_CONF} "${_iflc_toml}")
+set(_IFLC_INPUTS
+    ${_IFLCDATA}/ECJ02_26050100_01H.obs
+    ${_IFLCDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
+    ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK)
 
 add_test(NAME igs_iflc_ppp
     COMMAND $<TARGET_FILE:mrtk> post
-        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml
+        -k ${_IFLC_CONF}
         -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
         -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp.pos
-        ${_IGSDATA}/ECJ02_26050100_01H.obs
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        ${_IFLC_INPUTS}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(igs_iflc_ppp PROPERTIES
@@ -4048,6 +4841,69 @@ set_tests_properties(igs_iflc_ppp_check PROPERTIES
     LABELS            "absolute;igs;ppp;iflc"
 )
 
+# Slip on the second carrier when the iono-free pair takes it from slot 2 (#135,
+# #764). With the "signals" of the config above E5b sits in slot 1; without them it
+# is the fallback for E5a, which the slip tests of the slots below nf do not see.
+# Galileo only, kinematic, forward: three of seven satellites slip on E5b at
+# 00:40:00, and the solution must agree with the one without the slip. Backward
+# processing does not see a flag of the "code" case in the right epoch.
+#   code  the codes are there: udbias_ppp() sets the bias anew
+#   drop  the slipped satellites have no code: udbias_ppp() drops the bias
+#   skip  no satellite has a code, so no single point position: pppskip() does
+# Measured 0.022 m (code), 0.026 m (drop) and 0.021 m (skip) rms, against 2.1 m
+# when the slip is not seen.
+string(REGEX REPLACE "\nsignals = [^\n]*" "" _iflc_slot2_toml "${_iflc_toml}")
+string(REPLACE "mode = \"ppp-static\"" "mode = \"ppp-kine\"" _iflc_slot2_toml "${_iflc_slot2_toml}")
+string(REPLACE "solution_type = \"combined\"" "solution_type = \"forward\"" _iflc_slot2_toml "${_iflc_slot2_toml}")
+set(_IFLC_SLOT2_CONF ${CMAKE_BINARY_DIR}/igs_iflc/iflc_slot2_kine.toml)
+file(WRITE ${_IFLC_SLOT2_CONF} "${_iflc_slot2_toml}")
+foreach(_case ref code drop skip)
+    set(_obs ${_IFLCDATA}/ECJ02_26050100_01H.obs)
+    set(_fixtures igs_iflc_data)
+    if(NOT _case STREQUAL "ref")
+        set(_obs ${CMAKE_BINARY_DIR}/igs_iflc/ECJ02_slip_${_case}.obs)
+        list(APPEND _fixtures igs_iflc_slip_${_case}_obs)
+        if(_case STREQUAL "code")
+            set(_no_code none)
+        elseif(_case STREQUAL "drop")
+            set(_no_code slipped)
+        else()
+            set(_no_code all)
+        endif()
+        add_test(NAME igs_iflc_slip_${_case}_obs
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py slip
+                ${_IFLCDATA}/ECJ02_26050100_01H.obs ${_obs}
+                --at 00:40:00 --sats E10 E12 E25 --second-only --no-code ${_no_code})
+        set_tests_properties(igs_iflc_slip_${_case}_obs PROPERTIES
+            FIXTURES_REQUIRED igs_iflc_data
+            FIXTURES_SETUP    igs_iflc_slip_${_case}_obs
+            LABELS            "regression;igs;ppp;iflc")
+    endif()
+    add_test(NAME igs_iflc_slip_${_case}
+        COMMAND $<TARGET_FILE:mrtk> post -k ${_IFLC_SLOT2_CONF}
+            -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
+            -o ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_${_case}.pos
+            ${_obs}
+            ${_IFLCDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
+            ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
+            ${_IFLCDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(igs_iflc_slip_${_case} PROPERTIES
+        FIXTURES_REQUIRED "${_fixtures}"
+        FIXTURES_SETUP    igs_iflc_slip_${_case}_out
+        TIMEOUT           180
+        LABELS            "regression;igs;ppp;iflc")
+    if(NOT _case STREQUAL "ref")
+        add_test(NAME igs_iflc_slip_${_case}_check
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+                ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_${_case}.pos ${CMAKE_BINARY_DIR}/out_igs_iflc_slip_ref.pos
+                --after 00:40:00 --max-rms 0.10 --min-epochs 38)
+        set_tests_properties(igs_iflc_slip_${_case}_check PROPERTIES
+            FIXTURES_REQUIRED "igs_iflc_data;igs_iflc_slip_${_case}_out;igs_iflc_slip_ref_out"
+            LABELS            "regression;igs;ppp;iflc")
+    endif()
+endforeach()
+
 # Galileo-only on the same data (#476): the PPP clock state was initialized from
 # the SPP GPS clock term, which is ~0 when SPP uses no GPS satellite. ECJ02 has
 # a ~43 ms receiver clock bias, so every Galileo measurement was rejected and no
@@ -4055,18 +4911,17 @@ set_tests_properties(igs_iflc_ppp_check PROPERTIES
 # Measured: 3D 1σ 8.1 cm / 95% 15.0 cm; tolerance 0.25 m (95% + ~10 cm).
 add_test(NAME igs_iflc_ppp_gal
     COMMAND $<TARGET_FILE:mrtk> post
-        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_fallback.toml
+        -k ${_IFLC_CONF}
         -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
         -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
+        -y 1
         -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos
-        ${_IGSDATA}/ECJ02_26050100_01H.obs
-        ${_IGSDATA}/BRDM00DLR_S_20261210000_01D_MN.rnx
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_05M_ORB.SP3
-        ${_IGSDATA}/COD0MGXFIN_20261210000_01D_30S_CLK.CLK
+        ${_IFLC_INPUTS}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(igs_iflc_ppp_gal PROPERTIES
     FIXTURES_REQUIRED igs_iflc_data
+    FIXTURES_SETUP    igs_iflc_ppp_gal_out
     TIMEOUT           180
     LABELS            "regression;igs;ppp;iflc"
 )
@@ -4083,6 +4938,126 @@ set_tests_properties(igs_iflc_ppp_gal_check PROPERTIES
     DEPENDS           igs_iflc_ppp_gal
     FIXTURES_REQUIRED igs_iflc_data
     LABELS            "absolute;igs;ppp;iflc"
+)
+
+add_test(NAME compare_pos_abs_selftest
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS} --selftest)
+set_tests_properties(compare_pos_abs_selftest PROPERTIES LABELS "utest")
+
+add_test(NAME stat_clk_checker_selftest
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py --selftest)
+set_tests_properties(stat_clk_checker_selftest PROPERTIES LABELS "utest")
+
+# $CLK of the status file holds the receiver clock of every system in use
+# (#520). The record had the GPS and GLONASS states only: this Galileo-only run
+# reported 0 with the initial standard deviation of 200 ns, not the Galileo
+# clock. has296_ppp (GPS + Galileo) checks two clocks in one record.
+add_test(NAME igs_iflc_ppp_gal_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_gal.pos.stat
+        --used E --unused G R C I J C2 --min-records 226
+)
+set_tests_properties(igs_iflc_ppp_gal_clk_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_gal_out
+    LABELS            "regression;igs;ppp;iflc"
+)
+
+# GLONASS L1/L2 C/A added to the igs_iflc_ppp systems (#141). COD MGX has no
+# satellite GLONASS OSB (station-satellite pairs only), and the float
+# iono-free model does not read OSB anyway; the receiver code IFB of the F9P
+# (iono-free code residuals about +0.8 m per frequency channel) is covered by
+# the (0.6 m)^2 of VAR_GLO_IFB only. Measured, identical with Accelerate and the
+# internal LU solver: 20.1 satellites (min 17), 3D 1σ 5.5 cm / 95% 7.9 cm
+# (igs_iflc_ppp: 14.5 satellites, 7.5 / 11.5 cm). Without the GLONASS satellite
+# antenna entries the result is 23.6 / 25.5 cm; tolerance 0.15 m catches that.
+# It does not catch lost GLONASS satellites: with one left the run has 15.5
+# satellites and 7.5 / 11.5 cm, so a mean of 18 satellites is gated as well.
+add_test(NAME igs_iflc_ppp_glo
+    COMMAND $<TARGET_FILE:mrtk> post
+        -k ${_IFLC_CONF}
+        -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_glonass.toml
+        -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00
+        -y 1
+        -o ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos
+        ${_IFLC_INPUTS}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_iflc_ppp_glo PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_data
+    FIXTURES_SETUP    igs_iflc_ppp_glo_out
+    TIMEOUT           180
+    LABELS            "regression;igs;ppp;iflc"
+)
+
+add_test(NAME igs_iflc_ppp_glo_check
+    COMMAND ${Python3_EXECUTABLE} ${_COMPARE_POS_ABS}
+        --llh 35.666334193,139.792201653,59.8539
+        --tolerance 0.15
+        --min-epochs 113
+        --min-mean-ns 18
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(igs_iflc_ppp_glo_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_glo_out
+    LABELS            "absolute;igs;ppp;iflc"
+)
+
+# The GLONASS receiver clock is estimated in every record. BeiDou is in neither
+# list: its clock is 0 in every record of this hour, with or without GLONASS.
+add_test(NAME igs_iflc_ppp_glo_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_igs_iflc_ppp_glo.pos.stat
+        --used G R E J --unused I --min-records 226
+)
+set_tests_properties(igs_iflc_ppp_glo_clk_check PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_ppp_glo_out
+    LABELS            "regression;igs;ppp;iflc"
+)
+
+# Satellites used without a satellite antenna entry are named on stderr, once
+# each (#797). The antenna file of the dataset holds every satellite in the
+# solution, so the three runs above must name none.
+set_tests_properties(igs_iflc_ppp igs_iflc_ppp_gal igs_iflc_ppp_glo PROPERTIES
+    FAIL_REGULAR_EXPRESSION "no satellite antenna entry")
+
+# With a trimmed copy the satellites named must be those $SAT reports as used.
+# no_glo: no GLONASS entry; no_sat: receiver antennas only; no_file: none
+# configured, no warning; rtk: relative mode (zero baseline) with the precise
+# ephemeris.
+set(_SATANT_POST -- $<TARGET_FILE:mrtk> post
+    -k ${_IFLC_CONF} -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_glonass.toml)
+set(_SATANT_SPAN -ts 2026/05/01 0:00:00 -te 2026/05/01 1:00:00)
+function(_satant_test name case)
+    add_test(NAME igs_iflc_satant_${name}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_satant_warning.py
+            ${case} --atx ${_IFLCDATA}/igs20_iflc_trim.atx
+            --work ${CMAKE_BINARY_DIR}/igs_iflc/satant_${name}
+            ${_SATANT_POST} ${ARGN} ${_SATANT_SPAN} ${_IFLC_INPUTS}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(igs_iflc_satant_${name} PROPERTIES
+        FIXTURES_REQUIRED igs_iflc_data
+        TIMEOUT           60
+        LABELS            "regression;igs;ppp;iflc"
+    )
+endfunction()
+_satant_test(no_glo  --drop=R)
+_satant_test(no_sat  --drop=all)
+_satant_test(no_file --no-file)
+_satant_test(rtk     --drop=R
+    -k ${CMAKE_SOURCE_DIR}/tests/cmake/igs_iflc_zero_baseline.toml
+    -l 35.666334193 139.792201653 59.8539
+    ${_IFLCDATA}/ECJ02_26050100_01H.obs)
+
+add_test(NAME has296_ppp_clk_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_stat_clk.py
+        ${CMAKE_BINARY_DIR}/out_has296_ppp.pos.stat
+        --used G E --unused R C I J C2 --min-records 3300
+)
+set_tests_properties(has296_ppp_clk_check PROPERTIES
+    FIXTURES_REQUIRED has296_ppp_out
+    LABELS            "regression;has;ppp"
 )
 
 # -----------------------------------------------------------------------------
@@ -4217,7 +5192,7 @@ add_test(NAME has_extract
 )
 set_tests_properties(has_extract PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           60
     LABELS            "regression;has"
 )
@@ -4231,12 +5206,58 @@ add_test(NAME has_convert
 )
 set_tests_properties(has_convert PROPERTIES
     FIXTURES_REQUIRED has_data
-    DEPENDS           has_setup
+    FIXTURES_SETUP    has_inputs
     TIMEOUT           120
     LABELS            "regression;has"
 )
 
+# ── dump --has-bnc: .has → BNC broadcast-correction text (#763) ───────────────
+# utest_has_bnc_data: the record of every decoded message matches the ssr_t the
+# decoder wrote. has_bnc: the 15-min file decodes 874 messages, 109 distinct
+# (the collector restarts on the next page of a completed message), written as
+# 128 blocks (19 ORBIT + 19 CODE_BIAS from orbit messages, 90 CLOCK) with no
+# epoch going back and no clock left out; check_has_bnc.py checks the layout.
+# The counts are fixture constants like the record count of has_extract.
+# They require has_data as well: has_cleanup removes the .has file when the
+# last test of has_data has run.
+add_test(NAME utest_has_bnc_data
+    COMMAND utest_has_bnc ${_HASDATA}/G5P3162a_15m.has
+    WORKING_DIRECTORY ${_UTEST_DIR}
+)
+set_tests_properties(utest_has_bnc_data PROPERTIES
+    FIXTURES_REQUIRED "has_data;has_inputs"
+    TIMEOUT           60
+    LABELS            "regression;has"
+)
+add_test(NAME has_bnc
+    COMMAND bash -c "\"$0\" dump --has-bnc -o \"$1\" \"$2\" 2>&1 | grep -q '^874 messages decoded, 765 repeats skipped, 109 messages written (128 blocks); 0 blocks out of epoch order; clocks left out: 0 without IODref, 0 not to be used$' && \"$3\" \"$4\" \"$1\" --expect ORBIT=19 --expect CLOCK=90 --expect CODE_BIAS=19 --expect PHASE_BIAS=0"
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_has_bnc.ssr
+        ${_HASDATA}/G5P3162a_15m.has
+        ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/scripts/tests/check_has_bnc.py
+)
+set_tests_properties(has_bnc PROPERTIES
+    FIXTURES_REQUIRED "has_data;has_inputs"
+    TIMEOUT           60
+    LABELS            "regression;has"
+)
+# A write error (here: stdout closed) is an error with a nonzero exit status.
+add_test(NAME has_bnc_write_error
+    COMMAND bash -c "\"$0\" dump --has-bnc \"$1\" 2>&1 >&-; s=$?; echo status=$s"
+        $<TARGET_FILE:mrtk>
+        ${_HASDATA}/G5P3162a_15m.has
+)
+set_tests_properties(has_bnc_write_error PROPERTIES
+    FIXTURES_REQUIRED       "has_data;has_inputs"
+    PASS_REGULAR_EXPRESSION "Output write error: stdout.*status=255"
+    TIMEOUT                 60
+    LABELS                  "regression;has"
+)
+
 # ── post: Galileo HAS float PPP ───────────────────────────────────────────────
+# has_extract and has_convert are the setup of the fixture has_inputs, so that
+# `ctest -R '^has_ppp$'` runs them as well (#646).
 add_test(NAME has_ppp
     COMMAND $<TARGET_FILE:mrtk> post
         -k ${CMAKE_SOURCE_DIR}/conf/has/ppp_gal_has.toml
@@ -4248,8 +5269,7 @@ add_test(NAME has_ppp
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(has_ppp PROPERTIES
-    FIXTURES_REQUIRED has_data
-    DEPENDS           "has_convert;has_extract"
+    FIXTURES_REQUIRED "has_data;has_inputs"
     TIMEOUT           180
     LABELS            "regression;has;ppp"
 )
@@ -4561,9 +5581,9 @@ set_tests_properties(b2b_ppp PROPERTIES
     LABELS            "regression;b2b;ppp"
 )
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU +0.129/-0.050/+0.272 m (horiz 0.139, 3D 0.305),
-# replay +0.136/-0.043/+0.148 m (horiz 0.142, 3D 0.205). BeiDou-only float PPP
+# Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
+# vs the reference: post dENU +0.112/-0.032/+0.100 m (horiz 0.116, 3D 0.153),
+# replay +0.123/-0.028/+0.016 m (horiz 0.126, 3D 0.127). BeiDou-only float PPP
 # is still converging at the end of the hour (U), so the gates (0.30 m horiz,
 # 0.60 m 3D, ~2x) catch regressions, not the service accuracy. Post: 3499 of
 # 3557 epochs (0.984); the replay starts ~48 s later (first BDSCNav1 at
@@ -4663,12 +5683,15 @@ set_tests_properties(pvs_ppp PROPERTIES
     LABELS            "regression;pvs;ppp"
 )
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference: post dENU -0.121/-0.017/+0.183 m (horiz 0.122, 3D 0.22),
-# replay -0.130/-0.019/+0.179 m (horiz 0.131, 3D 0.22), 10.4 satellites
-# (GPS L1/L5 + Galileo E1/E5a). Gates as b2b_ppp_check (0.30 m horiz, 0.60 m
-# 3D). Post: 3499 of 3557 epochs (0.984); the replay has 3498 and is not
-# bit-reproducible, hence 0.90.
+# Thresholds, last 20 min against the reference, measured 2026-12-27
+# (igs14_L5copy.atx) and equal to 2 mm with Accelerate and with the internal
+# solver: post H95 0.132 / V95 0.244 m, replay (5 runs, all equal) 0.134 /
+# 0.245 m, 10.2 satellites (GPS L1/L5 + Galileo E1/E5a). H95 and V95 gates 2x.
+# The gate on the mean (0.30 m horiz, 0.60 m 3D) passed with half the clock
+# correction and without Galileo; these do not. A run without the orbit
+# corrections still passes here, the pvs_alby_* checks fail on it. Mean
+# satellite count >= 9: one system alone has at most 5.4. Post: 3499 of 3557
+# epochs (0.984); the replay has 3498 and is not bit-reproducible, hence 0.90.
 add_test(NAME pvs_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
         ${CMAKE_BINARY_DIR}/out_pvs_ppp.pos
@@ -4677,8 +5700,9 @@ add_test(NAME pvs_ppp_check
         --min-ratio 0.95
         --interval 1
         --last-min 20
-        --max-horiz 0.30
-        --max-3d 0.60
+        --max-h95 0.27
+        --max-v95 0.49
+        --min-mean-ns 9
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(pvs_ppp_check PROPERTIES
@@ -4707,8 +5731,9 @@ add_test(NAME rtkrcv_pvs_check
         --min-ratio 0.90
         --interval 1
         --last-min 20
-        --max-horiz 0.30
-        --max-3d 0.60
+        --max-h95 0.27
+        --max-v95 0.49
+        --min-mean-ns 9
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_pvs_check PROPERTIES
@@ -4745,7 +5770,8 @@ set_tests_properties(southpan_setup PROPERTIES
 )
 set(_PVS_ATX ${CMAKE_SOURCE_DIR}/tests/data/claslib/igs14_L5copy.atx)
 
-function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends)
+# max_h95 / max_v95: empty for a case without an accuracy gate
+function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_h95 max_v95 min_ns depends)
     set(_conf ${CMAKE_BINARY_DIR}/pvs/${name}.toml)
     file(READ ${CMAKE_SOURCE_DIR}/conf/pvs/ppp_southpan_pvs.toml _t)
     string(REPLACE "mode = \"ppp-kine\"" "mode = \"${mode}\"" _t "${_t}")
@@ -4762,6 +5788,10 @@ function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends
         TIMEOUT           180
         LABELS            "regression;pvs;ppp")
     separate_arguments(_ref UNIX_COMMAND "${ref_xyz}")
+    set(_acc "")
+    if(NOT max_h95 STREQUAL "")
+        set(_acc --max-h95 ${max_h95} --max-v95 ${max_v95})
+    endif()
     add_test(NAME ${name}_check
         COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
             ${CMAKE_BINARY_DIR}/out_${name}.pos
@@ -4770,8 +5800,8 @@ function(_pvs_ppp name mode obs nav corr ref_xyz epochs max_horiz max_3d depends
             --min-ratio 0.95
             --interval 1
             --last-min 20
-            --max-horiz ${max_horiz}
-            --max-3d ${max_3d}
+            ${_acc}
+            --min-mean-ns ${min_ns}
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(${name}_check PROPERTIES
         DEPENDS           ${name}
@@ -4786,22 +5816,94 @@ set_tests_properties(pvs_alic_das2sbs PROPERTIES
     FIXTURES_REQUIRED southpan_data
     LABELS            "regression;pvs")
 
-# Thresholds: measured 2026-11-06 (igs14_L5copy.atx), mean of the last 20 min
-# vs the reference (11.7 / 11.0 satellites):
-#   pvs_alby_kin     dENU -0.008/-0.046/+0.119 m (horiz 0.047, 3D 0.128)
-#   pvs_alby_static  dENU +0.058/-0.050/+0.060 m (horiz 0.077, 3D 0.098)
-#   pvs_alic_kin     dENU -0.580/-0.196/-0.889 m (horiz 0.612, 3D 1.08)
-# ALBY gates ~2x. ALIC: cssrlib (test_ppppvs.py, static) also ends ~1.1 m low
-# on this hour. The reference matches IGS SINEX to ~1 cm and CODE-products
-# PPP (Galileo E1/E5a) of the same observations ends within 0.17 m, so the
-# offset is in the DAS-logged corrections. DAS input is not validated (#462);
-# its gate only catches a broken DAS path. See tests/data/southpan/README.md.
+# Thresholds, last 20 min against the reference, measured 2026-12-27
+# (igs14_L5copy.atx), equal to 1 mm with Accelerate and the internal solver:
+#   pvs_alby_kin     H95 0.073 / V95 0.167 m, 11.2 satellites
+#   pvs_alby_static  H95 0.114 / V95 0.078 m, 11.2 satellites
+# H95 and V95 gates 2x, mean satellite count >= 10 (one system alone has at
+# most 6.3). The gates on the mean (0.15 m horiz, 0.30 / 0.25 m 3D) passed
+# without GPS, and the static one without Galileo; these do not.
+#   pvs_alic_kin     no accuracy gate, 10.4 satellites
+# The PVS corrections of 2025-04 were about four times noisier than those of
+# 2025-08 and later (#462), so the solution is about 1 m off (H95 0.950 / V95
+# 1.212 m) for a reason outside MRTKLIB. The check only shows that a DAS log
+# reaches the engine: epoch count and mean satellite count >= 9.
+# See tests/data/southpan/README.md.
 _pvs_ppp(pvs_alby_kin ppp-kine ALBY233h.obs BRD4233h.rnx ALBY233h.sbs
-    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.30 "")
+    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.34 10 "")
 _pvs_ppp(pvs_alby_static ppp-static ALBY233h.obs BRD4233h.rnx ALBY233h.sbs
-    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.15 0.25 "")
+    "-2441715.2741 4629128.6896 -3633362.5218" 3600 0.23 0.16 10 "")
 _pvs_ppp(pvs_alic_kin ppp-kine ALIC110f.obs BRD4110f.rnx ALIC110f.sbs
-    "-4052052.9320 4212835.9496 -2545104.3074" 3660 1.20 2.00 pvs_alic_das2sbs)
+    "-4052052.9320 4212835.9496 -2545104.3074" 3660 "" "" 9 pvs_alic_das2sbs)
+
+# PPP keeps its ambiguities while only the corrections are missing (#764): the
+# ALBY hour without the messages of 70 s, from 07:40:00 on. Each satellite is
+# then without a valid correction for about half a minute. From 07:41:10 on the
+# solution must agree with pvs_alby_kin: 0.047 m rms, against 2.1 m when the
+# phase biases are reset after maxout = 5 epochs. Most of the 0.047 m is from
+# the first 40 s, with 5 or 6 satellites; from 07:42:00 on it is 0.004 m,
+# against 0.42 m.
+set_tests_properties(pvs_alby_kin PROPERTIES FIXTURES_SETUP pvs_alby_kin_out)
+add_test(NAME pvs_alby_gap_cut
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py cut
+        ${_PVSDATA}/ALBY233h.sbs ${_PVSDATA}/ALBY233h_gap.sbs --start 2400 --duration 70)
+set_tests_properties(pvs_alby_gap_cut PROPERTIES
+    FIXTURES_REQUIRED southpan_data
+    FIXTURES_SETUP    pvs_alby_gap_sbs
+    LABELS            "regression;pvs;ppp")
+add_test(NAME pvs_alby_gap
+    COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_BINARY_DIR}/pvs/pvs_alby_kin.toml
+        -o ${CMAKE_BINARY_DIR}/out_pvs_alby_gap.pos
+        ${_PVSDATA}/ALBY233h.obs ${_PVSDATA}/BRD4233h.rnx ${_PVSDATA}/ALBY233h_gap.sbs
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pvs_alby_gap PROPERTIES
+    FIXTURES_REQUIRED "southpan_data;claslib_data;pvs_alby_gap_sbs"
+    FIXTURES_SETUP    pvs_alby_gap_out
+    TIMEOUT           180
+    LABELS            "regression;pvs;ppp")
+add_test(NAME pvs_alby_gap_check
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+        ${CMAKE_BINARY_DIR}/out_pvs_alby_gap.pos ${CMAKE_BINARY_DIR}/out_pvs_alby_kin.pos
+        --after 07:41:10 --max-rms 0.10)
+set_tests_properties(pvs_alby_gap_check PROPERTIES
+    FIXTURES_REQUIRED "southpan_data;pvs_alby_gap_out;pvs_alby_kin_out"
+    LABELS            "regression;pvs;ppp")
+
+# The same gap with a slip of six satellites in an epoch without their codes. The
+# slipped biases must not be kept. Each case covers one rule, and fails without it:
+#   slip      07:40:40, some of them still have a correction: udbias_ppp() drops
+#             the bias. 0.046 m rms, against 0.88 m without the rule
+#   slip_spp  07:41:30, no single point position: pppskip() drops the bias.
+#             0.061 m rms, against 0.62 m without the rule
+foreach(_case "slip;07:40:40" "slip_spp;07:41:30")
+    list(GET _case 0 _name)
+    list(GET _case 1 _at)
+    add_test(NAME pvs_alby_gap_${_name}_obs
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py slip
+            ${_PVSDATA}/ALBY233h.obs ${_PVSDATA}/ALBY233h_${_name}.obs
+            --at ${_at} --sats G18 G23 G28 E10 E24 E31)
+    set_tests_properties(pvs_alby_gap_${_name}_obs PROPERTIES
+        FIXTURES_REQUIRED southpan_data
+        FIXTURES_SETUP    pvs_alby_${_name}_obs
+        LABELS            "regression;pvs;ppp")
+    add_test(NAME pvs_alby_gap_${_name}
+        COMMAND $<TARGET_FILE:mrtk> post -k ${CMAKE_BINARY_DIR}/pvs/pvs_alby_kin.toml
+            -o ${CMAKE_BINARY_DIR}/out_pvs_alby_gap_${_name}.pos
+            ${_PVSDATA}/ALBY233h_${_name}.obs ${_PVSDATA}/BRD4233h.rnx ${_PVSDATA}/ALBY233h_gap.sbs
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(pvs_alby_gap_${_name} PROPERTIES
+        FIXTURES_REQUIRED "southpan_data;claslib_data;pvs_alby_gap_sbs;pvs_alby_${_name}_obs"
+        FIXTURES_SETUP    pvs_alby_gap_${_name}_out
+        TIMEOUT           180
+        LABELS            "regression;pvs;ppp")
+    add_test(NAME pvs_alby_gap_${_name}_check
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py check
+            ${CMAKE_BINARY_DIR}/out_pvs_alby_gap_${_name}.pos ${CMAKE_BINARY_DIR}/out_pvs_alby_kin.pos
+            --after 07:43:00 --max-rms 0.15)
+    set_tests_properties(pvs_alby_gap_${_name}_check PROPERTIES
+        FIXTURES_REQUIRED "southpan_data;pvs_alby_gap_${_name}_out;pvs_alby_kin_out"
+        LABELS            "regression;pvs;ppp")
+endforeach()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # QZSS L6 handover regression (#372)
@@ -5133,6 +6235,50 @@ add_test(NAME clas_l6gap_checker_selftest
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_clas_l6gap.py --selftest)
 set_tests_properties(clas_l6gap_checker_selftest PROPERTIES LABELS "utest;claslib")
 
+# ── Trace files of convert, ssr2obs, dump and cssr2rtcm3 (#827) ──────────────
+# Without a runtime context trace*() write nothing: the four subcommands took a
+# trace level, exited 0 and left no trace file. Each one runs here in a
+# directory of its own, because the file goes to the working directory; the link
+# to tests/ is for the relative grid file paths of the configurations. The level
+# is 3, or 4 for --has-bnc: below it the HAS decoder only reports errors.
+# Only the existence of a non-empty file is tested, not the trace lines.
+# Arguments: directory, trace file, command line.
+set(_TRACE_FILE_SH [=[dir=$1; file=$2; shift 2
+    rm -rf "$dir" && mkdir -p "$dir" && cd "$dir" && ln -s "$0/tests" tests || exit 1
+    "$@" || exit 1
+    [ -s "$file" ] || { echo "$file is missing or empty"; exit 1; }]=])
+function(_trace_file_test name file fixtures labels)
+    add_test(NAME ${name}
+        COMMAND bash -c "${_TRACE_FILE_SH}" ${CMAKE_SOURCE_DIR}
+            ${CMAKE_BINARY_DIR}/${name} ${file} $<TARGET_FILE:mrtk> ${ARGN})
+    set_tests_properties(${name} PROPERTIES
+        FIXTURES_REQUIRED "${fixtures}"
+        TIMEOUT           60
+        LABELS            "${labels}")
+endfunction()
+_trace_file_test(convert_trace convbin.trace "" "regression"
+    convert -r sbf -trace 3 -o out.obs -n out.nav ${_UTEST_DIR}/sbfqzs_g5.sbf)
+_trace_file_test(ssr2obs_trace ssr2obs.trace claslib_data "regression;claslib"
+    ssr2obs -k ${CMAKE_SOURCE_DIR}/conf/claslib/ssr2obs.toml -x 3
+    -ts 2019/08/27 16:00:00 -te 2019/08/27 16:01:00 -ti 30 -o out.obs
+    ${_CLSDATA}/sept_2019239.nav ${_CLSDATA}/2019239Q.l6)
+_trace_file_test(dump_trace dumpcssr.trace claslib_data "regression;claslib"
+    dump -x 3 -grid ${_CLSDATA}/clas_grid.def
+    -ts 2019/08/27 16:00:00 -te 2019/08/27 16:01:00 -o out.csv ${_CLSDATA}/2019239Q.l6)
+_trace_file_test(dump_has_bnc_trace dumpcssr.trace "has_data;has_inputs" "regression;has"
+    dump --has-bnc -x 4 -o out.ssr ${_HASDATA}/G5P3162a_15m.has)
+_trace_file_test(cssr2rtcm3_trace cssr2rtcm3.trace claslib_data "regression;claslib"
+    cssr2rtcm3 -k ${CMAKE_SOURCE_DIR}/conf/cssr2rtcm3.toml -d 3
+    -in sbf://${_UTEST_DIR}/l6route_g5.sbf -out file://out.rtcm3)
+
+# ── mrtk sim: observation simulator ─────────────────────────────────────────
+if(MRTK_BUILD_SIM)
+    include(${PROJECT_SOURCE_DIR}/tests/cmake/sim_tests.cmake)
+endif()
+
+# ── MRTKLIB as a library of other CMake projects ────────────────────────────
+include(${PROJECT_SOURCE_DIR}/tests/consumer/consumer_tests.cmake)
+
 # ── Test timeouts under instrumentation (#298) ──────────────────────────────
 # The sanitizer and coverage presets run every test several times slower; they
 # scale each TIMEOUT above instead of raising it for the default build.
@@ -5147,3 +6293,5 @@ if(NOT MRTK_TEST_TIMEOUT_SCALE EQUAL 1)
         endif()
     endforeach()
 endif()
+
+endif() # MRTK_BUILD_TESTS

@@ -9,6 +9,7 @@ A TOML configuration file is organized into sections:
 ```toml
 [positioning]
 mode = "ppp-rtk"
+satellite_ephemeris = "brdc+ssrapc"
 elevation_mask = 15.0
 systems = ["GPS", "Galileo", "QZSS"]
 
@@ -150,6 +151,16 @@ MRTKLIB ships with ready-to-use configuration files for common use cases:
 | `conf/igs/rnx2rtkp_igspppar_gps.toml` | Integer PPP-AR, GPS-only |
 | `conf/igs/rnx2rtkp_igsrts.toml` | Float PPP, real-time RTCM-SSR stream |
 
+#### GLONASS with IGS products
+
+GLONASS works in float PPP with the iono-free model (`ionosphere = "dual-freq"`). Add it to `systems` (`conf/igs/rnx2rtkp_iflc_glonass.toml`). The RINEX reader takes GLONASS L2 C/A when the file has it and L2P otherwise, so a receiver with L2 C/A such as the u-blox F9P needs no `signals` entry for GLONASS. `signals` chooses the GLONASS L2 code only where raw receiver data is decoded (see [`signals`](../reference/config-options.md#positioning)). Two things decide whether it helps.
+
+**The antenna file must hold the GLONASS satellites.** Without their phase centre offsets GLONASS makes the solution worse. On the hour of the `igs_iflc_ppp_glo` test (ECJ02, F9P, CODE MGEX final products) the 3D error (1σ) is 7.5 cm with GPS, Galileo and QZSS, 5.5 cm with GLONASS added, and 23.6 cm with GLONASS added and an antenna file that lacks the GLONASS satellites. The full `igs20.atx` has them; a trimmed copy may not. `mrtk post` and `mrtk run` name each satellite that a solution uses without an antenna entry, once, on standard error (`warning : no satellite antenna entry loaded for R15, used without its phase centre offset`). The satellite is still used. The warning needs a configured `satellite_atx` and a `satellite_ephemeris` of `precise` or `brdc+ssrcom`, the two that apply the offset. When it names every satellite, the file was not loaded: `mrtk post` does not read it with `mode = "single"`, and `mrtk run` does not read it without a `receiver_atx`.
+
+**The receiver code inter-frequency bias is not estimated.** Each GLONASS satellite transmits on its own frequency channel, and the receiver delays the code differently on each. The COD MGEX OSB file has no satellite GLONASS biases (only station-satellite pairs for the IGS stations), and the float model does not estimate the receiver bias: it adds (0.6 m)² to the variance of GLONASS code, as upstream RTKLIB does. On the F9P the mean iono-free code residual grows by about 0.8 m per frequency channel, from −2.2 m to +3.1 m over the satellites in view; the carrier phase residuals are normal. In a forward-only run of the same hour the solution with GLONASS is worse for the first 3 minutes (2.4 m against 0.9 m at the first epoch); after that it is better at most epochs and never more than 1.5 cm worse. Convergence (horizontal error within 30 cm and vertical within 50 cm for 5 minutes) takes 330 s instead of 450 s. Estimating the bias is [#795](https://github.com/h-shiono/MRTKLIB/issues/795).
+
+GLONASS has no integer ambiguity resolution (FDMA).
+
 #### Integer PPP-AR with IGS products
 
 Resolving integer ambiguities from IGS precise products needs a satellite
@@ -158,6 +169,7 @@ Resolving integer ambiguities from IGS precise products needs a satellite
 ```toml
 [positioning]
 correction = "igs"
+satellite_ephemeris = "precise"
 
 [positioning.atmosphere]
 ionosphere = "est-stec"     # uncombined -- per-frequency ambiguity states
@@ -213,6 +225,13 @@ multipath is part of the ratio (one station gave 1.33 and 2.54 on two days).
 | Septentrio PolaRx5 family | 16 | 0.6–1.4 |
 
 With a ratio near 1 (most Septentrio stations) leave the factor at 1.0.
+
+**Code/phase ratio.** `conf/igs/rnx2rtkp_igspppar.toml` and `conf/igs/rnx2rtkp_igspppar_gps.toml` set `code_phase_ratio_L1` and `code_phase_ratio_L2` to 200 instead of the default 100. The code carries biases that persist per station and satellite, while the filter treats the code error as white noise, so a lower code weight gives the better solution. On 196 station-days of 20 IGS stations (static, GPS+Galileo, 30 s data, COD MGEX products) the median 3D RMS after two hours is 2.70 cm at 100, 1.64 cm at 150 and 1.19 cm at 200 ([#621](https://github.com/h-shiono/MRTKLIB/issues/621)). Two cases call for another value:
+
+- **Kinematic mode:** 200 gives little more than 150 there, and the worst station-day gets worse (38.0 cm instead of 33.3 cm). Prefer 150. This was measured at fixed stations; a moving receiver has not been tested.
+- **Coarse data:** with observations every 120 s, 200 and 100 give about the same kinematic solution: the median 3D RMS is 0.06 cm lower with 200, better on 69 station-days and worse on 29 ([#802](https://github.com/h-shiono/MRTKLIB/issues/802)).
+
+**GPS `C1C` bias and receiver type.** The satellite code bias for GPS `C1C` in a Bias-SINEX product does not fit every receiver type. The COD, GRG, EMR and IGS products agree with each other within 3 cm, and WUM differs from them by about 11 cm per satellite. In the stations checked for [#621](https://github.com/h-shiono/MRTKLIB/issues/621), Trimble receivers were nearer to COD, and Septentrio, Leica and most Javad receivers nearer to WUM. A mismatch mainly slows the convergence: with the WUM values for `C1C`, the non-Trimble stations converged in 5.0 instead of 8.5 minutes, while the error of a Trimble station (GPS only, 2 h) grew from 17 to 52 cm (95 %). If the convergence is slow, compare a second product. Take orbits, clocks and biases from the same product: code and phase biases belong to the clocks they were estimated with.
 
 **Constellations.** Ambiguity resolution covers GPS, Galileo, QZSS and BeiDou
 (BDS-2/BDS-3), selected with the `[ambiguity_resolution].systems` bitmask

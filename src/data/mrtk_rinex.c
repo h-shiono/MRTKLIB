@@ -574,7 +574,7 @@ static void decode_obsh(FILE* fp, char* buff, int ver, int* tsys, char tobs[][MA
     }
 }
 /* decode RINEX NAV header ---------------------------------------------------*/
-static void decode_navh(char* buff, nav_t* nav) {
+static void decode_navh(char* buff, int ver, nav_t* nav) {
     int i, j;
     char* label = buff + 60;
 
@@ -649,7 +649,8 @@ static void decode_navh(char* buff, nav_t* nav) {
                 nav->utc_gps[2] = str2num(buff, 38, 7);
                 nav->utc_gps[3] = str2num(buff, 45, 5);
             } else if (!strncmp(buff, "GLUT", 4)) {
-                nav->utc_glo[0] = -str2num(buff, 5, 17); /* tau_C */
+                /* RINEX 2.12-3.02: tau_C, 3.03- : -tau_C */
+                nav->utc_glo[0] = (ver <= 302) ? str2num(buff, 5, 17) : -str2num(buff, 5, 17);
             } else if (!strncmp(buff, "GLGP", 4)) {
                 nav->utc_glo[1] = str2num(buff, 5, 17); /* tau_GPS */
             } else if (!strncmp(buff, "GAUT", 4)) {     /* v.3.02 */
@@ -797,7 +798,7 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
                 decode_obsh(fp, buff, *ver, tsys, tobs, nav, sta);
                 break;
             case 'N':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break;
             case 'G':
                 decode_gnavh(buff, nav);
@@ -806,10 +807,10 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
                 decode_hnavh(buff, nav);
                 break;
             case 'J':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break; /* extension */
             case 'L':
-                decode_navh(buff, nav);
+                decode_navh(buff, *ver, nav);
                 break; /* extension */
         }
         if (strstr(label, "END OF HEADER")) {
@@ -1074,7 +1075,7 @@ static int addobsdata(obs_t* obs, const obsd_t* data) {
             obs->nmax *= 2;
         }
         if (!(obs_data = (obsd_t*)realloc(obs->data, sizeof(obsd_t) * obs->nmax))) {
-            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", sizeof(obsd_t), obs->nmax);
+            trace(NULL, 1, "addobsdata: malloc error n=%dx%d\n", (int)sizeof(obsd_t), obs->nmax);
             free(obs->data);
             obs->data = NULL;
             obs->n = obs->nmax = 0;
@@ -1296,7 +1297,7 @@ static int readrnxobs(FILE* fp, gtime_t ts, gtime_t te, double tint, const char*
     uint8_t slips[MAXSAT][NFREQ + NEXOBS] = {{0}};
     int i, n, flag = 0, stat = 0;
 
-    trace(NULL, 4, "readrnxobs: rcv=%d ver=%.2f tsys=%d\n", rcv, ver / 100.0, tsys);
+    trace(NULL, 4, "readrnxobs: rcv=%d ver=%.2f tsys=%d\n", rcv, ver / 100.0, *tsys);
 
     if (!obs || rcv > MAXRCV) {
         return 0;
@@ -1680,9 +1681,13 @@ static int decode_geph(int ver, int sat, gtime_t toc, const double* data, int n,
     geph->frq = (int)data[10];
     geph->age = (int)data[14];
 
-    if (n >= 19) {                         /* RINEX 3.05 BROADCAST ORBIT-4 */
-        geph->flags = (int)data[15];       /* status flags */
-        /*geph->dtaun=data[16];*/          /* delta_TAU_n (s) (L1/L2 GD difference) */
+    if (n >= 19) {                   /* RINEX 3.05 BROADCAST ORBIT-4 */
+        geph->flags = (int)data[15]; /* status flags */
+        /* The signed 5-bit delay has four magnitude bits in units of 2^-30 s.
+         * Leave the RINEX unknown value (.999999999999E+09) at zero. */
+        if (fabs(data[16]) < ldexp(16.0, -30)) {
+            geph->dtaun = data[16];
+        }
         geph->sva = (int)data[17];         /* F_T (user range accuracy index) */
         geph->svh |= ((int)data[18]) << 1; /* extended SVH */
     }
@@ -1796,8 +1801,8 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
      *------------------------------------------------------------------------*/
 
     gtime_t toc = {0};
-    double data[64];
-    int j, prn, mask;
+    double data[64], utc[4];
+    int j, prn, mask, week;
     int i = 0, sat = 0, sp = 3, v4type = 0;
     char buff[MAXRNXLEN], *p;
     char id[8] = "", stotype[8] = "";
@@ -1823,9 +1828,9 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                     v4type = 32;
                 } else if (!strncmp(buff + 2, "EPH Jxx LNAV", 12)) {
                     v4type = 41;
-                } else if (!strncmp(buff + 2, "EPH Cxx D1  ", 12)) {
+                } else if (!strncmp(buff + 2, "EPH Cxx D1", 10)) {
                     v4type = 51;
-                } else if (!strncmp(buff + 2, "EPH Cxx D2  ", 12)) {
+                } else if (!strncmp(buff + 2, "EPH Cxx D2", 10)) {
                     v4type = 52;
                 } else if (!strncmp(buff + 2, "EPH Gxx CNAV", 12)) {
                     v4type = 2;
@@ -1890,43 +1895,54 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                 /* STO */
             } else if (v4type < 200) {
                 if (!strlen(stotype)) {
+                    if (str2time(buff + 4, 0, 19, &toc)) { /* reference epoch */
+                        trace(NULL, 2, "rinex nav sto epoch error: %23.23s\n", buff);
+                        v4type = 0; /* skip the record */
+                        continue;
+                    }
                     strncpy(stotype, buff + 24, 4);
                 } else {
                     for (j = 0, p = buff + 4; j < 4; j++, p += 19) {
                         data[j] = str2num(p, 0, 19);
                     }
+                    /* data[] is {transmission time,A0,A1,A2}: Tot and week come from the reference epoch */
+                    utc[0] = data[1];
+                    utc[1] = data[2];
+                    utc[2] = !strncmp(stotype, "BDUT", 4) ? time2bdt(toc, &week) : time2gpst(toc, &week);
+                    utc[3] = week;
 
                     /* System Time Offset (STO) Message */
                     if (!strncmp(stotype, "GPUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_gps[j] = data[j];
+                            nav->utc_gps[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "GLUT", 4)) {
-                        nav->utc_glo[0] = data[0]; /* tau_C */
+                        nav->utc_glo[0] = -data[1]; /* tau_C */
                     }
                     if (!strncmp(stotype, "GLGP", 4)) {
-                        nav->utc_glo[0] = data[1]; /* tau_GPS */
+                        nav->utc_glo[1] = -data[1]; /* tau_GPS */
                     }
                     if (!strncmp(stotype, "GAUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_gal[j] = data[j];
+                            nav->utc_gal[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "QZUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_qzs[j] = data[j];
+                            nav->utc_qzs[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "BDUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_cmp[j] = data[j];
+                            nav->utc_cmp[j] = utc[j];
                         }
                     }
                     if (!strncmp(stotype, "IRUT", 4)) {
                         for (j = 0; j < 4; j++) {
-                            nav->utc_irn[j] = data[j];
+                            nav->utc_irn[j] = utc[j];
                         }
+                        nav->utc_irn[8] = data[3]; /* A2 */
                     }
                     strcpy(stotype, "");
                 }

@@ -84,6 +84,28 @@ jobs:
         if: ${{ !cancelled() }}
         run: ruff format --check .
 
+      # The Bash guard of the Claude Code harness checks its rules against its
+      # own table of commands. It runs in this job, not in build.yaml:
+      # `.claude/**` counts as documentation there, so a job behind that filter
+      # would be skipped on exactly the pull requests that change the hook, and
+      # `format` is a required check.
+      - name: guard_bash.py self-test
+        if: ${{ !cancelled() }}
+        run: python3 .claude/hooks/guard_bash.py --selftest
+
+      # Again with Python 3.9, the `python3` of macOS. The hook lets every
+      # command pass when it raises, so syntax that only a newer Python accepts
+      # would switch it off there without a sign. The runner image has no
+      # Python 3.9 and setup-python offers none for it, so uv fetches a
+      # standalone build. The first command fails unless the interpreter is
+      # 3.9: a step that ran with another Python would prove nothing.
+      - name: guard_bash.py self-test (Python 3.9)
+        if: ${{ !cancelled() }}
+        run: |
+          pip install "uv==0.13.10"
+          uv run --no-project --python 3.9 python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 9))'
+          uv run --no-project --python 3.9 python .claude/hooks/guard_bash.py --selftest
+
   # Guards against the config reference drifting from its generator: fails when
   # the committed docs/reference/config-options.md no longer matches a fresh
   # generator run — regenerate and commit the result to fix it. Note the

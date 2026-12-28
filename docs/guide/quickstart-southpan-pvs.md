@@ -48,7 +48,7 @@ corrections are computed only for the satellites SouthPAN monitors.
 |:-----|:--------|
 | RINEX observation (`.obs`) | observations |
 | RINEX navigation with GPS LNAV and **Galileo F/NAV** records | broadcast ephemeris the corrections refer to |
-| SBAS message file (`.sbs`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py` |
+| SBAS message file (`.sbs` or `.ems`) | PRN 122 L5 messages, from the SBF with `mrtk convert -s` or from a DAS log with `das2sbs.py`; an EMS file (EGNOS Message Server form, as Ginan uses) is read as it is |
 
 The Galileo corrections refer to the **F/NAV** ephemeris. The IGS merged
 broadcast file `BRD400DLR_S_YYYYDDD0000_01D_MN.rnx` has F/NAV records, and so
@@ -88,7 +88,7 @@ mrtk post -k conf/pvs/ppp_southpan_pvs.toml -o rover.pos \
   rover.obs BRD400DLR_S_20251100000_01D_MN.rnx das.sbs
 ```
 
-`mrtk post` reads SBAS message files by their `.sbs` extension. In the file,
+`mrtk post` reads SBAS message files by their `.sbs` or `.ems` extension. In the file,
 an L5 message is recognised by its type column; L1 messages and the other DFMC
 GEOs (for example the BDSBAS GEOs PRN 130/143/144, which also send MT32) are
 not used for PVS.
@@ -148,10 +148,10 @@ Float PPP, last 20 min of one hour against the RINEX header position:
 
 About 12 satellites were used per epoch. One hour is shorter than the IOC
 convergence target (≤ 80 min to HPE 0.375 m / VPE 0.525 m, 95 %), and these
-numbers are not a service performance figure. A DAS log of ALIC
-(2025-04-20) gives about 1 m in MRTKLIB and in cssrlib; the reference position
-and the observations are fine (IGS SINEX, CODE-products PPP), so the offset is
-in the DAS-logged corrections of that hour (#462).
+numbers are not a service performance figure. Older recordings give a worse
+result: in five one-hour samples up to 2025-06-27 the corrections were about
+four times noisier than in three samples from 2025-08-21 on, and the mean
+position error at the end of the hour was 0.2 to 1.4 m (#462).
 
 ---
 

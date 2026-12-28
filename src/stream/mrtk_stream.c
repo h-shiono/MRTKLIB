@@ -650,7 +650,7 @@ static file_t* openfile(const char* path, int mode, char* msg) {
 }
 /* close file ----------------------------------------------------------------*/
 static void closefile(file_t* file) {
-    tracet(NULL, 3, "closefile: fp=%d\n", file->fp);
+    tracet(NULL, 3, "closefile: fp=%p\n", (void*)file->fp);
 
     if (!file) {
         return;
@@ -662,7 +662,7 @@ static void closefile(file_t* file) {
 static void swapfile(file_t* file, gtime_t time, char* msg) {
     char openpath[MAXSTRPATH];
 
-    tracet(NULL, 3, "swapfile: fp=%d time=%s\n", file->fp, time_str(time, 0));
+    tracet(NULL, 3, "swapfile: fp=%p time=%s\n", (void*)file->fp, time_str(time, 0));
 
     /* return if old swap file open */
     if (file->fp_tmp || file->fp_tag_tmp) {
@@ -685,7 +685,7 @@ static void swapfile(file_t* file, gtime_t time, char* msg) {
 }
 /* close old swap file -------------------------------------------------------*/
 static void swapclose(file_t* file) {
-    tracet(NULL, 3, "swapclose: fp_tmp=%d\n", file->fp_tmp);
+    tracet(NULL, 3, "swapclose: fp_tmp=%p\n", (void*)file->fp_tmp);
 
     if (file->fp_tmp) {
         fclose(file->fp_tmp);
@@ -733,7 +733,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     long pos, n;
     int nr = 0;
 
-    tracet(NULL, 4, "readfile: fp=%d nmax=%d\n", file->fp, nmax);
+    tracet(NULL, 4, "readfile: fp=%p nmax=%d\n", (void*)file->fp, nmax);
 
     if (!file) {
         return 0;
@@ -790,7 +790,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
     if (feof(file->fp)) {
         sprintf(msg, "end");
     }
-    tracet(NULL, 5, "readfile: fp=%d nr=%d\n", file->fp, nr);
+    tracet(NULL, 5, "readfile: fp=%p nr=%d\n", (void*)file->fp, nr);
     return nr;
 }
 /* write file ----------------------------------------------------------------*/
@@ -802,7 +802,7 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
     double tow1, tow2, intv;
     long fpos, fpos_tmp = 0;
 
-    tracet(NULL, 4, "writefile: fp=%d n=%d\n", file->fp, n);
+    tracet(NULL, 4, "writefile: fp=%p n=%d\n", (void*)file->fp, n);
 
     if (!file) {
         return 0;
@@ -864,7 +864,7 @@ static int writefile(file_t* file, uint8_t* buff, int n, char* msg) {
             fflush(file->fp_tag_tmp);
         }
     }
-    tracet(NULL, 5, "writefile: fp=%d ns=%d tick=%5d fpos=%d\n", file->fp, ns, tick, fpos);
+    tracet(NULL, 5, "writefile: fp=%p ns=%d tick=%5d fpos=%ld\n", (void*)file->fp, ns, tick, fpos);
 
     return ns;
 }
@@ -1553,7 +1553,11 @@ static int reqntrip_s(ntrip_t* ntrip, char* msg) {
         BUFADD(p, rem, "Host: %s\r\n", ntrip->host);
         BUFADD(p, rem, "Ntrip-Version: Ntrip/2.0\r\n");
         BUFADD(p, rem, "User-Agent: NTRIP %s\r\n", NTRIP_AGENT);
-        if (*ntrip->user) {
+        /* An NTRIP server authenticates with a mountpoint password and an
+         * empty user name (SOURCE in v1). Send Basic auth whenever a password
+         * is set, otherwise a v2 POST carries no credentials and the caster
+         * replies 401. */
+        if (*ntrip->user || *ntrip->passwd) {
             snprintf(user, sizeof(user), "%s:%s", ntrip->user, ntrip->passwd);
             BUFADD(p, rem, "Authorization: Basic ");
             if (rem > 0) {
@@ -2198,7 +2202,7 @@ static ntripc_t* openntripc(const char* path, char* msg) {
     decodetcppath(path, NULL, port, ntripc->user, ntripc->passwd, ntripc->mntpnt, ntripc->srctbl);
 
     if (!*ntripc->mntpnt) {
-        tracet(NULL, 2, "openntripc: no mountpoint path=%s\n", path);
+        tracet(NULL, 2, "openntripc: no mountpoint port=%s\n", port);
         free(ntripc);
         return NULL;
     }
@@ -2210,7 +2214,7 @@ static ntripc_t* openntripc(const char* path, char* msg) {
 
     /* open tcp server stream */
     if (!(ntripc->tcp = opentcpsvr(tpath, msg))) {
-        tracet(NULL, 2, "openntripc: opentcpsvr error port=%d\n", port);
+        tracet(NULL, 2, "openntripc: opentcpsvr error port=%s\n", port);
         free(ntripc);
         return NULL;
     }
@@ -2344,7 +2348,8 @@ static void rsp_ntripc(ntripc_t* ntripc, int i) {
     }
     /* test protocol */
     if (sscanf(p, "GET %255s %255s", url, proto) < 2 || (strcmp(proto, "HTTP/1.0") && strcmp(proto, "HTTP/1.1"))) {
-        tracet(NULL, 2, "rsp_ntripc: NTRIP request error proto=%s\n", proto);
+        /* A URL longer than url[] continues into proto, with any query; L5 dumps con->buff. */
+        tracet(NULL, 2, "rsp_ntripc: NTRIP request error: no HTTP/1.0 or HTTP/1.1\n");
         discon_ntripc(ntripc, i);
         return;
     }
@@ -2369,7 +2374,8 @@ static void rsp_ntripc(ntripc_t* ntripc, int i) {
     if (strcmp(mntpnt, ntripc->mntpnt)) {
         send_rsp_err(ntripc, ver, 404, ntripc->tcp->cli[i].sock);
         discon_ntripc(ntripc, i);
-        tracet(NULL, 2, "rsp_ntripc: no mountpoint %s\n", mntpnt);
+        /* The request text may carry a client's credentials; L5 dumps con->buff. */
+        tracet(NULL, 2, "rsp_ntripc: no mountpoint\n");
         return;
     }
     /* test authentication */
@@ -2609,7 +2615,7 @@ static udp_t* openudpsvr(const char* path, char* msg) {
 
     if (sscanf(sport, "%d", &port) < 1) {
         sprintf(msg, "port error: %s", sport);
-        tracet(NULL, 2, "openudpsvr: port error port=%s\n", port);
+        tracet(NULL, 2, "openudpsvr: port error port=%s\n", sport);
         return NULL;
     }
     return genudp(0, port, "", msg);
@@ -2743,7 +2749,6 @@ static void decodeftppath(const char* path, char* addr, char* file, char* user, 
                 strcpy(passwd, q + 1);
             }
         }
-        *q = '\0';
         if (user) {
             strcpy(user, buff);
         }
@@ -2839,7 +2844,8 @@ static void* ftpthread(void* arg) {
     /* execute download command */
     if ((ret = execcmd(cmd))) {
         remove(local);
-        tracet(NULL, 2, "execcmd error: cmd=%s ret=%d\n", cmd, ret);
+        /* execcmd() already logs cmd at level 3; keep credentials out of level 2. */
+        tracet(NULL, 2, "execcmd error: %s ret=%d\n", ftp->proto ? "http" : "ftp", ret);
         ftp->error = ret;
         ftp->state = 3;
         return 0;
@@ -2853,7 +2859,8 @@ static void* ftpthread(void* arg) {
             remove(local);
             strcpy(local, tmpfile);
         } else {
-            tracet(NULL, 2, "file uncompact error: %s\n", local);
+            /* rtk_uncompress() already logs local at level 3; keep URL queries out of level 2. */
+            tracet(NULL, 2, "file uncompact error\n");
             ftp->error = 12;
             ftp->state = 3;
             return 0;

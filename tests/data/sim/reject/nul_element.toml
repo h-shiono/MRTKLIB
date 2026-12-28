@@ -1,0 +1,23 @@
+# mrtk sim must refuse this file: a signal holds the escape of a NUL character, which would leave the valid name L1C.
+spec = "sim-input-v0"
+seed = 1
+
+[period]
+start = "2026-05-01T00:30:00"
+end = "2026-05-01T00:40:00"
+interval_s = 1.0
+
+[observables]
+systems = ["GPS"]
+signals = ["L1C\U00000000BAD", "L2W"]
+elevation_mask_deg = 10.0
+
+[stations]
+file = "../stations.csv"
+
+[orbit_clock]
+mode = "none"
+nav = ["missing.rnx"]
+
+[output]
+dir = "out"

@@ -8,6 +8,7 @@ References (local only, see [`reference/icd/index.md`](../reference/icd/index.md
 - SBAS-STN-0001 Rev 04 (9 Apr 2026) — SDD for Signal-In-Space Open Services ("SDD-SIS")
 - SBAS-STN-0002 Rev 02 (9 Apr 2026) — SDD for Data Access Services ("SDD-DAS")
 - Reference implementation: cssrlib `cssr_pvs.py`, `sbas.py` (MIT) and samples in cssrlib-data (MIT)
+- Reference for the comparison (#764): [Ginan](https://github.com/GeoscienceAustralia/ginan) v4.1.4 of Geoscience Australia (Apache-2.0), `sbas/decodeL5.cpp` and `common/ephSBAS.cpp`; read only, no code taken
 
 ## 1. What PVS is
 
@@ -63,7 +64,8 @@ validity. The rate fields are zero in 96 % of the messages, and the non-zero one
 The equations are in ED-259 §A.3.9.2, which we do not hold. MRTKLIB follows cssrlib
 and settled its open points on data:
 
-- `rs += (δx, δy, δz) + rate·dt` in ECEF, the same sign as RTKLIB `sbslongcorr()`.
+- `rs += (δx, δy, δz) + rate·dt` in ECEF, the same sign as RTKLIB `sbslongcorr()`,
+  with `dt = t − tD`.
 - `dts += (δB + δḂ·dt) / c`.
 - GPS: `dts -= TGD`, because the DFMC clock refers to the L1/L5 iono-free clock.
   Confirmed on ALBY 2025-233 h: without it the GPS-only kinematic solution has a
@@ -71,10 +73,18 @@ and settled its open points on data:
   0.17 m 2D rms. Galileo F/NAV clocks already refer to E1/E5a (no BGD).
 - Satellite antenna: the corrected orbit is the APC of the iono-free combination
   (`satellite_ephemeris = "brdc+ssrapc"`).
-- **Rate reference time:** the reception time (`t0` of the stored correction). The
-  rates are ≤ 1 LSB and zero in 96 % of the messages, so this cannot be told apart
-  from `tD` on the samples. MRTKLIB does not accumulate the rate term (cssrlib's
-  `dorb += dvel·dt` updates the stored array in place).
+- **Rate reference time:** `tD`, the time of applicability, as Ginan v4.1.4 (#764);
+  up to v0.7.20 it was the reception time. The stored `t0` stays the reception time,
+  from which the 100 s validity counts, so the decoder adds `rate·(reception − tD)`
+  to the correction. In 8 h of the Ginan demo data (DOY 2025-315) 7.2 % of the
+  messages have a rate that is not zero (up to 3 LSB) and reception is 27 s after
+  `tD` in the median (−5 to 42 s), which makes up to 4.7 cm per component. All of
+  them are orbit rates: the clock rate is always zero there, so its sign rests on
+  Ginan and the unit test. The positions cannot tell the two epochs apart: over hours
+  2 to 7 at four stations the 95 % vertical error of the kinematic solution changes
+  by −2 to −8 mm and the horizontal one by −6 to +3 mm. MRTKLIB does not
+  accumulate the rate term (cssrlib's `dorb += dvel·dt` updates the stored array in
+  place).
 - **IODN:** for GPS it is the LNAV **IODC** (live 2026-10-23: G04 IODN 795 = IODC
   795, IODE 27 = 795 & 0xFF); MRTKLIB matches its 8 LSBs against the IODE. For
   Galileo it is the IODnav of the **F/NAV** ephemeris.
@@ -172,11 +182,12 @@ path then needs no new `raw_t` return code.
 
 | Part | Where | What |
 |------|-------|------|
-| Input | `sbsmsg_t.band` (`SBS_BAND_L1` / `SBS_BAND_L5`, in the padding byte: `sizeof` stays 40) | SBF GEORawL5 (4021) → `sbsmsg_t` with band L5 (`decode_georaw()`), ret = 3 as L1; `sbsmsgtype()` reads the type at bit 4 (L5) or 8 (L1); `sbsoutmsg()` writes the L5 type in the type column; the `.sbs` reader sets band L5 when the type column matches the L5 field and not the L1 field, or both without an L1 preamble (also reads the cssrlib `*_sbas.txt` form) |
+| Input | `sbsmsg_t.band` (`SBS_BAND_L1` / `SBS_BAND_L5`, in the padding byte: `sizeof` stays 40) | SBF GEORawL5 (4021) → `sbsmsg_t` with band L5 (`decode_georaw()`), ret = 3 as L1; `sbsmsgtype()` reads the type at bit 4 (L5) or 8 (L1); `sbsoutmsg()` writes the L5 type in the type column; the `.sbs` reader sets band L5 when the type column matches the L5 field and not the L1 field, or both without an L1 preamble (also reads the cssrlib `*_sbas.txt` form); an `.ems` file follows the same rule |
 | DAS | `scripts/tests/das2sbs.py` | SISNeT `*MSG` lines → `.sbs` (SINCA expansion, CRC-24Q check); not validated (#462); the C DAS reader / stream is left for later |
-| Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), `t0[0..1]` = reception time, `udi` = 0 |
+| Decode | `sbsupdatepvs()` (`mrtk_sbas.c`) | PRN 122 MT32, odd tD/16, GPS slots 1–32 and Galileo 75–110 → `ssr_t`: ECEF `deph`/`ddeph`, `dclk[0..1]`, `iode` (GPS IODC & 0xFF), rates taken from tD to reception, `t0[0..1]` = reception time, `udi` = 0 |
 | L1 isolation | `sbsupdatecorr()`; postpos SBAS loops | L5 frames never reach the L1 decoders; postpos feeds L5 frames from their reception time through a separate index, so the L1 frames of the same second do not delay them |
 | Engine | `CORR_SOUTHPAN_PVS` (7); `satpos_ssr()`; `corr_meas()` | `brdc+ssrapc` required, AR rejected; no RAC rotation, 100 s from reception, GPS TGD removed; no code/phase bias (float IF PPP on L1 C/A + L5, E1 + E5a); `setseleph(nav, SYS_GAL, 1)` (F/NAV) on the solver nav in postpos and rtksvr |
+| Correction gap | `hold_outc()` (`mrtk_ppp.c`, every PPP service) | the phase bias of a satellite is kept while its carrier is tracked and only the correction is missing or older than 100 s (#764); a loss of 65 s of messages is enough for that |
 | Real time | `rtksvr` `update_sbs()` | SBAS messages of band L5 → `sbsupdatepvs()` when `correction = "southpan-pvs"` |
 | Confs | `conf/pvs/ppp_southpan_pvs.toml`, `conf/pvs/run_southpan_pvs.toml` | `[signals] gps = "L1/L5"`, `galileo = "E1/E5a"`, `[input.sbas] satellite = 122` |
 
@@ -194,7 +205,7 @@ Galileo F/NAV ephemeris PVS needs:
 
 - ED-259 (equations and field order) is not held. The mitigations are the SDD Table 7,
   cssrlib, the RTKLIB L1 long-term analogue, and empirical validation on AU stations.
-- The rate reference time cannot be checked on the samples (rates ≈ 0, §1.2).
+- The rate reference time is taken from Ginan; the position errors do not confirm it (§1.2).
 - GPS satellites without L5 (Block IIR/IIR-M) cannot form the L1/L5 IF and drop out.
 - The PVS-on-L5 format is transitional: L5b brings a new format.
 - SDD typos: Table 7 δB "max error 0.015625 m/s" (should be m). The DAS SDD and the SIS SDD
@@ -217,11 +228,35 @@ cssrlib `test_ppppvs.py` on the same ALBY / ALIC inputs (static): 0.10 / 0.53 m 
 0.29 / 0.78 m. ALIC is poor in both, about 1 m low at the end of the hour. The
 header positions of both stations agree with the IGS weekly SINEX to about 1 cm,
 and float PPP of the same ALIC observations with CODE final products (Galileo
-E1/E5a) ends within 0.17 m, so the offset is in the DAS-logged PVS corrections
-of that hour (details in `tests/data/southpan/README.md`). The DAS path is not
-validated in #418; that, and the cause of the ALIC offset, are tracked in #462.
+E1/E5a) ends within 0.17 m, so the offset is in the PVS corrections. They were
+about four times noisier then, in the SIS as well as in DAS (§7.1). The DAS path
+is not validated with a recent log; that is tracked in #462.
 Converged accuracy against the IOC targets still needs a long DAS log with daily
 IGS RINEX (§3.3).
 
 Regression tests: `utest_pvs`, `pvs_*` / `rtkrcv_pvs` on `g5p3_296u-v1`, and
 `pvs_alby_*` / `pvs_alic_*` on `southpan-v1` (tests/data/southpan/README.md).
+
+### 7.1 Correction noise by date (2026-12-28, #462)
+
+Corrected orbit (line of sight) minus clock against CODE final products, after
+removing a constant per satellite and a common term per epoch and system, rms over
+one hour; range over GPS / Galileo and four Australian stations (ALIC, ALBY, HOB2,
+NEBO; for 2025-315 HOB2, NEBO, OUS2, TID1). Position: 3D length of the mean static
+error over the last 20 min of the hour, truth from the weekly AUS SINEX.
+
+| Hour | Path | Correction error | Static position error |
+|------|------|------------------|-----------------------|
+| 2023-308 c | SIS | 7.4-10.0 cm | 0.52-0.68 m |
+| 2023-347 m | DAS | 7.0-10.3 cm | 0.26-1.32 m |
+| 2025-046 r | SIS | 5.6-14.7 cm | 0.23-0.65 m |
+| 2025-110 f | DAS | 7.7-8.7 cm | 0.87-1.18 m |
+| 2025-178 a | SIS | 7.3-8.6 cm | 0.62-0.75 m |
+| 2025-233 h | SIS | 1.7-1.9 cm | 0.09-0.28 m |
+| 2025-315 b | Ginan demo file | 1.7-2.1 cm | - |
+| 2026-296 u | SIS | 1.8-2.1 cm | 0.04-0.13 m |
+
+With the time-varying part of the error taken out of the ALIC 2025-110 observations,
+the static error at 50 to 60 min goes from about 1.0 m to 0.07 m. The service became
+better between 2025-06-27 and 2025-08-21; the exact date and the reason are not known.
+Take PVS recordings from 2025-08-21 or later to judge accuracy.

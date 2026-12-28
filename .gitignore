@@ -74,6 +74,10 @@ __pycache__/
 # MacOS metadata files
 .DS_Store
 
+# Local environment files (tokens, credentials)
+.env
+.env.*
+
 # Claude Code: the shared harness is committed, everything else is local.
 # Each committed file is un-ignored by name: un-ignoring a directory would
 # make every local file below it addable.

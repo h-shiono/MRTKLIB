@@ -78,6 +78,7 @@ extern int satsys_bd2(int sat, int* prn);
 #define MAXDTE 900.0    /* max time difference to ephem time (s) */
 #define EXTERR_CLK 1E-3 /* extrapolation error for clock (m/s) */
 #define EXTERR_EPH 5E-7 /* extrapolation error for ephem (m/s^2) */
+#define GAP_RATIO 1.5   /* interval over the shortest one around, above which epochs are missing */
 
 /*============================================================================
  * Forward declarations for legacy functions (resolved at link time)
@@ -517,6 +518,7 @@ extern int readsap(const char* file, gtime_t time, nav_t* nav) {
         pcv = searchpcv(i + 1, "", time, &pcvs);
         nav->pcvs[i] = pcv ? *pcv : pcv0;
     }
+    nav->satant = 1;
     free(pcvs.pcv);
     return 1;
 }
@@ -618,10 +620,36 @@ static double interppol(const double* x, double* y, int n) {
     }
     return y[0];
 }
-/* satellite position by precise ephemeris -----------------------------------*/
-static int pephpos(gtime_t time, int sat, const nav_t* nav, double* rs, double* dts, double* vare, double* varc) {
-    double t[NMAX + 1], p[3][NMAX + 1], c[2], *pos, std = 0.0, s[3], sinl, cosl;
-    int i, j, k, index;
+/* whether epochs are missing between two records -------------------------------
+ * The nominal interval is not known: a file names its own, and several files can
+ * be read together. The shortest interval of the records around stands for it.
+ * args   : double *dt        I   intervals between the records around (s): taken
+ *                                 from record to record, not from differences to
+ *                                 a time, whose rounding would decide a ratio of
+ *                                 exactly GAP_RATIO
+ *          int    n          I   number of intervals
+ *          int    i          I   the interval in question
+ * return : 1 = the interval is longer than the ones around explain
+ *-----------------------------------------------------------------------------*/
+static int missing_epochs(const double* dt, int n, int i) {
+    double dtmin = dt[0];
+    int j;
+
+    for (j = 1; j < n; j++) {
+        if (dt[j] < dtmin) {
+            dtmin = dt[j];
+        }
+    }
+    return dt[i] > GAP_RATIO * dtmin;
+}
+/* satellite position by precise ephemeris -------------------------------------
+ * stat (NULL: no output) gets PEPH_ORB_??? of the position; the clock of the SP3
+ * file is between the same two records
+ *-----------------------------------------------------------------------------*/
+static int pephpos(gtime_t time, int sat, const nav_t* nav, double* rs, double* dts, double* vare, double* varc,
+                   int* stat) {
+    double t[NMAX + 1], dt[NMAX], p[3][NMAX + 1], c[2], *pos, std = 0.0, s[3], sinl, cosl;
+    int i, j, k, index, first;
 
     trace(NULL, 4, "pephpos : time=%s sat=%2d\n", time_str(time, 3), sat);
 
@@ -650,6 +678,7 @@ static int pephpos(gtime_t time, int sat, const nav_t* nav, double* rs, double* 
     } else if (i + NMAX >= nav->ne) {
         i = nav->ne - NMAX - 1;
     }
+    first = i;
 
     for (j = 0; j <= NMAX; j++) {
         t[j] = timediff(nav->peph[i + j].time, time);
@@ -669,6 +698,19 @@ static int pephpos(gtime_t time, int sat, const nav_t* nav, double* rs, double* 
     }
     for (i = 0; i < 3; i++) {
         rs[i] = interppol(t, p[i], NMAX + 1);
+    }
+    if (stat) {
+        k = index - first; /* t[]: record minus time */
+        for (j = 0; j < NMAX; j++) {
+            dt[j] = timediff(nav->peph[first + j + 1].time, nav->peph[first + j].time);
+        }
+        if (t[0] > 0.0 || t[NMAX] < 0.0) {
+            *stat = PEPH_ORB_EXT;
+        } else if (t[k] < 0.0 && t[k + 1] > 0.0 && missing_epochs(dt, NMAX, k)) {
+            *stat = PEPH_ORB_GAP;
+        } else {
+            *stat = 0;
+        }
     }
     if (vare) {
         for (i = 0; i < 3; i++) {
@@ -710,16 +752,22 @@ static int pephpos(gtime_t time, int sat, const nav_t* nav, double* rs, double* 
     }
     return 1;
 }
-/* satellite clock by precise clock ------------------------------------------*/
-static int pephclk(gtime_t time, int sat, const nav_t* nav, double* dts, double* varc) {
-    double t[2], c[2], std;
-    int i, j, k, index;
+/* satellite clock by precise clock --------------------------------------------
+ * stat (NULL: no output) gets PEPH_CLK_??? of the clock; PEPH_CLK_SP3 = dts and
+ * varc are left as they are
+ *-----------------------------------------------------------------------------*/
+static int pephclk(gtime_t time, int sat, const nav_t* nav, double* dts, double* varc, int* stat) {
+    double t[2], c[2], dt[NMAX], std;
+    int i, j, k, n, index;
 
     trace(NULL, 4, "pephclk : time=%s sat=%2d\n", time_str(time, 3), sat);
 
     if (nav->nc < 2 || timediff(time, nav->pclk[0].time) < -MAXDTE ||
         timediff(time, nav->pclk[nav->nc - 1].time) > MAXDTE) {
         trace(NULL, 3, "no prec clock %s sat=%2d\n", time_str(time, 0), sat);
+        if (stat) {
+            *stat = PEPH_CLK_SP3;
+        }
         return 1;
     }
     /* binary search */
@@ -739,6 +787,21 @@ static int pephclk(gtime_t time, int sat, const nav_t* nav, double* dts, double*
     c[0] = nav->pclk[index].clk[sat - 1][0];
     c[1] = nav->pclk[index + 1].clk[sat - 1][0];
 
+    if (stat) {
+        *stat = t[0] < 0.0 || t[1] > 0.0 ? PEPH_CLK_EXT : 0;
+        if (t[0] > 0.0 && t[1] < 0.0) {
+            /* as many records around as the orbit interpolation takes */
+            n = nav->nc < NMAX + 1 ? nav->nc : NMAX + 1;
+            i = index - n / 2;
+            i = i < 0 ? 0 : (i + n > nav->nc ? nav->nc - n : i);
+            for (j = 0; j < n - 1; j++) {
+                dt[j] = timediff(nav->pclk[i + j + 1].time, nav->pclk[i + j].time);
+            }
+            if (missing_epochs(dt, n - 1, index - i)) {
+                *stat = PEPH_CLK_GAP;
+            }
+        }
+    }
     if (t[0] <= 0.0) {
         if ((dts[0] = c[0]) == 0.0) {
             return 0;
@@ -859,12 +922,27 @@ extern void satantoff(gtime_t time, const double* rs, int sat, const nav_t* nav,
  *          before calling the function, nav->peph, nav->ne, nav->pclk and
  *          nav->nc must be set by calling readsp3(), readrnx() or readrnxt()
  *          if precise clocks are not set, clocks in sp3 are used instead
+ *          peph2pos_ex() also tells how the position and the clock were obtained
  *-----------------------------------------------------------------------------*/
 extern int peph2pos(gtime_t time, int sat, const nav_t* nav, int opt, double* rs, double* dts, double* var) {
+    return peph2pos_ex(time, sat, nav, opt, rs, dts, var, NULL);
+}
+/* satellite position/clock by precise ephemeris/clock, with their origin --------
+ * args   : (as peph2pos())
+ *          int    *status    O   how the values were obtained (PEPH_???)
+ *                                 (NULL: no output)
+ * return : status (1:ok,0:error or data outage)
+ * notes  : see mrtk_nav.h
+ *-----------------------------------------------------------------------------*/
+extern int peph2pos_ex(gtime_t time, int sat, const nav_t* nav, int opt, double* rs, double* dts, double* var,
+                       int* status) {
     gtime_t time_tt;
     double rss[3], rst[3], dtss[1], dtst[1], dant[3] = {0}, vare = 0.0, varc = 0.0, tt = 1E-3;
-    int i;
+    int i, sorb = 0, sclk = 0;
 
+    if (status) {
+        *status = 0;
+    }
     trace(NULL, 4, "peph2pos: time=%s sat=%2d opt=%d\n", time_str(time, 3), sat, opt);
 
     if (sat <= 0 || MAXSAT < sat) {
@@ -872,12 +950,13 @@ extern int peph2pos(gtime_t time, int sat, const nav_t* nav, int opt, double* rs
     }
 
     /* satellite position and clock bias */
-    if (!pephpos(time, sat, nav, rss, dtss, &vare, &varc) || !pephclk(time, sat, nav, dtss, &varc)) {
+    if (!pephpos(time, sat, nav, rss, dtss, &vare, &varc, status ? &sorb : NULL) ||
+        !pephclk(time, sat, nav, dtss, &varc, status ? &sclk : NULL)) {
         return 0;
     }
 
     time_tt = timeadd(time, tt);
-    if (!pephpos(time_tt, sat, nav, rst, dtst, NULL, NULL) || !pephclk(time_tt, sat, nav, dtst, NULL)) {
+    if (!pephpos(time_tt, sat, nav, rst, dtst, NULL, NULL, NULL) || !pephclk(time_tt, sat, nav, dtst, NULL, NULL)) {
         return 0;
     }
 
@@ -899,6 +978,12 @@ extern int peph2pos(gtime_t time, int sat, const nav_t* nav, int opt, double* rs
     if (var) {
         *var = vare + varc;
     }
-
+    if (status) {
+        /* the clock of the SP3 file is between the records of the orbit */
+        if (sclk == PEPH_CLK_SP3) {
+            sclk |= sorb == PEPH_ORB_EXT ? PEPH_CLK_EXT : (sorb == PEPH_ORB_GAP ? PEPH_CLK_GAP : 0);
+        }
+        *status = sorb | sclk;
+    }
     return 1;
 }

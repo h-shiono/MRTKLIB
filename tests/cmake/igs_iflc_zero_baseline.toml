@@ -1,0 +1,10 @@
+# Overlay for igs_iflc_satant_rtk (#797): relative positioning with the precise
+# ephemeris. The observation file is given twice, as rover and as base.
+
+[positioning]
+mode = "kinematic"
+correction = "none"
+
+[positioning.atmosphere]
+ionosphere = "brdc"
+troposphere = "saas"

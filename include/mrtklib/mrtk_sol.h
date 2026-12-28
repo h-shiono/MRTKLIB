@@ -113,6 +113,9 @@ typedef struct {                /* satellite status type */
     uint32_t slipc[NFREQ];      /* cycle-slip counter */
     uint32_t rejc[NFREQ];       /* reject counter */
     double gf[NFREQ];           /* geometry-free phase (m) */
+    gtime_t gft[NFREQ];         /* PPP: time of gf (#802) */
+    double gfr[NFREQ];          /* PPP: rate of gf over the interval ending at gft (m/s),
+                                 * 0 after an interval of 30 s or less (#802) */
     double mw[NFREQ];           /* MW-LC (m) */
     double phw;                 /* phase windup (cycle) */
     gtime_t pt[2][NFREQ];       /* previous carrier-phase time */
@@ -126,6 +129,7 @@ typedef struct {                /* satellite status type */
     uint8_t code[NFREQ];        /* observation code indicator (CODE_???) */
     int pbreset[NFREQ];         /* phase bias reset flag */
     uint8_t codeprev[NFREQ][2]; /* previous obs code per freq/receiver (0:rover,1:base) */
+    uint8_t iflc2;              /* PPP: slot of the second carrier in the iono-free phase bias (0:not set) */
 } ssat_t;
 
 /*============================================================================

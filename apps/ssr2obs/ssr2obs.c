@@ -33,6 +33,7 @@
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_const.h"
+#include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_coords.h"
 #include "mrtklib/mrtk_mat.h"
 #include "mrtklib/mrtk_nav.h"
@@ -598,6 +599,7 @@ static int set_prcopt(const char* file, prcopt_t* prcopt, solopt_t* solopt, filo
 
 /* main ----------------------------------------------------------------------*/
 int mrtk_ssr2obs(int argc, char** argv) {
+    mrtk_ctx_t* ctx = NULL;
     prcopt_t prcopt = prcopt_default;
     solopt_t solopt = solopt_default;
     filopt_t filopt = {""};
@@ -668,13 +670,16 @@ int mrtk_ssr2obs(int argc, char** argv) {
         return -1;
     }
 
-    if (solopt.trace > 0) {
-        traceopen(NULL, "ssr2obs.trace");
-        tracelevel(NULL, solopt.trace);
-    }
     if (csvfile && !(fp_csv = fopen(csvfile, "w"))) {
         fprintf(stderr, "CSV file open error. %s\n", csvfile);
         return -1;
+    }
+    if (solopt.trace > 0) {
+        /* without a runtime context traceopen() no-ops (#827) */
+        ctx = mrtk_ctx_create();
+        g_mrtk_ctx = ctx;
+        traceopen(NULL, "ssr2obs.trace");
+        tracelevel(NULL, solopt.trace);
     }
 
     stat = gen_osr(ts, te, ti, mode, &prcopt, &filopt, infile, n, outfile, fp_csv);
@@ -683,5 +688,7 @@ int mrtk_ssr2obs(int argc, char** argv) {
         fclose(fp_csv);
     }
     traceclose(NULL);
+    g_mrtk_ctx = NULL;
+    mrtk_ctx_destroy(ctx);
     return stat;
 }

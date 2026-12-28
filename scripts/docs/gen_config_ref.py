@@ -56,8 +56,11 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "PRN 122; float PPP on GPS L1/L5 + Galileo E1/E5a, no ambiguity resolution). "
         "Optional: when omitted it is inferred from `mode` + `satellite_ephemeris` for backward compatibility. "
         '**`igs-rts` is never inferred and must be set explicitly** (it shares `satellite_ephemeris = "brdc+ssrapc"` '
-        'with `qzs-madoca`); it requires `satellite_ephemeris = "brdc+ssrapc"` or `"brdc+ssrcom"`, as do '
-        "`gal-has`, `bds-b2b` and `southpan-pvs`. "
+        "with `qzs-madoca`). A `satellite_ephemeris` that contradicts `correction` is an error: "
+        "`igs` needs `precise`; `igs-rts` and `qzs-madoca` need `brdc+ssrapc` or `brdc+ssrcom`; `gal-has`, `bds-b2b`, "
+        "`southpan-pvs` and `qzs-clas` with `ppp-rtk` need `brdc+ssrapc`; `qzs-clas` with `vrs-rtk` needs `brdc` or "
+        "`precise`. "
+        "This is checked when `correction` is set, and always for `ppp-rtk` and `vrs-rtk`. "
         "See [Positioning Configuration Model](../design/configuration.md). "
         "**Note:** `igs` enables conventional IGS-products float PPP for both geodetic receivers "
         "(e.g. GPS L1+L2, Galileo E1+E5a) and receivers that provide the 2nd frequency only as Galileo **E5b** / "
@@ -79,7 +82,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos1-sateph": (
         "All",
-        "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK.",
+        "Satellite ephemeris source. `brdc+ssrapc` (orbit at the antenna phase centre) is used for PPP and PPP-RTK "
+        "with SSR corrections, `brdc+ssrcom` (centre of mass) only for PPP with an RTCM-SSR stream of that kind. "
+        "It must match `correction` (see there).",
     ),
     "pos1-navsys": (
         "All",
@@ -122,7 +127,11 @@ _OPTION_META: dict[str, tuple[str, str]] = {
         "`-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF "
         "decoder keeps **only** the listed code on a configured band and drops the others, so list the code the "
         "receiver outputs: Septentrio outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 "
-        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do "
+        "([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). When the server starts, `mrtk run` prints a "
+        "warning on standard error for each listed code that SBF never has, with the SBF codes of that band. It "
+        "checks the enabled `systems`, for the rover stream and, in the relative and `vrs-rtk` modes, the base "
+        "stream; it cannot tell whether your receiver model tracks a code that SBF does have (e.g. `G2W` on a "
+        "unit without L2P). The other decoders and the RINEX reader do "
         "not filter by the listed code. List **every** band you "
         'want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 '
         "(single-frequency). A constellation you omit entirely keeps its default signal selection.",
@@ -284,8 +293,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     ),
     "pos2-armaxiter": ("PPP", "Maximum LAMBDA search iterations per epoch."),
     "pos2-aroutcnt": (
-        "RTK, PPP-RTK, VRS",
-        "Reset ambiguity after this many continuous outage epochs.",
+        "RTK, PPP, PPP-RTK, VRS",
+        "Reset ambiguity after this many continuous outage epochs. PPP does not count an epoch in which the "
+        "carrier is tracked and only the satellite position (correction or ephemeris) is missing.",
     ),
     # ── ambiguity_resolution.partial_ar ──────────────────────────────────────
     "pos2-arminamb": (
@@ -356,7 +366,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     # ── slip_detection ───────────────────────────────────────────────────────
     "pos2-slipthres": (
         "RTK, PPP, PPP-RTK, VRS",
-        "Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled.",
+        "Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled. PPP: when the current and the previous "
+        "interval of a satellite are both longer than 30 s, a jump above the threshold is a slip only if the rate "
+        "of the previous interval does not explain it either (#802).",
     ),
     "pos2-thresdop": (
         "RTK, PPP, PPP-RTK",
@@ -370,7 +382,7 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     # ── kalman_filter.measurement_error ──────────────────────────────────────
     "stats-eratio1": (
         "All",
-        "Code/phase measurement error ratio for L1. Code error = phase error \u00d7 ratio. Typical: 100.",
+        "Code/phase measurement error ratio for L1. Code error = phase error \u00d7 ratio. Typical: 100; the IGS PPP-AR configurations use 200 (#621).",
     ),
     "stats-eratio2": ("All", "Code/phase measurement error ratio for L2."),
     "stats-eratio3": ("All", "Code/phase measurement error ratio for L5."),
@@ -491,7 +503,9 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "pos2-pppsatpb": ("PPP", "PPP satellite phase bias source selection."),
     "pos2-uncorrbias": (
         "PPP",
-        "In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable.",
+        "In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is unavailable."
+        " A pseudorange corrected with the code bias of another code of the same signal"
+        " (Bias-SINEX fallback) is kept.",
     ),
     "pos2-clkjump": ("PPP", "Reset PPP phase-bias states at a GPS day boundary."),
     "pos2-maxbiasdt": ("PPP", "Maximum age of bias correction data (s) before invalidation."),
@@ -584,7 +598,13 @@ _OPTION_META: dict[str, tuple[str, str]] = {
     "file-tempdir": ("All", "Temporary directory for intermediate files."),
     "file-tracefile": ("All", "Debug trace output file path."),
     "file-fcbfile": ("PPP", "Fractional cycle bias file for PPP-AR."),
-    "file-biafile": ("PPP", "Bias SINEX file for PPP satellite bias correction."),
+    "file-biafile": (
+        "PPP",
+        "Bias SINEX file for PPP satellite bias correction."
+        " When the file has no OSB for the observed code, the OSB of another code of the same"
+        " signal is used (GPS and Galileo, grouped as in `has_sel_biascode()`), with a warning once"
+        " per satellite and code; the code bias is then an approximation.",
+    ),
     "file-cssrgridfile": (
         "PPP-RTK, VRS",
         "CLAS CSSR grid definition file. Required for CLAS grid-based corrections.",

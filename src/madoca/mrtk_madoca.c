@@ -748,9 +748,9 @@ extern int decode_qzss_l6emsg(rtcm_t* rtcm) {
 
     if (alert) {
         if (strstr(rtcm->opt, "-IGNORE_MCSSR_ALERT")) {
-            trace(NULL, 3, "decode_qzss_l6emsg : ignore alert\n", time_str(_mcssr[_mcssr_ch].gt, 3));
+            trace(NULL, 3, "decode_qzss_l6emsg : %s,ignore alert\n", time_str(_mcssr[_mcssr_ch].gt, 3));
         } else {
-            trace(NULL, 2, "decode_qzss_l6emsg : alert\n", time_str(_mcssr[_mcssr_ch].gt, 3));
+            trace(NULL, 2, "decode_qzss_l6emsg : %s,alert\n", time_str(_mcssr[_mcssr_ch].gt, 3));
             return -1;
         }
     }

@@ -12,7 +12,7 @@ Every [GitHub Release](https://github.com/h-shiono/MRTKLIB/releases) since v0.7.
 They need glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8, Raspberry Pi OS Bullseye and later) and nothing else: the matrix library (OpenBLAS) is linked in.
 
 ```bash
-VER=v0.7.20
+VER=v0.7.21
 ARCH=x86_64            # or aarch64 (check with: uname -m)
 BASE=https://github.com/h-shiono/MRTKLIB/releases/download/$VER
 
@@ -39,6 +39,7 @@ Each binary passed the regression suite on its own architecture before it was at
 | C compiler | C11 support | GCC 7+, Clang 5+, Apple Clang |
 | CMake | 3.15+ | Build system |
 | LAPACK | any (LP64) | Optional; hardware-accelerated matrix operations |
+| zlib | 1.2+ | Required. Reads `.gz` in process. The WebAssembly build uses Emscripten's port instead of the host library. |
 
 ### Platform-Specific Dependencies
 
@@ -46,7 +47,7 @@ Each binary passed the regression suite on its own architecture before it was at
 
     ```bash
     sudo apt-get update
-    sudo apt-get install -y cmake build-essential liblapack-dev
+    sudo apt-get install -y cmake build-essential liblapack-dev zlib1g-dev
     ```
 
 === "macOS (Homebrew)"
@@ -59,7 +60,7 @@ Each binary passed the regression suite on its own architecture before it was at
 
 === "macOS (Apple Silicon)"
 
-    No additional LAPACK installation needed — macOS ships with the Accelerate framework which provides LAPACK.
+    No additional LAPACK installation needed — macOS ships with the Accelerate framework which provides LAPACK. zlib ships with the macOS SDK.
 
 ### LAPACK and BLAS (LP64 interface)
 

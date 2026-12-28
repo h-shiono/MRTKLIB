@@ -2026,7 +2026,7 @@ static int GetWeek(raw_t* Raw, double Tow) {
             } else {
                 rt17->Week = Week;
                 rt17->Flags |= M_WEEK_OPTION;
-                tracet(NULL, 2, "RT17: Initial GPS WEEK explicitly set to %d by user.\n", Week, Week);
+                tracet(NULL, 2, "RT17: Initial GPS WEEK explicitly set to %d by user.\n", Week);
             }
         }
     }

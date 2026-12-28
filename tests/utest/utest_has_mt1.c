@@ -28,6 +28,13 @@
  *       code and phase biases are selected on their own valid flags (#473).
  *   (J) has_input_msg(), for receivers that output the recovered message
  *       (Quectel QGC-RAW-HASE6, #571), gives the same ssr_t as the pages.
+ *   (K) orbit and clock relate only when both the Mask ID and the IOD Set ID
+ *       coincide (ICD 7.6.1, #805): the IOD Set ID restarts at 0 under each
+ *       new Mask ID, and a late clock of (Mask ID 1, set 0) must not pass the
+ *       gate against the orbit of (Mask ID 2, set 0).
+ *   (L) a cached mask is used for 30 minutes after the message that defined
+ *       it (ICD 7.6.1, #805): later the Mask ID may have been redefined by a
+ *       mask that was not received, so the body is not decoded.
  *
  * Explicit CHECK macro (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
@@ -92,6 +99,33 @@ static void put_mt1_header(uint8_t* msg, int toh, int flags6, int mid, int iodse
     setbitu(msg, 18, 4, 0); /* Reserved */
     setbitu(msg, 22, 5, mid);
     setbitu(msg, 27, 5, iodset);
+}
+
+/* mask + orbit, GAL PRN 1 (one signal, no cell mask): MS = 2 pages */
+static void make_mask_orbit(uint8_t* m, int toh, int mid, int iodset, int iodref, int dr) {
+    int bp = 32;
+
+    memset(m, 0, 2 * PAGE_OCT);
+    put_mt1_header(m, toh, 0x30, mid, iodset);
+    setbitu(m, bp, 4, 1);
+    bp += 4;
+    setbitu(m, bp, 4, HAS_GNSS_GAL);
+    bp += 4;
+    setbitu(m, bp, 1, 1);
+    bp += 40;
+    setbitu(m, bp, 1, 1);
+    bp += 16 + 1 + 3 + 6;
+    bp += 4; /* VI */
+    setbitu(m, bp, 10, iodref);
+    bp += 10;
+    setbitu(m, bp, 13, dr);
+}
+
+/* clock full set of the mask above: MS = 1 page */
+static void make_clock(uint8_t* m, int toh, int mid, int iodset, int dcc) {
+    memset(m, 0, PAGE_OCT);
+    put_mt1_header(m, toh, 0x08, mid, iodset);
+    setbitu(m, 32 + 4 + 2, 13, dcc);
 }
 
 /* count satellites in has->ssr[] that would pass the satpos_ssr gate
@@ -568,6 +602,49 @@ int main(void) {
         CHECK(has_input_msg(hm, 1, m2, 0, time) == 0, "J: empty message ignored");
         has_free(hp);
         has_free(hm);
+    }
+
+    /* ---- (K) Mask ID 1 set 0 and Mask ID 2 set 0 do not relate (#805) ---- */
+    {
+        has_t* has = has_new();
+        int gal1 = satno(SYS_GAL, 1);
+        uint8_t mo[2 * PAGE_OCT], ck[PAGE_OCT];
+
+        make_mask_orbit(mo, 0, 1, 0, 42, 100);
+        CHECK(feed_message(has, mo, 2, gpst2time(2300, 3601.0)) == 10, "K: mask 1 + orbit of set 0");
+        make_mask_orbit(mo, 10, 2, 0, 43, 200);
+        CHECK(feed_message(has, mo, 2, gpst2time(2300, 3611.0)) == 10, "K: mask 2 + orbit of set 0");
+        make_clock(ck, 5, 1, 0, 80); /* late clock of the previous mask */
+        CHECK(feed_message(has, ck, 1, gpst2time(2300, 3612.0)) == 10, "K: clock of mask 1 set 0 decoded");
+        CHECK(has->ssr[gal1 - 1].iod[0] != has->ssr[gal1 - 1].iod[1], "K: iod of mask 1 set 0 != mask 2 set 0");
+        CHECK(count_gate_pass(has) == 0, "K: clock of mask 1 excluded against orbit of mask 2");
+        make_clock(ck, 15, 2, 0, 81);
+        CHECK(feed_message(has, ck, 1, gpst2time(2300, 3616.0)) == 10, "K: clock of mask 2 set 0 decoded");
+        CHECK(count_gate_pass(has) == 1, "K: clock of mask 2 passes with its orbit");
+        has_free(has);
+    }
+
+    /* ---- (L) a cached mask is used for 30 minutes (#805) ---- */
+    {
+        has_t* has = has_new();
+        int gal1 = satno(SYS_GAL, 1);
+        uint8_t mo[2 * PAGE_OCT], ck[PAGE_OCT];
+        gtime_t tclk;
+
+        make_mask_orbit(mo, 0, 3, 0, 42, 100); /* mask defined at hh:00:00 */
+        CHECK(feed_message(has, mo, 2, gpst2time(2300, 3601.0)) == 10, "L: mask 3 + orbit");
+        make_clock(ck, 1799, 3, 0, 80);
+        CHECK(feed_message(has, ck, 1, gpst2time(2300, 5400.0)) == 10, "L: clock 1799 s after the mask decoded");
+        tclk = has->ssr[gal1 - 1].t0[1];
+        make_clock(ck, 1800, 3, 0, 81);
+        CHECK(feed_message(has, ck, 1, gpst2time(2300, 5401.0)) != 10, "L: clock 1800 s after the mask rejected");
+        CHECK(timediff(has->ssr[gal1 - 1].t0[1], tclk) == 0.0 && has->ssr[gal1 - 1].dclk[0] == 80 * 0.0025,
+              "L: rejected clock not applied");
+        make_mask_orbit(mo, 1810, 3, 0, 42, 100); /* the mask again */
+        CHECK(feed_message(has, mo, 2, gpst2time(2300, 5411.0)) == 10, "L: mask 3 received again");
+        make_clock(ck, 1811, 3, 0, 82);
+        CHECK(feed_message(has, ck, 1, gpst2time(2300, 5412.0)) == 10, "L: clock after the new mask decoded");
+        has_free(has);
     }
 
     printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "PASSED", fails);

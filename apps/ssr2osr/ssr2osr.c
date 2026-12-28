@@ -156,6 +156,8 @@ int mrtk_ssr2osr(int argc, char** argv) {
 
     if (!ret) {
         fprintf(stderr, "%40s\r", "");
+    } else if (ret < 0) {
+        fputc('\n', stderr);
     }
     mrtk_context_free(g_mrtk_legacy_ctx);
     g_mrtk_ctx = NULL;

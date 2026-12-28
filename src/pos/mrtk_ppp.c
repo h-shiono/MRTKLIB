@@ -192,6 +192,9 @@ extern int const_iono_corr(rtk_t* rtk, const obsd_t* obs, const nav_t* nav, cons
 #define THRES_REJECT 4.0 /* reject threshold of posfit-res (sigma) */
 
 #define THRES_MW_JUMP 10.0
+/* shortest interval for the rate test of the geometry-free slip test (s): longer than
+   30 s, with a margin for time tags that are not exactly on the second (#802) */
+#define GF_RATE_MINDT 30.5
 
 #define VAR_POS SQR(60.0)    /* init variance receiver position (m^2) */
 #define VAR_VEL SQR(10.0)    /* init variance of receiver vel ((m/s)^2) */
@@ -225,6 +228,7 @@ static inline int NT(const prcopt_t* opt) {
 #define NB(opt) (NF(opt) * MAXSAT)
 #define NX(opt) (NR(opt) + NB(opt))
 #define IC(s, opt) (NP(opt) + (s))
+#define NCLK_STAT 7 /* receiver clocks in the $CLK record (values of clk_index()) */
 #define IT(opt) (NP(opt) + NC(opt))
 #define II(s, opt) (NP(opt) + NC(opt) + NT(opt) + (s) - 1)
 #define I3(s, opt) (NP(opt) + NC(opt) + NT(opt) + NI(opt) + (s))
@@ -238,11 +242,31 @@ static double STD(rtk_t* rtk, int i) {
     }
     return SQRT(rtk->P[i + i * rtk->nx]);
 }
+/* receiver clock state of a satellite: 0 GPS, 1 GLO, 2 GAL, 3 BDS-3, 4 IRN,
+ * 5 QZS, 6 BDS-2 ------------------------------------------------------------*/
+static int clk_index(int sat) {
+    switch (satsys_bd2(sat, NULL)) {
+        case SYS_GLO:
+            return 1;
+        case SYS_GAL:
+            return 2;
+        case SYS_CMP:
+            return 3;
+        case SYS_IRN:
+            return 4;
+        case SYS_QZS:
+            return 5;
+        case SYS_BD2:
+            return 6;
+        default:
+            return 0;
+    }
+}
 /* write solution status for PPP ---------------------------------------------*/
 extern int pppoutstat(rtk_t* rtk, char* buff) {
     ssat_t* ssat;
     double tow, pos[3], vel[3], acc[3], *x;
-    int i, j, week;
+    int i, j, week, clk_used[NCLK_STAT] = {0};
     char id[32], *p = buff;
 
     if (!rtk->sol.stat) {
@@ -275,10 +299,33 @@ extern int pppoutstat(rtk_t* rtk, char* buff) {
                      week, tow, rtk->sol.stat, vel[0], vel[1], vel[2], acc[0], acc[1], acc[2], 0.0, 0.0, 0.0, 0.0, 0.0,
                      0.0);
     }
-    /* receiver clocks */
-    i = IC(0, &rtk->opt);
-    p += sprintf(p, "$CLK,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%.3f\n", week, tow, rtk->sol.stat, 1, x[i] * 1E9 / CLIGHT,
-                 x[i + 1] * 1E9 / CLIGHT, STD(rtk, i) * 1E9 / CLIGHT, STD(rtk, i + 1) * 1E9 / CLIGHT);
+    if (rtk->opt.mode > PMODE_PPP_FIXED) {
+        /* SSR2OSR and VRS-RTK come here with their own state layout, which has
+         * no receiver clock: their record is left as it was */
+        i = IC(0, &rtk->opt);
+        p += sprintf(p, "$CLK,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%.3f\n", week, tow, rtk->sol.stat, 1, x[i] * 1E9 / CLIGHT,
+                     x[i + 1] * 1E9 / CLIGHT, STD(rtk, i) * 1E9 / CLIGHT, STD(rtk, i + 1) * 1E9 / CLIGHT);
+    } else {
+        /* receiver clocks of all systems, then their standard deviations. A
+         * system with no satellite in the solution has an unobserved state (the
+         * SPP seed and the initial variance), which is written as 0 (#520). */
+        for (i = 0; i < MAXSAT; i++) {
+            for (j = 0; j < NFREQ; j++) {
+                if (rtk->ssat[i].vsat[j]) {
+                    clk_used[clk_index(i + 1)] = 1;
+                    break;
+                }
+            }
+        }
+        p += sprintf(p, "$CLK,%d,%.3f,%d,%d", week, tow, rtk->sol.stat, 1);
+        for (i = 0; i < NCLK_STAT; i++) {
+            p += sprintf(p, ",%.3f", clk_used[i] ? x[IC(i, &rtk->opt)] * 1E9 / CLIGHT : 0.0);
+        }
+        for (i = 0; i < NCLK_STAT; i++) {
+            p += sprintf(p, ",%.3f", clk_used[i] ? STD(rtk, IC(i, &rtk->opt)) * 1E9 / CLIGHT : 0.0);
+        }
+        p += sprintf(p, "\n");
+    }
 
     /* tropospheric parameters */
     if (rtk->opt.tropopt == TROPOPT_EST || rtk->opt.tropopt == TROPOPT_ESTG) {
@@ -585,6 +632,66 @@ static void ppp_note_autosig(int sys, uint8_t code) {
             code2obs(code));
     trace(NULL, 1, "corr_meas: auto IFLC 2nd band sys=%s code=L%s\n", name, code2obs(code));
 }
+/* tell once per satellite, code and bias type that another code's OSB is used.
+ * noted[][] lives for the whole process: the warning is given only once per
+ * process, not once per computation. */
+static void osb_note_fallback(int sat, uint8_t code, uint8_t used, int phase) {
+    static uint8_t noted[MAXSAT][MAXCODE]; /* bit 0: code bias, bit 1: phase bias */
+    uint8_t bit = phase ? 2 : 1;
+    char satid[8];
+
+    if (noted[sat - 1][code - 1] & bit) {
+        return;
+    }
+    noted[sat - 1][code - 1] |= bit;
+    satno2id(sat, satid);
+    fprintf(stderr, "warning : Bias-SINEX has no %s bias %s%s for %s, the bias of %s%s is used\n",
+            phase ? "phase" : "code", phase ? "L" : "C", code2obs(code), satid, phase ? "L" : "C", code2obs(used));
+    trace(NULL, 2, "osb_sel_code: %s %s%s bias taken from %s%s\n", satid, phase ? "L" : "C", code2obs(code),
+          phase ? "L" : "C", code2obs(used));
+}
+/* select the Bias-SINEX satellite OSB for an observation code --------------
+ * A Bias-SINEX product gives the satellite OSB for the codes its analysis
+ * centre processed, which need not be the code the receiver logged: GFZ MGEX
+ * gives Galileo C1X/L1X, C5X/L5X only, while a Septentrio or Leica receiver
+ * logs C1C/C5Q. Take the observed code when the product has it, then the other
+ * codes of the same signal (combined first, has_sel_biascode()), as the HAS
+ * path does (#473). Each fallback is reported once per process, not once per
+ * computation (osb_note_fallback()).
+ *
+ * Phase: one bias per signal; COD MGEX final 2026/021 and 2026/121, which give
+ * both, have L1C = L1X and L5Q = L5X for every Galileo satellite.
+ * Code: an approximation. The same COD products give C1C - C1X and C5Q - C5X
+ * of zero mean but up to 0.46 ns (0.14 m) per satellite (sd 0.09-0.21 ns,
+ * 3-6 cm). That error enters the pseudorange and the Melbourne-Wubbena
+ * wide-lane; a product with the observed code is always preferred.
+ * Returns the code index (code - 1) of a valid bias, or -1 if none.
+ *-----------------------------------------------------------------------------*/
+static int osb_sel_code(const nav_t* nav, int sat, int sys, uint8_t code, int phase) {
+    const int* valid = phase ? nav->osb.vspb[sat - 1] : nav->osb.vscb[sat - 1];
+    int sig, c;
+
+    if (code == CODE_NONE) {
+        return -1;
+    }
+    if (valid[code - 1]) {
+        return code - 1;
+    }
+    if ((sig = has_sel_biascode(sys, code)) == CODE_NONE) {
+        return -1; /* no signal grouping for this system / code */
+    }
+    if (valid[sig - 1]) {
+        osb_note_fallback(sat, code, (uint8_t)sig, phase);
+        return sig - 1;
+    }
+    for (c = 1; c <= MAXCODE; c++) {
+        if (valid[c - 1] && has_sel_biascode(sys, (uint8_t)c) == sig) {
+            osb_note_fallback(sat, code, (uint8_t)c, phase);
+            return c - 1;
+        }
+    }
+    return -1;
+}
 /* antenna corrected measurements --------------------------------------------
  * pair (optional): slot of the 2nd frequency of the iono-free LC (Lc/Pc) */
 static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, const prcopt_t* opt, const double* dantr,
@@ -653,11 +760,13 @@ static int corr_meas(const obsd_t* obs, const nav_t* nav, const double* azel, co
                  * (same consumer convention as the OSR engine). */
                 int c = code - 1;
                 if (c >= 0) {
-                    if (nav->osb.vspb[obs->sat - 1][c]) {
-                        L[i] += nav->osb.spb[obs->sat - 1][c];
+                    int cp = osb_sel_code(nav, obs->sat, sys, code, 1);
+                    int cc = osb_sel_code(nav, obs->sat, sys, code, 0);
+                    if (cp >= 0) {
+                        L[i] += nav->osb.spb[obs->sat - 1][cp];
                     }
-                    if (nav->osb.vscb[obs->sat - 1][c]) {
-                        P[i] += nav->osb.scb[obs->sat - 1][c];
+                    if (cc >= 0) {
+                        P[i] += nav->osb.scb[obs->sat - 1][cc];
                     } else if (opt->unbias) {
                         P[i] = 0.0;
                         trace(NULL, tl > 0 ? 3 : 4,
@@ -910,6 +1019,39 @@ static void detslp_ll(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         }
     }
 }
+/**
+ * @brief Geometry-free slip test of one satellite and frequency pair.
+ *
+ * A change of the geometry-free phase above the threshold is a slip. When the
+ * current and the previous interval are both longer than 30 s, it is a slip only
+ * if the rate of the previous interval does not explain it either (#802): with
+ * data every 120 s or 300 s the ionosphere alone moves the geometry-free phase
+ * by more than the threshold. Up to 30 s the test is that of upstream MADOCALIB.
+ *
+ * @param[in,out] ssat   Satellite status: gf[f], gft[f] and gfr[f] are updated.
+ * @param[in]     f      Frequency index of the pair (1: L1-L2, 2: L1-L5, ...).
+ * @param[in]     time   Observation time.
+ * @param[in]     g1     Geometry-free phase at time (m), not 0.
+ * @param[in]     thres  Slip threshold (m).
+ * @return 1: slip, 0: no slip. Not in a public header; exported for utest_t_ppp_gfslip.
+ */
+int ppp_gfslip(ssat_t* ssat, int f, gtime_t time, double g1, double thres) {
+    double g0 = ssat->gf[f], dg = g1 - g0, rate = ssat->gfr[f], dt;
+
+    /* signed, so that backward passes see the same intervals */
+    dt = g0 != 0.0 ? timediff(time, ssat->gft[f]) : 0.0;
+
+    ssat->gf[f] = g1;
+    ssat->gft[f] = time;
+    ssat->gfr[f] = fabs(dt) > GF_RATE_MINDT ? dg / dt : 0.0;
+
+    if (g0 == 0.0 || fabs(dg) <= thres) {
+        return 0;
+    }
+    /* rate is 0 unless the previous interval was long; a long previous interval does not
+       make the current one long */
+    return fabs(dt) <= GF_RATE_MINDT || fabs(dg - rate * dt) > thres;
+}
 /* detect cycle slip by geometry free phase jump -----------------------------*/
 static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     double g0, g1;
@@ -928,11 +1070,10 @@ static void detslp_gf(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
             }
 
             g0 = rtk->ssat[obs[i].sat - 1].gf[f];
-            rtk->ssat[obs[i].sat - 1].gf[f] = g1;
 
             trace(NULL, 4, "detslip_gf: sat=%2d f=%d gf0=%8.3f gf1=%8.3f\n", obs[i].sat, f + 1, g0, g1);
 
-            if (g0 != 0.0 && fabs(g1 - g0) > rtk->opt.thresslip) {
+            if (ppp_gfslip(rtk->ssat + obs[i].sat - 1, f, obs[i].time, g1, rtk->opt.thresslip)) {
                 satno2id(obs[i].sat, satid);
                 trace(NULL, 2, "detslip_gf: slip detected %s sat=%2d f=%d gf=%8.3f->%8.3f\n", satid, obs[i].sat, f + 1,
                       g0, g1);
@@ -1118,35 +1259,21 @@ static void udpos_ppp(rtk_t* rtk) {
     free(x);
     free(xp);
 }
-/* SPP of this epoch used a satellite of its reference clock (GPS/SBAS)? -------
- * otherwise the rank-deficiency constraint of rescode() pins sol.dtr[0] to ~0
- * and the receiver clock sits in the inter-system terms sol.dtr[1..] (#476) */
-static int spp_refclk(const rtk_t* rtk) {
-    int i;
-
-    for (i = 0; i < MAXSAT; i++) {
-        if (rtk->ssat[i].vs && !(satsys(i + 1, NULL) & (SYS_GLO | SYS_GAL | SYS_CMP | SYS_IRN | SYS_QZS | SYS_BD2))) {
-            return 1;
-        }
-    }
-    return 0;
-}
 /* temporal update of clock --------------------------------------------------*/
 static void udclk_ppp(rtk_t* rtk) {
     double dtr;
-    int i, refclk = spp_refclk(rtk);
+    int i;
 
     trace(NULL, 3, "udclk_ppp:\n");
 
-    /* initialize every epoch for clock (white noise) */
+    /* initialize every epoch for clock (white noise). The SPP inter-system
+     * terms are added with precise ephemerides too, unlike upstream: they hold
+     * the receiver inter-system bias, and one larger than the prefit gate
+     * (maxinno) rejected every satellite of that system (#521). Without a
+     * GPS/SBAS satellite in SPP the receiver clock itself sits in sol.dtr[i]
+     * (#476). */
     for (i = 0; i < NC(rtk->opt); i++) {
-        if (rtk->opt.sateph == EPHOPT_PREC && refclk) {
-            /* time of prec ephemeris is based gpst */
-            /* negelect receiver inter-system bias  */
-            dtr = rtk->sol.dtr[0];
-        } else {
-            dtr = i == 0 ? rtk->sol.dtr[0] : rtk->sol.dtr[0] + rtk->sol.dtr[i];
-        }
+        dtr = i == 0 ? rtk->sol.dtr[0] : rtk->sol.dtr[0] + rtk->sol.dtr[i];
         initx(rtk, CLIGHT * dtr, VAR_CLK, IC(i, &rtk->opt));
     }
 }
@@ -1277,11 +1404,23 @@ static void udifb_ppp(rtk_t* rtk) {
         }
     }
 }
+/* slot of the second carrier in the iono-free phase bias of a satellite ------
+ * corr_meas() takes a slot above 1 for IGS products when slot 1 has no usable signal
+ * (#135). The pair of an epoch can differ from the one the bias was set with, for
+ * example when a code is missing, so the slot is kept with the bias. */
+static int iflc_slot2(const ssat_t* ssat) { return ssat->iflc2 ? ssat->iflc2 : 1; }
+
+/* loss of lock on that carrier: ssat.slip[] covers the slots below nf only */
+static int iflc_slip2(const ssat_t* ssat, const obsd_t* obs, const nav_t* nav) {
+    int e = mrtk_sigplan_resolve(&nav->sigplan, obs, iflc_slot2(ssat));
+
+    return obsL(obs, e) != 0.0 && (obsLLI(obs, e) & 3);
+}
 /* temporal update of phase biases -------------------------------------------*/
 static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     double L[NFREQ], P[NFREQ], Lc, Pc, bias[MAXOBS], offset = 0.0, pos[3] = {0};
     double freq1, freq2, freq3, ion, dantr[NFREQPCV] = {0}, dants[NFREQPCV] = {0};
-    int i, j, k, f, sat, slip[MAXOBS] = {0}, clk_jump = 0;
+    int i, j, k, f, sat, slip[MAXOBS] = {0}, pair[MAXOBS] = {0}, clk_jump = 0;
 
     trace(NULL, 3, "udbias  : n=%d\n", n);
 
@@ -1324,13 +1463,15 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
         for (i = k = 0; i < n && i < MAXOBS; i++) {
             sat = obs[i].sat;
             j = IB(sat, f, &rtk->opt);
-            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, NULL);
+            corr_meas(obs + i, nav, rtk->ssat[sat - 1].azel, &rtk->opt, dantr, dants, 0.0, L, P, &Lc, &Pc, 0, pair + i);
 
             bias[i] = 0.0;
 
             if (rtk->opt.ionoopt == IONOOPT_IFLC) {
                 bias[i] = Lc - Pc;
-                slip[i] = rtk->ssat[sat - 1].slip[0] || rtk->ssat[sat - 1].slip[1];
+                slip[i] = rtk->ssat[sat - 1].slip[0] || rtk->ssat[sat - 1].slip[1] ||
+                          rtk->ssat[sat - 1].slip[iflc_slot2(rtk->ssat + sat - 1)] ||
+                          iflc_slip2(rtk->ssat + sat - 1, obs + i, nav);
             } else if (L[f] != 0.0 && P[f] != 0.0) {
                 int e0 = mrtk_sigplan_resolve(&nav->sigplan, obs + i, 0);
                 int e1 = mrtk_sigplan_resolve(&nav->sigplan, obs + i, 1);
@@ -1368,6 +1509,14 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
             sat = obs[i].sat;
             j = IB(sat, f, &rtk->opt);
 
+            /* a slip that cannot be repaired now, because the code or a bias
+             * correction is missing: the flag is gone in the next epoch, so drop the
+             * bias here */
+            if (bias[i] == 0.0 && rtk->x[j] != 0.0 &&
+                (rtk->ssat[sat - 1].slip[f] || (rtk->opt.ionoopt == IONOOPT_IFLC && slip[i]))) {
+                initx(rtk, 0.0, 0.0, j);
+                continue;
+            }
             rtk->P[j + j * rtk->nx] += SQR(rtk->opt.prn[0]) * fabs(rtk->tt);
 
             if (bias[i] == 0.0 || (rtk->x[j] != 0.0 && !slip[i])) {
@@ -1376,6 +1525,7 @@ static void udbias_ppp(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
 
             /* reinitialize phase-bias if detecting cycle slip */
             initx(rtk, bias[i], VAR_BIAS, IB(sat, f, &rtk->opt));
+            rtk->ssat[sat - 1].iflc2 = (uint8_t)pair[i];
 
             /* reset fix flags */
             for (k = 0; k < MAXSAT; k++) {
@@ -1607,29 +1757,7 @@ static int ppp_res(int post, const obsd_t* obs, int n, const double* rs, const d
             }
 
             /* receiver clock */
-            switch (satsys_bd2(sat, NULL)) {
-                case SYS_GLO:
-                    k = 1;
-                    break;
-                case SYS_GAL:
-                    k = 2;
-                    break;
-                case SYS_CMP:
-                    k = 3;
-                    break; /* BDS-3 */
-                case SYS_IRN:
-                    k = 4;
-                    break;
-                case SYS_QZS:
-                    k = 5;
-                    break;
-                case SYS_BD2:
-                    k = 6;
-                    break; /* BDS-2 */
-                default:
-                    k = 0;
-                    break;
-            }
+            k = clk_index(sat);
             cdtr = x[IC(k, opt)];
             H[IC(k, opt) + nx * nv] = 1.0;
 
@@ -1877,6 +2005,67 @@ static int test_hold_amb(rtk_t* rtk) {
     /* test # of continuous fixed */
     return ++rtk->nfix >= ROUND(rtk->opt.minfix / fabs(rtk->tt));
 }
+/* drop the phase-biases that slip in an epoch without pppos() ----------------*/
+extern void pppskip(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    int i, j, e, iflc = rtk->opt.ionoopt == IONOOPT_IFLC;
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        /* the iono-free bias takes slot 0 and one more carrier */
+        if (iflc && iflc_slip2(rtk->ssat + obs[i].sat - 1, obs + i, nav)) {
+            initx(rtk, 0.0, 0.0, IB(obs[i].sat, 0, &rtk->opt));
+        }
+        for (j = 0; j < rtk->opt.nf && j < (iflc ? 1 : NFREQ); j++) {
+            e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, j);
+            if (obsL(obs + i, e) != 0.0 && (obsLLI(obs + i, e) & 3)) {
+                initx(rtk, 0.0, 0.0, IB(obs[i].sat, iflc ? 0 : j, &rtk->opt));
+                if (j < 2) {
+                    /* udiono_ppp() would take the slip for a change of the ionosphere */
+                    rtk->ssat[obs[i].sat - 1].ionc = 0.0;
+                }
+            }
+        }
+    }
+}
+/* Undo this epoch's outage count of the phase-biases that only miss a satellite
+ * position. Without a correction or an ephemeris (corrections older than their
+ * validity, an IODE without broadcast ephemeris, a gap of the precise products)
+ * the satellite is left out of the update, but the carrier is still tracked and
+ * the slip tests still run on it, so the bias stays valid; udbias_ppp() has
+ * dropped it if there was a slip. Counted as an outage, maxout epochs (5 s at
+ * 1 Hz) without correction at the start and the end of a gap dropped the bias of
+ * most satellites and the filter converged again (#764; #389 in the CLAS engine).
+ * Epochs in which SPP fails for want of corrections do not get here and never
+ * counted; pppskip() drops the biases that slip in them. A bias over maxout
+ * already, or of a satellite not used yet (lock), is not held: it is set anew
+ * from code and phase in each epoch, as before. */
+static void hold_outc(rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav, const double* rs) {
+    int i, f, k, e, k0, k1, tracked;
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        ssat_t* ssat = rtk->ssat + obs[i].sat - 1;
+
+        if (norm(rs + i * 6, 3) > 0.0) {
+            continue;
+        }
+        for (f = 0; f < NF(&rtk->opt); f++) {
+            if (ssat->lock[f] <= 0 || ssat->outc[f] == 0 || ssat->outc[f] > (uint32_t)rtk->opt.maxout) {
+                continue;
+            }
+            /* the iono-free bias needs both carriers. All slip tests but the
+             * loss-of-lock flag cover the slots below nf only, so a pair with
+             * another slot (#135) is not held */
+            k0 = rtk->opt.ionoopt == IONOOPT_IFLC ? 0 : f;
+            k1 = rtk->opt.ionoopt == IONOOPT_IFLC ? iflc_slot2(ssat) : f;
+            for (k = 0, tracked = k1 < rtk->opt.nf; k < 2; k++) {
+                e = mrtk_sigplan_resolve(&nav->sigplan, obs + i, k ? k1 : k0);
+                tracked = tracked && obsL(obs + i, e) != 0.0 && obsP(obs + i, e) != 0.0;
+            }
+            if (tracked) {
+                ssat->outc[f]--;
+            }
+        }
+    }
+}
 /* precise point positioning -------------------------------------------------*/
 extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
     const prcopt_t* opt = &rtk->opt;
@@ -1905,6 +2094,10 @@ extern void pppos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, const n
 
     /* satellite positions and clocks */
     satposs(obs[0].time, obs, n, nav, rtk->opt.sateph, rs, dts, var, svh);
+
+    /* a missing satellite position is not an outage of the carrier; before
+     * testeclipse(), which clears positions as well */
+    hold_outc(rtk, obs, n, nav, rs);
 
     /* exclude measurements of eclipsing satellite (block IIA) */
     if (rtk->opt.posopt[3]) {

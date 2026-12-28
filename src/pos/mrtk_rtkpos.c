@@ -18,6 +18,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -150,6 +151,17 @@ static gtime_t time_stat = {0};   /* rtk status file time */
  *          clk2     : receiver clock bias GLO-GPS (ns)
  *          clk3     : receiver clock bias GAL-GPS (ns)
  *          clk4     : receiver clock bias BDS-GPS (ns)
+ *
+ *   $CLK,week,tow,stat,rcv,clkG,clkR,clkE,clkC,clkI,clkJ,clkC2,
+ *        stdG,stdR,stdE,stdC,stdI,stdJ,stdC2     (PPP modes 6-8, one line)
+ *          week/tow : gps week no/time of week (s)
+ *          stat     : solution status
+ *          rcv      : receiver (1:rover)
+ *          clk*     : receiver clock of GPS, GLO, GAL, BDS-3, IRN, QZS and
+ *                     BDS-2 (ns), each the estimated state, not an offset to
+ *                     GPS
+ *          std*     : their standard deviations (ns)
+ *                     a system with no satellite in the solution is 0 in both
  *
  *   $ION,week,tow,stat,sat,az,el,ion,ion-fixed
  *          week/tow : gps week no/time of week (s)
@@ -2588,10 +2600,10 @@ static void udstacb(gtime_t gt, nav_t* nav, osb_t* biaosb, const prcopt_t* popt)
 }
 
 /* update biass --------------------------------------------------------------*/
-static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
+static int udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     char path[1024];
     osb_t *biaosb = NULL, *fcbosb = NULL;
-    int ret;
+    int ret, bias_bad = 0;
 
     /* heap-allocate osb_t (~700KB each) to avoid thread stack overflow */
     biaosb = (osb_t*)calloc(1, sizeof(osb_t));
@@ -2599,14 +2611,20 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
     if (!biaosb || !fcbosb) {
         free(biaosb);
         free(fcbosb);
-        return;
+        return 0;
     }
 
     /* update bia file data */
     if (strlen(nav->biapath) > 0) {
         reppath(nav->biapath, path, gt, "", "");
         if (strcmp(nav->pr_biapath, path)) {
-            if (readbsnx(path) != 0) {
+            int nbs = readbsnx(path);
+
+            if (nbs < 0) {
+                strncpy(nav->pr_biapath, path, sizeof(nav->pr_biapath) - 1);
+                nav->pr_biapath[sizeof(nav->pr_biapath) - 1] = '\0';
+                bias_bad = 1;
+            } else if (nbs != 0) {
                 trace(NULL, 3, "update bias sinex file data %s -> %s\n", nav->pr_biapath, path);
                 strncpy(nav->pr_biapath, path, sizeof(nav->pr_biapath));
             }
@@ -2680,6 +2698,7 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
 
     free(biaosb);
     free(fcbosb);
+    return bias_bad ? -1 : 0;
 }
 
 /* The CLAS engines report SOLQ_SINGLE whenever they give no Fix or Float (no
@@ -2691,6 +2710,48 @@ static void udbiass(gtime_t gt, prcopt_t* popt, nav_t* nav) {
 static void drop_unseeded_single(rtk_t* rtk, int sppok) {
     if (!sppok && rtk->sol.stat == SOLQ_SINGLE) {
         rtk->sol.stat = SOLQ_NONE;
+    }
+}
+/* Tell once per satellite that the solution uses it with a zero antenna offset
+ * although a satellite antenna file is configured: the file has no entry for it,
+ * or was not loaded (#797).
+ * Only satantoff() applies the offset, for the two ephemeris options that refer
+ * to the centre of mass. The check needs the solution of the epoch: the loaders
+ * and satantoff() also see satellites that no solution uses, and a trimmed
+ * antenna file lacks many of those. noted[] lives for the whole process, as in
+ * osb_note_fallback() of the PPP engine; it is atomic because a program may run
+ * several solvers in their own threads. */
+static void note_missing_satant(const rtk_t* rtk, const obsd_t* obs, int n, const nav_t* nav) {
+    static atomic_uchar noted[MAXSAT];
+    const ssat_t* ssat;
+    char satid[8];
+    int i, j, sat, used;
+
+    if (!nav->satant || (rtk->opt.sateph != EPHOPT_PREC && rtk->opt.sateph != EPHOPT_SSRCOM) ||
+        rtk->sol.stat == SOLQ_NONE) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        sat = obs[i].sat;
+        if (sat <= 0 || sat > MAXSAT || nav->pcvs[sat - 1].sat == sat ||
+            atomic_load_explicit(&noted[sat - 1], memory_order_relaxed)) {
+            continue;
+        }
+        ssat = rtk->ssat + sat - 1;
+        if (rtk->sol.stat == SOLQ_SINGLE) { /* the engines leave the SPP solution when they give none */
+            used = ssat->vs;
+        } else {
+            for (j = used = 0; j < NFREQ && !used; j++) {
+                used = ssat->vsat[j];
+            }
+        }
+        if (!used || atomic_exchange_explicit(&noted[sat - 1], 1, memory_order_relaxed)) {
+            continue;
+        }
+        satno2id(sat, satid);
+        fprintf(stderr, "warning : no satellite antenna entry loaded for %s, used without its phase centre offset\n",
+                satid);
+        trace(NULL, 2, "no satellite antenna entry: %s %s\n", time_str(obs[0].time, 0), satid);
     }
 }
 /* precise positioning ---------------------------------------------------------
@@ -2782,7 +2843,9 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     time = rtk->sol.time; /* previous epoch */
 
     /* update code/phase bias */
-    udbiass(obs[0].time, opt, nav);
+    if (udbiass(obs[0].time, opt, nav) < 0) {
+        trace(NULL, 2, "rtkpos: bias sinex rejected\n");
+    }
 
     /* rover position by single point positioning */
     {
@@ -2830,6 +2893,9 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
             errmsg(rtk, "point pos error (%s)\n", msg);
 
             if (!rtk->opt.dynamics) {
+                if (opt->mode >= PMODE_PPP_KINEMA && opt->mode <= PMODE_PPP_FIXED) {
+                    pppskip(rtk, obs, nu, nav);
+                }
                 trace(ctx, 4, "obs=\n");
                 traceobs(ctx, 4, obs, n);
                 outsolstat(rtk);
@@ -2845,6 +2911,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     if (opt->mode == PMODE_SINGLE) {
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2906,6 +2973,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
         trace(ctx, 4, "obs=\n");
         traceobs(ctx, 4, obs, n);
         pppos(ctx, rtk, obs, nu, nav);
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2914,6 +2982,7 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
     /* check number of data of base station and age of differential */
     if (nr[0] == 0) {
         errmsg(rtk, "no base station observation data for rtk\n");
+        note_missing_satant(rtk, obs, nu, nav);
         outsolstat(rtk);
         return 1;
     }
@@ -2943,12 +3012,14 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
 
         if (fabs(rtk->sol.age) > opt->maxtdiff) {
             errmsg(rtk, "age of differential error (age=%.1f)\n", rtk->sol.age);
+            note_missing_satant(rtk, obs, nu, nav);
             outsolstat(rtk);
             return 1;
         }
     }
     /* relative positioning */
     relpos(rtk, obs, nu, nr[0], nav);
+    note_missing_satant(rtk, obs, nu, nav);
     outsolstat(rtk);
 
     return 1;

@@ -44,6 +44,7 @@
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_cli.h"
 #include "mrtklib/mrtk_const.h"
+#include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_coords.h"
 #include "mrtklib/mrtk_mat.h"
 #include "mrtklib/mrtk_nav.h"
@@ -1095,6 +1096,7 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
     int trace_level = 0;
 
     /* processing state */
+    mrtk_ctx_t* ctx = NULL;
     clas_ctx_t* clas = NULL;
     nav_t* nav = NULL;
     rtk_t rtk = {0};
@@ -1240,6 +1242,9 @@ int mrtk_cssr2rtcm3(int argc, char** argv) {
 
     /* trace */
     if (trace_level > 0) {
+        /* without a runtime context traceopen() no-ops (#827) */
+        ctx = mrtk_ctx_create();
+        g_mrtk_ctx = ctx;
         traceopen(NULL, "cssr2rtcm3.trace");
         tracelevel(NULL, trace_level);
     }
@@ -1708,6 +1713,8 @@ cleanup:
     free(osr);
 
     traceclose(NULL);
+    g_mrtk_ctx = NULL;
+    mrtk_ctx_destroy(ctx);
 
     return 0;
 }

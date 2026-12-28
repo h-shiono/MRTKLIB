@@ -7,6 +7,8 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  custom_dir: overrides
+  favicon: assets/brand/mrtklib-favicon.svg
   language: en
   palette:
     - media: "(prefers-color-scheme: light)"
@@ -41,7 +43,7 @@ theme:
     code: Roboto Mono
   icon:
     repo: fontawesome/brands/github
-    logo: material/satellite-uplink
+    logo: mrtklib/logo
 
 validation:
   links:
@@ -102,6 +104,7 @@ nav:
     - "Quick Start: IGS-RTS PPP": guide/quickstart-igs-rts.md
     - BeiDou PRN Reassignment: guide/beidou-prn-reassignment.md
     - NTRIP Streams: guide/ntrip.md
+    - Using MRTKLIB as a Library: guide/library.md
   - Hardware:
     - CLAS Positioning with mosaic-G5: hardware/cssr2rtcm3-mosaic-g5.md
     - CLAS Positioning with MA-10P: hardware/clas-ma10p.md
@@ -114,6 +117,8 @@ nav:
     - Benchmark (GSDC smartphone): reference/benchmark-gsdc.md
     - Real-Time CLAS: reference/rtkrcv-clas-realtime.md
     - Test Methodology: reference/test-accuracy-methodology.md
+    - "Simulation Input (mrtk sim)": reference/sim-input.md
+    - "Simulation Truth (mrtk sim)": reference/sim-truth.md
     - Specifications (ICDs): reference/icd/index.md
     - Reference Papers: reference/papers/index.md
   - Design:
@@ -123,6 +128,7 @@ nav:
     - CLAS SSR Orbit / Clock Validity: design/clas-ssr-validity.md
   - Releases:
     - Changelog: releases/changelog.md
+    - v0.7.21: releases/release-notes-v0.7.21.md
     - v0.7.20: releases/release-notes-v0.7.20.md
     - v0.7.19: releases/release-notes-v0.7.19.md
     - v0.7.18: releases/release-notes-v0.7.18.md

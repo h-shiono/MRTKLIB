@@ -437,7 +437,8 @@ typedef struct nav_s {                /* navigation data type */
     double cbias[MAXSAT][3];          /* satellite DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     double rbias[MAXRCV][2][3];       /* receiver DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     double wlbias[MAXSAT];            /* wide-lane bias (cycle) */
-    pcv_t pcvs[MAXSAT];               /* satellite antenna pcv */
+    pcv_t pcvs[MAXSAT];               /* satellite antenna pcv (sat=0: no entry) */
+    int satant;                       /* satellite antenna file configured for pcvs[] (0:no,1:yes) */
     sbssat_t sbssat;                  /* SBAS satellite corrections */
     sbsion_t sbsion[MAXBAND + 1];     /* SBAS ionosphere corrections */
     dgps_t dgps[MAXSAT];              /* DGPS corrections */
@@ -744,6 +745,42 @@ void satposs(gtime_t teph, const obsd_t* obs, int n, const nav_t* nav, int ephop
  * @return Status (1:ok, 0:error or data outage)
  */
 int peph2pos(gtime_t time, int sat, const nav_t* nav, int opt, double* rs, double* dts, double* var);
+
+/* how peph2pos_ex() obtained a satellite position and clock; 0 = both between two
+   records of the product, or at one */
+#define PEPH_ORB_EXT 0x01 /* orbit extrapolated, before the first or after the last SP3 record */
+#define PEPH_ORB_GAP 0x02 /* orbit between two SP3 records with missing epochs between them */
+#define PEPH_CLK_EXT 0x04 /* clock of the first or the last record held outside the records */
+#define PEPH_CLK_GAP 0x08 /* clock between two records with missing epochs between them */
+#define PEPH_CLK_SP3 0x10 /* clock of the SP3 records: no clock file, or more than 900 s outside it */
+
+/**
+ * @brief Compute satellite position/clock with precise ephemeris/clock and tell how they were obtained.
+ *
+ * The values are those of peph2pos(), which does not tell a caller that it
+ * extrapolated, interpolated across missing epochs or used the SP3 clock.
+ *
+ * Epochs count as missing between two records when their interval is more than
+ * 1.5 times the shortest one of the 11 records around. Where products of
+ * different intervals are joined, the longer interval is therefore reported as a
+ * gap within a few records of the joint, and an interval that is long throughout
+ * the records around is not. The orbit polynomial takes 11 records, so it spans
+ * a gap also at times within five records of it (up to ten near the ends of the
+ * product, where the records lie on one side): this is not reported.
+ *
+ * @param[in]  time    Time (GPST)
+ * @param[in]  sat     Satellite number
+ * @param[in]  nav     Navigation data
+ * @param[in]  opt     Sat position option (0:center of mass, 1:antenna phase center)
+ * @param[out] rs      Sat position and velocity (ecef) {x,y,z,vx,vy,vz} (m|m/s)
+ * @param[out] dts     Sat clock {bias,drift} (s|s/s); 0 = no precise clock
+ * @param[out] var     Sat position and clock error variance (m^2) (NULL: no output)
+ * @param[out] status  How the position and the clock bias were obtained, PEPH_??? or-ed (NULL: no output);
+ *                     0 when the function returns 0. The velocity and the drift also take the values
+ *                     1 ms later, which the status does not cover
+ * @return Status (1:ok, 0:error or data outage)
+ */
+int peph2pos_ex(gtime_t time, int sat, const nav_t* nav, int opt, double* rs, double* dts, double* var, int* status);
 
 /**
  * @brief Compute satellite antenna phase center offset in ecef.

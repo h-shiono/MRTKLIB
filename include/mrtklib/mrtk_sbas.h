@@ -107,7 +107,8 @@ int sbsmsgtype(const sbsmsg_t* msg);
  * Only MT32 messages of PRN 122 flagged for PVS (odd tD/16) of GPS and
  * Galileo slots are used. The ECEF orbit and clock corrections go to nav->ssr_ch[0] with vendor
  * SSR_VENDOR_PVS; their epoch is the reception time (100 s validity from
- * reception, SBAS-STN-0001 5.3.2).
+ * reception, SBAS-STN-0001 5.3.2), and the corrections are moved to it from
+ * the time of applicability tD with their rates.
  * @param[in]     msg  SBAS message (band SBS_BAND_L5)
  * @param[in,out] nav  Navigation data
  * @return Satellite number updated (0: message not used)

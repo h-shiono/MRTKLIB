@@ -1,0 +1,24 @@
+# mrtk sim must refuse this file: `period.end` is missing.
+spec = "sim-input-v0"
+seed = 1
+
+[period]
+start = "2026-05-01T00:30:00"
+interval_s = 1.0
+
+[observables]
+systems = ["GPS"]
+signals = ["L1C", "L2W"]
+elevation_mask_deg = 10.0
+
+[stations]
+file = "../stations.csv"
+
+[orbit_clock]
+mode = "final-product"
+nav = ["brdc.rnx"]
+sp3 = ["orbit.sp3"]
+clk = ["clock.clk"]
+
+[output]
+dir = "out"

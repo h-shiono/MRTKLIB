@@ -110,8 +110,8 @@ int reppaths(const char* path, char* rpath[], int nmax, gtime_t ts, gtime_t te, 
  * @param[in]  file     Input file
  * @param[out] uncfile  Uncompressed file path
  * @return Status (-1:error, 0:not compressed file, 1:uncompress completed)
- * @note Creates uncompressed file in temporary directory.
- *       gzip, tar and crx2rnx commands must be installed.
+ * @note .gz is read in process with zlib. .Z, .zip and tar still require
+ *       gzip and tar. Hatanaka still requires crx2rnx.
  */
 int rtk_uncompress(const char* file, char* uncfile);
 

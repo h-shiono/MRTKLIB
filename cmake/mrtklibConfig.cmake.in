@@ -1,0 +1,60 @@
+# mrtklibConfig.cmake — the MRTKLIB library package (docs/guide/library.md).
+#
+#   find_package(mrtklib @PROJECT_VERSION@ EXACT CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE mrtklib::mrtklib)
+#
+# Variables set for the program that uses the package:
+#   mrtklib_MATRIX_BACKEND      internal or lapack: what the library was
+#                               built with, fixed when it was built
+#   mrtklib_LAPACK_PROVIDER     Accelerate, OpenBLAS or LAPACK+BLAS (lapack)
+#   mrtklib_DETERMINISTIC_BLAS  ON when the library pins OpenBLAS to one thread
+#   mrtklib_LAPACK_LIBRARIES    the BLAS/LAPACK found here and linked (lapack)
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(ZLIB)
+
+set(mrtklib_MATRIX_BACKEND "@MRTK_PACKAGE_BACKEND@")
+set(mrtklib_LAPACK_PROVIDER "@MRTK_PACKAGE_LAPACK_PROVIDER@")
+set(mrtklib_DETERMINISTIC_BLAS @MRTK_PACKAGE_DETERMINISTIC@)
+set(mrtklib_LAPACK_LIBRARIES "")
+
+# The BLAS/LAPACK is looked up by name on this machine, not taken from the
+# machine that built the library, and checked for the LP64 interface. Neither
+# FindBLAS nor FindLAPACK runs: BLA_*, LAPACK::LAPACK and BLAS::BLAS of the
+# project stay as they are.
+if(mrtklib_MATRIX_BACKEND STREQUAL "lapack")
+    if(NOT TARGET mrtklib::lapack)
+        include("${CMAKE_CURRENT_LIST_DIR}/mrtklibBlas.cmake")
+        _mrtklib_blas_resolve(_mrtklib_link _mrtklib_error @MRTK_PACKAGE_LAPACK_ITEMS@)
+        if(NOT _mrtklib_error)
+            set(_mrtklib_openblas FALSE)
+            if(mrtklib_LAPACK_PROVIDER STREQUAL "OpenBLAS")
+                set(_mrtklib_openblas TRUE)
+            endif()
+            _mrtklib_blas_check(_mrtklib_error _mrtklib_ilp64 "${_mrtklib_link}" ${_mrtklib_openblas})
+        endif()
+        if(_mrtklib_error)
+            set(mrtklib_FOUND FALSE)
+            string(CONCAT mrtklib_NOT_FOUND_MESSAGE
+                "mrtklib was built with ${mrtklib_LAPACK_PROVIDER} as its BLAS/LAPACK: "
+                "${_mrtklib_error}")
+            unset(_mrtklib_link)
+            unset(_mrtklib_error)
+            return()
+        endif()
+        add_library(mrtklib::lapack INTERFACE IMPORTED)
+        set_target_properties(mrtklib::lapack PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${_mrtklib_link}")
+        unset(_mrtklib_link)
+        unset(_mrtklib_error)
+        unset(_mrtklib_ilp64)
+        unset(_mrtklib_openblas)
+    endif()
+    get_target_property(mrtklib_LAPACK_LIBRARIES mrtklib::lapack INTERFACE_LINK_LIBRARIES)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/mrtklibTargets.cmake")
+check_required_components(mrtklib)

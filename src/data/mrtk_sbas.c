@@ -578,13 +578,14 @@ int sbsmsgtype(const sbsmsg_t* msg) {
  * MT32 layout as cssrlib sbas.py / cssr_pvs.py (ED-259 not held), scales from
  * SBAS-STN-0001 Rev 04 Table 7. The orbit correction is ECEF (added to the
  * broadcast position) and the clock correction is added to the broadcast clock
- * (dts += dB/c), the same signs as cssrlib.
+ * (dts += dB/c), the same signs as cssrlib. The rates refer to the time of
+ * applicability tD, as in Ginan v4.1.4; the validity counts from reception.
  *-----------------------------------------------------------------------------*/
 int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     ssr_t ssr = {{{0}}};
     gtime_t time;
     int i = 10, slot, iodn, td, sys, prn, sat;
-    double dpos[3], dvel[3], db, dbd;
+    double dpos[3], dvel[3], db, dbd, dt;
 
     /* other DFMC L5 GEOs (e.g. BDSBAS PRN 130/143/144, received with PRN 122
      * in Japan) send MT32 for their own service: PVS is PRN 122 only */
@@ -627,6 +628,19 @@ int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     }
     time = gpst2time(msg->week, msg->tow);
 
+    trace(NULL, 4, "sbsupdatepvs: %s sat=%2d iodn=%4d td=%5d dpos=%7.3f %7.3f %7.3f db=%7.3f\n", time_str(time, 0), sat,
+          iodn, td * 16, dpos[0], dpos[1], dpos[2], db);
+
+    /* t0 is the reception time, from which the validity counts: move the
+     * correction from tD (time of day, 16 s) to it. The difference is within
+     * half a day, across midnight too */
+    dt = msg->tow - td * 16.0;
+    dt -= floor(dt / 86400.0 + 0.5) * 86400.0;
+    for (i = 0; i < 3; i++) {
+        dpos[i] += dvel[i] * dt;
+    }
+    db += dbd * dt;
+
     for (i = 0; i < 2; i++) {
         ssr.t0[i] = time;
     }
@@ -641,15 +655,12 @@ int sbsupdatepvs(const sbsmsg_t* msg, nav_t* nav) {
     ssr.vendor = SSR_VENDOR_PVS;
     ssr.update = 1;
     nav->ssr_ch[0][sat - 1] = ssr;
-
-    trace(NULL, 4, "sbsupdatepvs: %s sat=%2d iodn=%4d td=%5d dpos=%7.3f %7.3f %7.3f db=%7.3f\n", time_str(time, 0), sat,
-          iodn, td * 16, dpos[0], dpos[1], dpos[2], db);
     return sat;
 }
 /* read sbas log file --------------------------------------------------------*/
 static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* sbs) {
     sbsmsg_t* sbs_msgs;
-    int i, week, prn, ch, msg, type;
+    int i, week, prn, ch, type, pos;
     uint32_t b;
     double tow, ep[6] = {0};
     char buff[256], *p;
@@ -667,12 +678,13 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
         if (sscanf(buff, "%d %lf %d", &week, &tow, &prn) == 3 && (p = strstr(buff, ": "))) {
             sscanf(buff, "%*d %*f %*d %d", &type);
             p += 2; /* rtklib form */
-        } else if (sscanf(buff, "%d %lf %lf %lf %lf %lf %lf %d", &prn, ep, ep + 1, ep + 2, ep + 3, ep + 4, ep + 5,
-                          &msg) == 8) {
-            /* ems (EGNOS Message Service) form */
+        } else if (sscanf(buff, "%d %lf %lf %lf %lf %lf %lf %d %n", &prn, ep, ep + 1, ep + 2, ep + 3, ep + 4, ep + 5,
+                          &type, &pos) == 8) {
+            /* ems (EGNOS Message Server) form; a one-digit type may be padded
+             * to two columns (Ginan) or not, so the message has no fixed column */
             ep[0] += ep[0] < 70.0 ? 2000.0 : 1900.0;
             tow = time2gpst(epoch2time(ep), &week);
-            p = buff + (msg >= 10 ? 25 : 24);
+            p = buff + pos;
         } else if (!strncmp(buff, "#RAWWAASFRAMEA", 14)) { /* NovAtel OEM4/V */
             if (!(p = getfield(buff, 6))) {
                 continue;
@@ -741,8 +753,9 @@ static void readmsgs(const char* file, int sel, gtime_t ts, gtime_t te, sbs_t* s
         }
         sbs->msgs[sbs->n].msg[28] &= 0xC0;
 
-        /* the rtklib form gives the message type: an L5 DFMC frame is one whose
-         * type matches the L5 field (bits 4-9) but not the L1 field (bits 8-13).
+        /* the rtklib and ems forms give the message type: an L5 DFMC frame is
+         * one whose type matches the L5 field (bits 4-9) but not the L1 field
+         * (bits 8-13).
          * When both match (an L5 frame with bits 4-13 zero, e.g. MT0), the L1
          * preamble decides: an L1 frame starts with 0x53, 0x9A or 0xC6 */
         sbs->msgs[sbs->n].band = SBS_BAND_L1;

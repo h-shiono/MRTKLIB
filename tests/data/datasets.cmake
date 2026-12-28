@@ -53,3 +53,8 @@ mrtk_dataset(ma10p_dgs-v1 SHA256 72c325c2359c745359a207e2b88acf70a226c59dcafedc8
 # Quectel LG290P (QGC + RTCM3 + NMEA on one port): 10 min of a kubolab capture,
 # 2026-12-04, MADOCA-PPP L6E + Galileo HAS; see tests/data/lg290p/README.md (#571).
 mrtk_dataset(lg290p-v1 SHA256 2796c61910237d9d61b65d7ca8eadc1724af771a6bebd3c829055c8f6251c0fb)
+
+# IGS-products iono-free PPP: ECJ02 F9P, 2026-05-01 00-01 h, CODE MGEX final
+# products, igs20_2417 antenna blocks including the GLONASS satellites; see
+# tests/data/igs_iflc/README.md (#135, #141).
+mrtk_dataset(igs_iflc-v1 SHA256 7dc70f850c117cf69dd4a11102cd036610e74ae872685805c7a4e902430fd71c)

@@ -541,25 +541,32 @@ typedef struct event_tag {  /* orbit event list type */
 int convrnx(int format, rnxopt_t* opt, const char* file, char** ofile);
 
 /*============================================================================
- * Application-Defined Callbacks
+ * Progress Callbacks (replaceable by the application)
+ *
+ * postpos() and convrnx() report progress through these three functions. The
+ * library has a default for each (no output, never abort), and a program
+ * replaces any of them by defining a function of the same name. A C++
+ * definition needs C linkage: include this header before the definition, or
+ * write it inside extern "C". Linking the library with --whole-archive or
+ * -force_load pulls in the defaults as well and gives duplicate symbols.
  *===========================================================================*/
 
 /**
- * @brief Show status message (application-defined).
+ * @brief Show status message. The default prints nothing and returns 0.
  * @param[in] format  printf-style format string
- * @return Status (0:ok)
+ * @return Status (0:continue, nonzero:abort the processing)
  */
 extern int showmsg(const char* format, ...);
 
 /**
- * @brief Set time span for progress display (application-defined).
+ * @brief Set time span for progress display. The default does nothing.
  * @param[in] ts  Start time
  * @param[in] te  End time
  */
 extern void settspan(gtime_t ts, gtime_t te);
 
 /**
- * @brief Set current time for progress display (application-defined).
+ * @brief Set current time for progress display. The default does nothing.
  * @param[in] time  Current processing time
  */
 extern void settime(gtime_t time);

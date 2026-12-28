@@ -40,7 +40,7 @@ verbatim by MALIB / CLASLIB / MADOCALIB, which add no new academic papers).
 
 | Paper | Source | Cited by |
 |-------|--------|----------|
-| Boehm, J.; Niell, A.; Tregoning, P.; Schuh, H. (2006). "Global Mapping Function (GMF): A new empirical mapping function based on numerical weather model data." *Geophys. Res. Lett.* 33, L07304. 📄 `boehm-2006-global-mapping-function-gmf.pdf` | DOI [10.1029/2005GL025546](https://doi.org/10.1029/2005GL025546) | `rtkcmn.c` |
+| Boehm, J.; Niell, A.; Tregoning, P.; Schuh, H. (2006). "Global Mapping Function (GMF): A new empirical mapping function based on numerical weather model data." *Geophys. Res. Lett.* 33, L07304. 📄 `boehm-2006-global-mapping-function-gmf.pdf` | DOI [10.1029/2005GL025546](https://doi.org/10.1029/2005GL025546) | `rtkcmn.c`, `sim_gmf.c` |
 | Niell, A.E. (1996). "Global mapping functions for the atmosphere delay at radio wavelengths." *J. Geophys. Res.* 101(B2):3227–3246. 📄 `niell-1996-global-mapping-functions.pdf` | DOI [10.1029/95JB03048](https://doi.org/10.1029/95JB03048) | `rtkcmn.c` |
 | MacMillan, D.S. et al. (1997). "Atmospheric gradients and the VLBI terrestrial and celestial reference frames." *Geophys. Res. Lett.* 24(4):453–456. 📄 `macmillan-1997-atmospheric-gradients-vlbi.pdf` | DOI [10.1029/97GL00143](https://doi.org/10.1029/97GL00143) | `ppp.c`, `mrtk_ppp_rtk.c` |
 

@@ -252,7 +252,7 @@ static void update_bias(const char* biafile, osb_t* osb, gtime_t time) {
     if (strcmp(path, bsnx_path)) {
         strcpy(bsnx_path, path);
 
-        if ((ret = readbsnx(bsnx_path)) == 0) {
+        if ((ret = readbsnx(bsnx_path)) <= 0) {
             trace(NULL, 2, "read bia file error: %s num=%d\n", path, ret);
         }
         trace(NULL, 4, "read bia file: %s num=%d\n", path, ret);

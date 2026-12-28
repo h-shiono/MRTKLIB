@@ -42,8 +42,8 @@ jobs:
         run: |
           # Substitute CMake variables directly (no full cmake configure needed)
           sed \
-            -e 's|@CMAKE_SOURCE_DIR@|.|g' \
-            -e 's|@CMAKE_BINARY_DIR@|build|g' \
+            -e 's|@PROJECT_SOURCE_DIR@|.|g' \
+            -e 's|@PROJECT_BINARY_DIR@|build|g' \
             -e "s|@MRTKLIB_VERSION_STRING@|$(grep 'project.*VERSION' CMakeLists.txt | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')|g" \
             Doxyfile.in > Doxyfile
           mkdir -p build/doc

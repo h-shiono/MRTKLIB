@@ -67,7 +67,10 @@ day via `bdt2time`/`bdt2gpst` from receiver time), Reserved(4), IOD SSR(2).
 | DCB | l̃ = l **−** DCB (eq 7-1) | `cbias = −DCB` — corr_meas applies `P += cb`. **Opposite of MADOCA/HAS storage; must be confirmed bit-exact vs cssrlib golden** |
 
 Orbit corrections reference the **broadcast-ephemeris APC** (like brdc) — no
-`satantoff`, same as HAS. BDS clock datum is the B3I signal; MT3 DCBs are
+`satantoff`, same as HAS. The ICD does not name the reference point; the data
+agree with the APC: over one hour (2026-10-23, 10 satellites) the mean radial
+correction of every satellite is within 0.04 m, while the satellite antenna
+offsets in igs20.atx are 0.5 to 2.0 m. BDS clock datum is the B3I signal; MT3 DCBs are
 relative to each system's clock reference, so applying eq (7-1) per signal
 before forming iono-free pairs is sufficient.
 

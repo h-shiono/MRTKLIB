@@ -65,6 +65,21 @@ bias = 0.0001
 ionosphere = 0.01
 troposphere = 0.0001
 
+[antenna.rover]
+# "*": antenna type and ANTENNA: DELTA H/E/N from the RINEX header (#619).
+# Without a type, receiver_antenna = true applies no receiver PCO/PCV, which
+# leaves a vertical error of several cm. Notes on "*":
+# - the header delta replaces any delta_e/delta_n/delta_u set here;
+# - a radome with no calibration falls back, without a message, to the first
+#   receiver_atx entry of the same antenna name (often, not always, NONE);
+# - calibrations that only give GPS/GLONASS frequencies are used for Galileo
+#   with the GPS values;
+# - a header without an antenna name, or a name not in receiver_atx, applies
+#   no receiver model: then set the type explicitly, e.g.
+#   type = "TRM159900.00    NONE".
+# `mrtk run` does not resolve "*": set the type in real-time configs.
+type = "*"
+
 [output]
 format = "llh"
 height_type = "ellipsoidal"

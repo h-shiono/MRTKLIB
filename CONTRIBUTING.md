@@ -25,6 +25,8 @@ Contributions that materially change the mathematics of positioning
 algorithms are welcome but require regression evidence — see
 [Positioning-regression guard](#positioning-regression-guard) below.
 
+The observation simulator `mrtk sim` gets no further builtin error models: a new error is given to it as an external input ([Simulation Input §1.5](docs/reference/sim-input.md#15-components-and-builtin-models)).
+
 ---
 
 ## Reporting issues
@@ -107,6 +109,8 @@ Branch naming conventions used in this repo:
 
 ### 3. Build and test locally
 
+The native build requires zlib (`zlib1g-dev` on Debian/Ubuntu, `zlib-devel` on Fedora/RHEL; on macOS the SDK provides it). The WebAssembly build uses Emscripten's zlib port and does not need the host library.
+
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -131,6 +135,10 @@ scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16
 A new `git worktree` has no Python environment for the test scripts.
 `scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
 checks the pinned formatter versions.
+
+#### Tests of the simulator
+
+The tests of `mrtk sim` are in `tests/cmake/sim_tests.cmake` and have the label `sim`: `ctest -L sim` runs them alone, `ctest -LE sim` everything else. `-DMRTK_BUILD_SIM=OFF` leaves the simulator and its tests out of the build. No other test may need the simulator (CI job `test-no-sim`).
 
 #### Sanitizer and coverage builds
 
@@ -181,7 +189,10 @@ Offline: download the `<name-vN>.tar.gz` assets listed in
 Adding or changing a dataset:
 
 - Do not commit files of 1 MB or more under `tests/`. Small fixtures (unit
-  tests) stay in the repository.
+  tests) stay in the repository. CI refuses a pull request whose commits bring
+  a file of that size anywhere into the repository, also when a later commit
+  of the same pull request deletes it (`repo-checks`,
+  `scripts/tools/check_blob_size.py`).
 - Build the asset with `scripts/tests/make_dataset_asset.py <name-vN> <outdir>
   <files...>`; it is reproducible and prints the `datasets.cmake` line.
 - Attach the files to your PR or link them; the maintainer publishes the
@@ -286,7 +297,7 @@ Nothing in this section applies if you do not use [Claude Code](https://claude.c
 The repository carries a shared Claude Code configuration under `.claude/`: `settings.json` (permission rules and one hook), `hooks/guard_bash.py`, agents and skills. `CLAUDE.md` section 10 describes them. Everything else under `.claude/` is ignored by git.
 
 - **Before you pull, move your own files out of the way.** Until v0.7.20 the whole of `.claude/` was ignored, so you may keep a `settings.json`, agents or commands of your own there. Git treats ignored files as expendable: when a pull brings a tracked file to the same path, yours is overwritten without a warning. Copy them elsewhere first, then put personal rules into `.claude/settings.local.json`, which stays ignored, or into your user-level `~/.claude/`.
-- **What the shared hook does in a session.** It refuses a `ctest` that does not go through `scripts/tools/run_exclusive.sh` (listing with `ctest -N` passes), `--no-verify` and `--no-gpg-sign`, a push to `main`, and `gh pr merge`, and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to you. The hook needs `python3` on `PATH`.
+- **What the shared hook does in a session.** It refuses a `ctest` that does not go through `scripts/tools/run_exclusive.sh` (listing with `ctest -N` passes), `--no-verify` and `--no-gpg-sign`, a push to `main`, and a pull-request merge (`gh pr merge`, or the merge endpoints through `gh api`), and says why. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to you. It also refuses the git commands that destroy work. Those that throw away uncommitted work (`git checkout -- <path>`, `git restore`, `git stash drop`, `git worktree remove`, `--force` on `checkout` or `switch`) become a question to you with the same prefix. Those that rewrite history or delete untracked files (`reset --hard`, a forced push, `branch -D`, `filter-branch`, `update-ref -d`, `clean --force`) are refused, also where the permission rules of `settings.json` cannot match them (`git -C <dir> ...`, the body of a loop, `sh -c '...'`): run them yourself. On GitHub it stops what an edit does not take back. Creating or editing a release or adding a file to it, closing an issue or a pull request, deleting an issue, and editing, archiving or deleting a project item (`gh release create`, `gh issue close`, `gh project item-edit`, or the same through `gh api`) become a question to you with the prefix. Deleting a release, deleting or replacing one of its files (`gh release delete`, `delete-asset`, `upload --clobber`) and setting the label `gate-change` are refused: run them yourself. If you keep a list of terms that must not appear in public text in `.claude/private-terms.local` (one regular expression a line, case ignored, `#` for a comment; the file is ignored by git, and a worktree uses the one of the main checkout), the hook searches for them in what a commit, a push or a `gh` command would publish: the message, the added lines, new files, the names that are pushed, the body and the files it is read from. A match becomes a question to you with the prefix, and so does what it cannot read: a list with an error, text from a pipe or from `$(...)`, a variable whose value is not on the line, a file that another command of the same line writes. Without the file nothing happens. The hook reads the text of the command, so it does not see what a script, an alias or `eval` runs, nor a `gh api` request whose body is in a file, and it can stop a command that only names one of these (`echo git reset --hard`); its header says how far it reads. A change to the hook comes with rows in its self-test (`python3 .claude/hooks/guard_bash.py --selftest`), which the `format` job of CI runs. `settings.json` also keeps Claude from reading a `.env` file at the repository root. The hook needs `python3` on `PATH`.
 - **Containers and cloud sessions.** A fresh Linux machine has neither the Python environment of the test scripts nor the pinned formatters. `scripts/tools/setup_worktree.sh --install` sets up both, with or without `uv`; run it from the repository root. For Claude Code on the web, put that line into the environment's setup script. The formatters land in `~/.local/bin`, which must be on `PATH`.
 
 ## Pull request process
@@ -319,12 +330,20 @@ the 62-test CTest suite exercises PPP / PPP-AR / PPP-RTK / VRS-RTK / SPP /
 RTK / CLAS / MADOCA paths on canonical inputs. A green CTest run is
 necessary but not always sufficient — be explicit about what you verified.
 
+A pull request that changes an existing test (its command, a tolerance, a lowest fix rate, an expected output) states the old value, the new value and the measured one. The `repo-checks` job lists such changes in its summary and fails until a maintainer sets the label `gate-change`; do not set the label yourself. How gates are sized is in [`docs/dev/test-gates.md`](docs/dev/test-gates.md).
+
 ### 4. Respond to review
 
 Reviews are primarily GitHub-based. Address review comments by adding
 **new commits** to the PR rather than force-pushing over the history;
 maintainers squash on merge so the branch's granular history is not
 preserved regardless. Force-push only when a maintainer asks you to rebase.
+
+Every pull request also gets an automated review from Greptile, an AI reviewer, and maintainers may ask other AI reviewers as well. Treat their findings as you would a maintainer's:
+
+- **Reply to every thread.** Say what you changed, with the commit, or why the finding does not apply, and leave the thread open: maintainers resolve threads. A fix pushed without a reply leaves the maintainer to work out which findings are still open.
+- **A finding is a suggestion, not an order.** When it would add code the change does not need, such as handling for input no real file contains, decline it in the thread with your reason instead of coding around it. The [coding standards](#4-follow-the-coding-standards) still apply.
+- **Maintainer review starts once every automated thread has a reply.**
 
 ### 5. Merge path
 
@@ -360,6 +379,8 @@ one label from each relevant axis.
 | GNSS | `gnss:gps`, `gnss:galileo`, `gnss:qzss`, `gnss:glonass`, `gnss:beidou` | `gnss:` |
 | Priority | `priority:high`, `priority:medium`, `priority:low` | `priority:` |
 | Status | `status:needs-triage`, `status:confirmed`, `status:blocked`, `status:waiting-for-info` | `status:` |
+
+One label is outside the axes: `gate-change` is a sign-off that a maintainer sets on a pull request and that CI reads ([Positioning-regression guard](#3-positioning-regression-guard)).
 
 To propose a new label, open a PR that edits `labels.yml` and explain the
 rationale in the PR body.

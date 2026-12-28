@@ -1,0 +1,31 @@
+/*------------------------------------------------------------------------------
+ * mrtk_build_config.h : layout macros the library was built with (generated)
+ *
+ * Copyright (C) 2026, MRTKLIB Contributors, All rights reserved.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *----------------------------------------------------------------------------*/
+/**
+ * @file mrtk_build_config.h
+ * @brief Values of the macros that change the layout of the public structs,
+ *        as the library was built — generated from mrtk_build_config.h.in.
+ *
+ * mrtk_foundation.h includes this header when MRTK_USE_BUILD_CONFIG is
+ * defined (CMake defines it for every target that links mrtklib) and stops
+ * the compilation when a translation unit sees other values. Do NOT edit the
+ * generated file; the values come from CMakeLists.txt.
+ */
+#ifndef MRTK_BUILD_CONFIG_H
+#define MRTK_BUILD_CONFIG_H
+
+#define MRTK_BUILD_NFREQ  @MRTK_NFREQ@
+#define MRTK_BUILD_NEXOBS @MRTK_NEXOBS@
+#define MRTK_BUILD_MAXOBS @MRTK_MAXOBS@
+#define MRTK_BUILD_ENAGLO @MRTK_ENAGLO@
+#define MRTK_BUILD_ENAGAL @MRTK_ENAGAL@
+#define MRTK_BUILD_ENAQZS @MRTK_ENAQZS@
+#define MRTK_BUILD_ENACMP @MRTK_ENACMP@
+#define MRTK_BUILD_ENAIRN @MRTK_ENAIRN@
+#define MRTK_BUILD_ENALEO @MRTK_ENALEO@
+
+#endif /* MRTK_BUILD_CONFIG_H */

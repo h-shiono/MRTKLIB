@@ -6,6 +6,13 @@ The WebAssembly build also contains the following code, each under its own
 licence. The licence texts follow below.
 
 - tomlc99 (TOML parser, src/core/tomlc99): MIT licence
+- Global Mapping Function of `mrtk sim` (apps/sim/sim_gmf.c): a derived work
+  of the subroutine GMF of the IERS Conventions software collection, under
+  the IERS Conventions Software License. It is not IERS Conventions software
+  and has been neither distributed nor endorsed by the IERS Conventions
+  Center. The source, with the changes and the licence, is in this archive
+  (sim_gmf.c). Published work with results obtained by using it acknowledges
+  that the software was used.
 - Emscripten runtime and JavaScript glue: MIT licence or University of
   Illinois/NCSA Open Source License
 - musl libc, as shipped with Emscripten: MIT licence

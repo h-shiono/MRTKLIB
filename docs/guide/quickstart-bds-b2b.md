@@ -109,7 +109,7 @@ correction = "bds-b2b"
 satellite_ephemeris = "brdc+ssrapc"
 ```
 
-`correction = "bds-b2b"` must be paired with `brdc+ssrapc` (or `brdc+ssrcom`);
+`correction = "bds-b2b"` must be paired with `brdc+ssrapc`;
 other ephemeris settings are rejected.
 
 ### BeiDou PRNs
