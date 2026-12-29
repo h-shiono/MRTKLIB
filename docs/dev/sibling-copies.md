@@ -92,7 +92,7 @@ Compare against the upstream tags, not a working checkout: an older claslib make
 | Slip threshold 0 turns the geometry-free test off. The engines other than RTK compared with 0 and flagged a slip at every epoch | fixed |
 | Geometry-free test skipped when another test already found a slip: RTK only | upstream |
 | `detslp_ll`: RTK keeps the previous flags of rover and base and handles half-cycle changes. The others treat bit 0 or bit 1 as a slip | upstream |
-| `detslp_ll` in a backward run: RTK uses the flag of the previously processed epoch. VRS-RTK used the flag of the current one, so the slip was applied one epoch late | fixed |
+| `detslp_ll` in a backward run: RTK, VRS-RTK and PPP ([#852](https://github.com/h-shiono/MRTKLIB/issues/852)) use the slip bit of the previously processed phase. PPP-RTK still uses the current flag, a latent defect while it runs forward only | fixed in VRS-RTK and PPP, latent in PPP-RTK |
 | PPP compares every frequency with the first; the CLAS engines compare L1-L2 and L1-L5 | upstream |
 | Intervals above 30 s: when the current and the previous interval are both longer, PPP flags a jump above the threshold only if the rate of the previous interval does not explain it either ([#802](https://github.com/h-shiono/MRTKLIB/issues/802)). The other engines compare the jump with the threshold whatever the interval. Not measured there: RTK takes single differences, in which most of the ionosphere cancels on short baselines | open |
 

@@ -19,7 +19,7 @@ Usage:
     check_pvs_gap.py cut IN.sbs OUT.sbs --start S --duration S
     check_pvs_gap.py slip IN.obs OUT.obs --at HH:MM:SS [HH:MM:SS ...] --sats G18 E10 ...
                      [--second-only] [--no-code none|all]
-    check_pvs_gap.py check CUT.pos WHOLE.pos --after HH:MM:SS --max-rms M
+    check_pvs_gap.py check CUT.pos WHOLE.pos (--after HH:MM:SS | --before HH:MM:SS) --max-rms M
 """
 
 import argparse
@@ -92,13 +92,18 @@ def read_pos(path):
 
 def check(args):
     pos, ref = read_pos(args.cut), read_pos(args.whole)
-    diff = [math.dist(pos[t], ref[t]) for t in sorted(pos) if t in ref and t >= args.after]
+    # The flagged epoch itself belongs to the later side of a slip.
+    if args.before is not None:
+        window = f"before {args.before}"
+        times = [t for t in sorted(pos) if t in ref and t < args.before]
+    else:
+        window = f"after {args.after}"
+        times = [t for t in sorted(pos) if t in ref and t >= args.after]
+    diff = [math.dist(pos[t], ref[t]) for t in times]
     if len(diff) < args.min_epochs:
-        sys.exit(f"FAIL: {len(diff)} common epochs after {args.after}, expected {args.min_epochs}")
+        sys.exit(f"FAIL: {len(diff)} common epochs {window}, expected {args.min_epochs}")
     rms = math.sqrt(sum(d * d for d in diff) / len(diff))
-    print(
-        f"after {args.after}: {len(diff)} epochs, 3D difference rms {rms:.3f} m, max {max(diff):.3f} m"
-    )
+    print(f"{window}: {len(diff)} epochs, 3D difference rms {rms:.3f} m, max {max(diff):.3f} m")
     if rms > args.max_rms:
         sys.exit(f"FAIL: rms {rms:.3f} m > {args.max_rms} m")
     print("PASS")
@@ -126,7 +131,9 @@ def main():
     p = sub.add_parser("check")
     p.add_argument("cut")
     p.add_argument("whole")
-    p.add_argument("--after", required=True)
+    window = p.add_mutually_exclusive_group(required=True)
+    window.add_argument("--after", help="at or after this epoch")
+    window.add_argument("--before", help="strictly before this epoch (backward pass)")
     p.add_argument("--max-rms", type=float, required=True)
     p.add_argument("--min-epochs", type=int, default=1000)
     p.set_defaults(func=check)
