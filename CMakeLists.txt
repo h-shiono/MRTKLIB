@@ -1354,6 +1354,13 @@ target_link_libraries(utest_rcvevent PRIVATE mrtklib)
 add_test(NAME utest_rcvevent COMMAND utest_rcvevent)
 set_tests_properties(utest_rcvevent PROPERTIES LABELS "utest")
 
+# Solution header: every positioning mode has a name (#864).
+add_executable(utest_sol_mode ${_UTEST_DIR}/utest_sol_mode.c)
+target_compile_options(utest_sol_mode PRIVATE -std=c11)
+target_link_libraries(utest_sol_mode PRIVATE mrtklib)
+add_test(NAME utest_sol_mode COMMAND utest_sol_mode)
+set_tests_properties(utest_sol_mode PROPERTIES LABELS "utest")
+
 # Virtual console output: a line longer than the buffer of vt_printf() is cut (#793).
 add_executable(utest_vt ${_UTEST_DIR}/utest_vt.c apps/rtkrcv/vt.c)
 target_compile_options(utest_vt PRIVATE -std=c11)

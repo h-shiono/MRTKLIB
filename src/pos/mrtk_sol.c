@@ -1608,9 +1608,8 @@ int outnmea_gsv(uint8_t* buff, const sol_t* sol, const ssat_t* ssat) {
  *-----------------------------------------------------------------------------*/
 int outprcopts(uint8_t* buff, const prcopt_t* opt) {
     const int sys[] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS, SYS_CMP, SYS_IRN, SYS_SBS, 0};
-    const char* s1[] = {
-        "Single",    "DGPS", "Kinematic", "Static", "Moving-Base", "Fixed", "PPP Kinematic", "PPP Static",
-        "PPP Fixed", "",     "",          ""};
+    const char* s1[] = {"Single",     "DGPS",      "Kinematic", "Static",  "Moving-Base",   "Fixed",  "PPP Kinematic",
+                        "PPP Static", "PPP Fixed", "PPP-RTK",   "SSR2OSR", "SSR2OSR-fixed", "VRS-RTK"};
     const char* s2[] = {"L1", "L1+2", "L1+2+3", "L1+2+3+4", "L1+2+3+4+5", "L1+2+3+4+5+6", "", "", ""};
     const char* s3[] = {"Forward", "Backward", "Combined", "", "", ""};
     const char* s4[] = {"OFF", "Broadcast", "SBAS", "Iono-Free LC", "Estimate TEC", "IONEX TEC", "QZSS Broadcast", "",
@@ -1624,7 +1623,8 @@ int outprcopts(uint8_t* buff, const prcopt_t* opt) {
 
     trace(NULL, 3, "outprcopts:\n");
 
-    p += sprintf(p, "%s pos mode  : %s\r\n", COMMENTH, s1[opt->mode]);
+    p += sprintf(p, "%s pos mode  : %s\r\n", COMMENTH,
+                 opt->mode >= 0 && opt->mode < (int)(sizeof(s1) / sizeof(s1[0])) ? s1[opt->mode] : "?");
 
     if (PMODE_DGPS <= opt->mode && opt->mode <= PMODE_PPP_FIXED) {
         p += sprintf(p, "%s freqs     : %s\r\n", COMMENTH, s2[opt->nf - 1]);
