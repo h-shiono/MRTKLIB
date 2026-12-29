@@ -235,9 +235,13 @@ data first (HAS lesson: thresholds set loose, then tightened).
   - `rtksvrstart()` frees a B2b context of a previous run.
 - **Regression.** Dataset `g5p3_296u-v1` (1 h of hour u, GEO `BDSRawB2b`,
   `BDSCNav1`, SouthPAN `GEORawL5` PRN 122 for #418, cut RINEX 4 nav);
-  tests `b2b_extract/convert/ppp/ppp_check` and `rtkrcv_b2b(_check)`. The
-  gates catch regressions, not the service accuracy (performance baseline:
-  #457).
+  tests `b2b_extract`, `b2b_convert`, `b2b_ppp(_check)`, `b2b_static(_check)`
+  and `rtkrcv_b2b(_check)`. Missing orbit corrections can pass the kinematic
+  mean-error checks. The static run checks the 95th percentile of horizontal
+  and absolute vertical errors over the last 20 minutes (0.08 and 0.15 m).
+  All three solutions must average at least 8.2 satellites over the full run
+  to detect the loss of one satellite (#858). These thresholds apply to this
+  recording. See #457 for the service performance baseline.
 
 ## 7. Open questions
 
