@@ -1425,6 +1425,14 @@ add_test(NAME l6extract_names
         $<TARGET_FILE:mrtk> ${_UTEST_DIR} ${CMAKE_BINARY_DIR}/l6extract_names)
 set_tests_properties(l6extract_names PROPERTIES TIMEOUT 60 LABELS "utest")
 
+# The NAV writer has no RINEX 4 record layout. Keep OBS-only output available (#637).
+add_test(NAME convert_nav_version
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_convert_nav_version.py
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_SOURCE_DIR}/tests/data/claslib/brdc_0627022Q.nav
+        ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rinex/07590920.05o)
+set_tests_properties(convert_nav_version PROPERTIES TIMEOUT 60 LABELS "utest")
+
 # mrtk convert -r qgc / mrtk l6extract -r qgc on a Quectel LG290P-like stream
 # built at test time from GMSD7_20121014.rtcm3 + tests/utest/qgc_lg290p.bin,
 # with NMEA and synthesized NAV-TIME interleaved: RINEX OBS / NAV equal the

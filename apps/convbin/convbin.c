@@ -124,6 +124,8 @@ static const char* help[] = {
     "  -hp  POS                   RINEX header: approx position x/y/z (sep '/')",
     "  -hd  DELTA                 RINEX header: antenna delta h/e/n (sep '/')",
     "  -v   VER                   RINEX version                         [3.04]",
+    "                             NAV output requires RINEX 2 or 3.",
+    "                             For RINEX 4 OBS only, specify -o OFILE.",
     "  -od                        Include doppler in RINEX OBS          [on]",
     "  -os                        Include SNR in RINEX OBS              [on]",
     "  -oi                        Include iono correction in NAV header [off]",
