@@ -5569,23 +5569,37 @@ set_tests_properties(b2b_convert PROPERTIES
     LABELS            "regression;b2b"
 )
 
-function(_b2b_post name conf)
-    add_test(NAME ${name}
-        COMMAND $<TARGET_FILE:mrtk> post -k ${conf}
-            -y 2
-            -o ${CMAKE_BINARY_DIR}/out_${name}.pos
-            ${_B2BDATA}/G5P3296u.obs
-            ${_B2BDATA}/BRD4296u.rnx
-            ${_B2BDATA}/G5P3296u.b2b
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-    set_tests_properties(${name} PROPERTIES
-        FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
-        FIXTURES_SETUP    ${name}_out
-        TIMEOUT           180
-        LABELS            "regression;b2b;ppp")
-endfunction()
-_b2b_post(b2b_ppp ${_B2B_CONF})
-_b2b_post(b2b_static ${_B2B_STATIC_CONF})
+add_test(NAME b2b_ppp
+    COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_CONF}
+        -y 2
+        -o ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos
+        ${_B2BDATA}/G5P3296u.obs
+        ${_B2BDATA}/BRD4296u.rnx
+        ${_B2BDATA}/G5P3296u.b2b
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(b2b_ppp PROPERTIES
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_ppp_out
+    TIMEOUT           180
+    LABELS            "regression;b2b;ppp"
+)
+
+add_test(NAME b2b_static
+    COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_STATIC_CONF}
+        -y 2
+        -o ${CMAKE_BINARY_DIR}/out_b2b_static.pos
+        ${_B2BDATA}/G5P3296u.obs
+        ${_B2BDATA}/BRD4296u.rnx
+        ${_B2BDATA}/G5P3296u.b2b
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(b2b_static PROPERTIES
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_static_out
+    TIMEOUT           180
+    LABELS            "regression;b2b;ppp"
+)
 
 # Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
 # vs the reference: post dENU +0.112/-0.032/+0.100 m (horiz 0.116, 3D 0.153),
