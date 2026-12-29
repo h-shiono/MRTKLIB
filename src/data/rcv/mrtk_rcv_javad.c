@@ -1927,11 +1927,13 @@ static int decode_xd(raw_t* raw, char sig) {
         }
 
         if ((idx = checkpri(sys, code, raw, idx)) >= 0) {
-            if (!settag(raw->obuf.data + i, raw->time)) {
+            /* GREIS table 3-8: DC refers to nominal CA/L1 (B1I for BeiDou),
+             * even if that band has no output slot in the selected plan. */
+            f1 = code2freq(sys, (sys == SYS_CMP || sys == SYS_BD2) ? CODE_L2I : CODE_L1X, raw->freqn[i], NULL);
+            fn = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
+            if (f1 <= 0.0 || fn <= 0.0 || !settag(raw->obuf.data + i, raw->time)) {
                 continue;
             }
-            f1 = code2freq(sys, CODE_L1X, raw->freqn[i], &raw->nav.sigplan);
-            fn = code2freq(sys, code, raw->freqn[i], &raw->nav.sigplan);
             dop = (-rdp + raw->dpCA[sat - 1] * 1E4) * fn / f1 * 1E-4;
 
             raw->obuf.data[i].D[idx] = (float)dop;

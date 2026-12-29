@@ -8,7 +8,9 @@
  * input never has (#653).
  * Uses explicit checks (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "mrtklib/rtklib.h"
 
@@ -23,6 +25,55 @@ static int fails = 0;
             printf("ok  : %s\n", (msg)); \
         }                                \
     } while (0)
+
+/* A GREIS epoch for C10 (BDS-2) and C11 (BDS-3). DC gives +1000 and
+ * -2000 Hz in the decoder's sign convention. The 2d offsets are +1250
+ * and -2500, the 3d offsets -5000 and +2500, all in 0.0001 Hz units. */
+static void test_javad_doppler(void) {
+    static const uint8_t stream[] =
+        "\n~~005\xa0\x66\x24\x02\x2f"
+        "\nSI003\xdc\xdd\xc6"
+        "\nDC009\x80\x69\x67\xff\x00\x2d\x31\x01\xb6"
+        "\n2d005\xe2\x04\x3c\xf6\x8c"
+        "\n3d005\x78\xec\xc4\x09\x58"
+        "\n~~005\x88\x6a\x24\x02\x04";
+    const int b2_only[MAXFREQ] = {7};
+    raw_t* raw = (raw_t*)calloc(1, sizeof(raw_t));
+    int pass;
+
+    if (!raw || !init_raw(raw, STRFMT_JAVAD) || set_bds2prn("C10") < 0) {
+        printf("FAIL: Javad setup\n");
+        exit(1);
+    }
+    mrtk_sigplan_default(&raw->nav.sigplan);
+    for (pass = 0; pass < 2; pass++) {
+        size_t i;
+        int stat = 0;
+        if (pass) {
+            set_obsdef(&raw->nav.sigplan, SYS_BD2, b2_only);
+        }
+        raw->time = gpst2time(2397, 122340.0);
+        for (i = 0; i < sizeof(stream) - 1 && stat == 0; i++) {
+            stat = input_javad(raw, stream[i]);
+        }
+        CHECK(stat == 1 && raw->obs.n == 2, "Javad mixed BeiDou epoch");
+        if (stat == 1 && raw->obs.n == 2) {
+            const float* d2 = raw->obs.data[0].D;
+            const float* d3 = raw->obs.data[1].D;
+            CHECK(fabs(d2[pass ? 0 : 2] - 999.875 * 1207.14 / 1561.098) < 1E-4, "BDS-2 2d uses B1I reference");
+            if (!pass) {
+                CHECK(fabs(d2[1] - 1000.5 * 1268.52 / 1561.098) < 1E-4, "BDS-2 3d uses B1I reference");
+            } else {
+                CHECK(d2[1] == 0.0 && d2[2] == 0.0, "only B2I stored without a B1I slot");
+            }
+            CHECK(fabs(d3[2] + 1999.75 * 1207.14 / 1561.098) < 1E-4, "BDS-3 2d uses B1I reference");
+            CHECK(fabs(d3[1] + 2000.25 * 1268.52 / 1561.098) < 1E-4, "BDS-3 3d uses B1I reference");
+        }
+    }
+    set_bds2prn("");
+    free_raw(raw);
+    free(raw);
+}
 
 int main(void) {
     /* full dual-frequency multi-GNSS list; GLONASS 2nd band = L2C/A (R2C) */
@@ -73,6 +124,8 @@ int main(void) {
     CHECK(sbf_has_code(SYS_QZS, CODE_L5Z) == 1, "highest signal number of the SBF signal table (J5Z)");
     CHECK(sbf_has_code(SYS_NONE, CODE_NONE) == 0 && sbf_has_code(SYS_GPS, CODE_NONE) == 0,
           "reserved table entries are not a signal");
+
+    test_javad_doppler();
 
     if (fails) {
         printf("\n%d check(s) FAILED\n", fails);
