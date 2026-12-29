@@ -201,16 +201,24 @@ static double sisa_value(int sisa) {
 }
 /* Galileo SISA value (m) to SISA index --------------------------------------*/
 static int sisa_index(double value) {
-    if (value < 0.0 || value > 6.0) {
+    int cm;
+
+    if (!isfinite(value) || value < 0.0 || value > 6.0) {
         return 255; /* unknown or NAPA */
-    } else if (value <= 0.5) {
-        return (int)(value / 0.01);
-    } else if (value <= 1.0) {
-        return (int)((value - 0.5) / 0.02) + 50;
-    } else if (value <= 2.0) {
-        return (int)((value - 1.0) / 0.04) + 75;
     }
-    return ((int)(value - 2.0) / 0.16) + 100;
+    /* All SISA steps are whole centimetres. Allow one rounding step in
+     * the scaling (e.g. 0.29 * 100 is just below 29) before truncating. */
+    cm = (int)nextafter(value * 100.0, INFINITY);
+    if (cm < 50) {
+        return cm;
+    }
+    if (cm < 100) {
+        return 50 + (cm - 50) / 2;
+    }
+    if (cm < 200) {
+        return 75 + (cm - 100) / 4;
+    }
+    return 100 + (cm - 200) / 16;
 }
 /* initialize station parameter ----------------------------------------------*/
 static void init_sta(sta_t* sta) {
