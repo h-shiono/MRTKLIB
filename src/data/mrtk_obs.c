@@ -1303,7 +1303,9 @@ extern int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg, mrtk_sigplan_t* plan)
  * the caller keeps its legacy (-R/-G/... option) behaviour.
  *-----------------------------------------------------------------------------*/
 extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex, const mrtk_sigplan_t* plan) {
-    int sys_idx = sys2sigcfg_idx(sys);
+    /* The two BeiDou layouts share the configured code preferences. */
+    int cfg_sys = sys == SYS_BD2 ? SYS_CMP : sys;
+    int sys_idx = sys2sigcfg_idx(cfg_sys);
     int fn, base_idx, i;
     const mrtk_sigcfg_t* c;
 
@@ -1319,7 +1321,7 @@ extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg,
 
     fn = code2freq_num(code); /* this code's band (by frequency number) */
     for (i = 0; i < c->nsig; i++) {
-        if (mrtk_band_to_freq_num(sys, c->sig[i].band) != fn) {
+        if (mrtk_band_to_freq_num(cfg_sys, c->sig[i].band) != fn) {
             continue; /* different band */
         }
         /* band is configured: accept only the preferred code (0 = auto/any) */

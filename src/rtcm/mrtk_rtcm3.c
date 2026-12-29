@@ -21,6 +21,7 @@
 #include "mrtklib/mrtk_bits.h"
 #include "mrtklib/mrtk_coords.h"
 #include "mrtklib/mrtk_eph.h"
+#include "mrtklib/mrtk_nav.h"
 #include "mrtklib/mrtk_obs.h"
 #include "mrtklib/mrtk_rtcm.h"
 #include "mrtklib/mrtk_sys.h"
@@ -35,6 +36,7 @@
 #define SYS_QZS 0x10
 #define SYS_CMP 0x20
 #define SYS_IRN 0x40
+#define SYS_BD2 0x100
 
 #define TSYS_GPS 0
 #define TSYS_UTC 1
@@ -2602,10 +2604,7 @@ static void sigindex(int sys, const uint8_t* code, int n, const char* opt, int* 
 
     /* test code priority */
     for (i = 0; i < n; i++) {
-        if (!code[i]) {
-            continue;
-        }
-
+        idx[i] = code2freq_idx(sys, code[i], plan);
         if (idx[i] < 0) { /* band not in obsdef (not selected): keep idx = -1, not saved */
             continue;
         }
@@ -2650,7 +2649,8 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
     double tt, freq;
     uint8_t code[32];
     char *msm_type = "", *q = NULL;
-    int i, j, k, type, prn, sat, fcn, index = 0, idx[32];
+    int i, j, k, type, prn, sat, fcn, index = 0;
+    int slots[32], slots_bd2[32], have_bd2 = 0;
 
     type = getbitu(rtcm->buff, 24, 12);
 
@@ -2707,7 +2707,6 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
         }
         /* signal to rinex obs type */
         code[i] = obs2code(sig[i]);
-        idx[i] = code2freq_idx(sys, code[i], &rtcm->nav.sigplan);
 
         if (code[i] != CODE_NONE) {
             if (q) {
@@ -2724,9 +2723,12 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
     trace(NULL, 3, "rtcm3 %d: signals=%s\n", type, msm_type);
 
     /* get signal index */
-    sigindex(sys, code, h->nsig, rtcm->opt, idx, &rtcm->nav.sigplan);
+    sigindex(sys, code, h->nsig, rtcm->opt, slots, &rtcm->nav.sigplan);
 
     for (i = j = 0; i < h->nsat; i++) {
+        const int* idx = slots;
+        int obs_sys = sys;
+
         prn = h->sats[i];
         if (sys == SYS_QZS) {
             prn += MINPRNQZS - 1;
@@ -2740,6 +2742,17 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
                 rtcm->obs.n = rtcm->obsflag = 0;
             }
             index = obsindex(&rtcm->obs, rtcm->time, sat);
+
+            /* A BeiDou MSM can contain both generations. Resolve the same
+             * signal mask once per layout, including its code priorities. */
+            if (sys == SYS_CMP && satsys_bd2(sat, NULL) == SYS_BD2) {
+                obs_sys = SYS_BD2;
+                if (!have_bd2) {
+                    sigindex(obs_sys, code, h->nsig, rtcm->opt, slots_bd2, &rtcm->nav.sigplan);
+                    have_bd2 = 1;
+                }
+                idx = slots_bd2;
+            }
         } else {
             trace(NULL, 2, "rtcm3 %d satellite error: prn=%d\n", type, prn);
         }
@@ -2765,7 +2778,7 @@ static void save_msm_obs(rtcm_t* rtcm, int sys, msm_h_t* h, const double* r, con
             }
 
             if (sat && index >= 0 && idx[k] >= 0) {
-                freq = fcn < -7 ? 0.0 : code2freq(sys, code[k], fcn, &rtcm->nav.sigplan);
+                freq = fcn < -7 ? 0.0 : code2freq(obs_sys, code[k], fcn, &rtcm->nav.sigplan);
 
                 /* pseudorange (m) */
                 if (r[i] != 0.0 && pr[j] > -1E12) {

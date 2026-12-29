@@ -45,6 +45,7 @@
 #define SYS_QZS 0x10
 #define SYS_CMP 0x20
 #define SYS_IRN 0x40
+#define SYS_BD2 0x100
 
 #define TSYS_GPS 0
 #define TSYS_UTC 1
@@ -229,6 +230,7 @@ static int sig2idx(int sys, char sig, int* code, const mrtk_sigplan_t* plan) {
             j = 4;
             break;
         case SYS_CMP:
+        case SYS_BD2:
             j = 5;
             break;
         case SYS_IRN:
@@ -1480,7 +1482,7 @@ static int decode_Rx(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL))) {
+        if (!(sys = satsys_bd2(sat, NULL))) {
             continue;
         }
 
@@ -1526,7 +1528,7 @@ static int decode_rx(raw_t* raw, char sig) {
         pr = I4(p);
         p += 4;
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL))) {
+        if (!(sys = satsys_bd2(sat, NULL))) {
             continue;
         }
 
@@ -1539,7 +1541,7 @@ static int decode_rx(raw_t* raw, char sig) {
             prm = (pr * 1E-11 + 0.125) * CLIGHT; /* [6] */
         } else if (sys == SYS_QZS) {
             prm = (pr * 2E-11 + 0.125) * CLIGHT; /* [3] */
-        } else if (sys == SYS_CMP) {
+        } else if (sys == SYS_CMP || sys == SYS_BD2) {
             prm = (pr * 2E-11 + 0.105) * CLIGHT; /* [4] */
         } else if (sys == SYS_GAL) {
             prm = (pr * 2E-11 + 0.085) * CLIGHT; /* [7] */
@@ -1593,7 +1595,7 @@ static int decode_xR(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
+        if (!(sys = satsys_bd2(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
             continue;
         }
 
@@ -1638,7 +1640,7 @@ static int decode_xr(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
+        if (!(sys = satsys_bd2(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
             continue;
         }
 
@@ -1683,7 +1685,7 @@ static int decode_Px(raw_t* raw, char sig) {
             continue;
         }
 
-        if (!(sys = satsys(raw->obuf.data[i].sat, NULL))) {
+        if (!(sys = satsys_bd2(raw->obuf.data[i].sat, NULL))) {
             continue;
         }
 
@@ -1726,7 +1728,7 @@ static int decode_px(raw_t* raw, char sig) {
             continue;
         }
 
-        if (!(sys = satsys(raw->obuf.data[i].sat, NULL))) {
+        if (!(sys = satsys_bd2(raw->obuf.data[i].sat, NULL))) {
             continue;
         }
 
@@ -1770,7 +1772,7 @@ static int decode_xP(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
+        if (!(sys = satsys_bd2(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
             continue;
         }
 
@@ -1818,7 +1820,7 @@ static int decode_xp(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
+        if (!(sys = satsys_bd2(sat, NULL)) || raw->prCA[sat - 1] == 0.0) {
             continue;
         }
 
@@ -1866,7 +1868,7 @@ static int decode_Dx(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL))) {
+        if (!(sys = satsys_bd2(sat, NULL))) {
             continue;
         }
 
@@ -1916,7 +1918,7 @@ static int decode_xd(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL)) || raw->dpCA[sat - 1] == 0.0) {
+        if (!(sys = satsys_bd2(sat, NULL)) || raw->dpCA[sat - 1] == 0.0) {
             continue;
         }
 
@@ -1962,7 +1964,7 @@ static int decode_Ex(raw_t* raw, char sig) {
             continue;
         }
 
-        if (!(sys = satsys(raw->obuf.data[i].sat, NULL))) {
+        if (!(sys = satsys_bd2(raw->obuf.data[i].sat, NULL))) {
             continue;
         }
 
@@ -2004,7 +2006,7 @@ static int decode_xE(raw_t* raw, char sig) {
             continue;
         }
 
-        if (!(sys = satsys(raw->obuf.data[i].sat, NULL))) {
+        if (!(sys = satsys_bd2(raw->obuf.data[i].sat, NULL))) {
             continue;
         }
 
@@ -2047,7 +2049,7 @@ static int decode_Fx(raw_t* raw, char sig) {
         }
 
         sat = raw->obuf.data[i].sat;
-        if (!(sys = satsys(sat, NULL))) {
+        if (!(sys = satsys_bd2(sat, NULL))) {
             continue;
         }
 

@@ -53,6 +53,17 @@ int main(void) {
     CHECK(mrtk_sigcfg_freq_idx(SYS_CMP, CODE_L2I, cfg, NEXOBS, &plan) == MRTK_SIGCFG_NOOPINION,
           "BDS not configured -> NOOPINION (legacy fallback)");
 
+    /* The same configured signal can occupy different BDS-2 and BDS-3 slots. */
+    {
+        const char* bds[] = {"C2I", "C7I"};
+        CHECK(mrtk_sigcfg_from_signals(bds, 2, cfg, &nf) == 0, "parse BeiDou signals");
+        CHECK(mrtk_sigcfg_to_obsdef(cfg, &plan) == 0, "apply BeiDou signals");
+        CHECK(mrtk_sigcfg_freq_idx(SYS_CMP, CODE_L7I, cfg, NEXOBS, &plan) == 1, "BDS-3 slot for band 7");
+        CHECK(mrtk_sigcfg_freq_idx(SYS_BD2, CODE_L7I, cfg, NEXOBS, &plan) == 2, "BDS-2 slot for band 7");
+        CHECK(mrtk_sigcfg_freq_idx(SYS_BD2, CODE_L7Q, cfg, NEXOBS, &plan) == -1, "BDS-2 still prefers 7I");
+        CHECK(mrtk_sigcfg_freq_idx(SYS_BD2, CODE_L6I, cfg, NEXOBS, &plan) == -1, "unselected BDS-2 band");
+    }
+
     /* codes the SBF decoder can output (#653): Septentrio has QZSS L2C as 2L, so a
      * listed J2X would leave the band empty */
     CHECK(sbf_has_code(SYS_QZS, CODE_L2L) == 1, "SBF has J2L");

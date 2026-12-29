@@ -48,6 +48,7 @@
 #define SYS_QZS 0x10
 #define SYS_CMP 0x20
 #define SYS_IRN 0x40
+#define SYS_BD2 0x100
 
 #define TSYS_GPS 0
 #define TSYS_UTC 1
@@ -303,7 +304,8 @@ extern int sbf_has_code(int sys, uint8_t code) {
 /* signal number to freq-index and code --------------------------------------*/
 static int sig2idx(int sat, int sig, const raw_t* raw, uint8_t* code) {
     const char* opt = raw->opt;
-    int idx, sys = satsys(sat, NULL), nex = NEXOBS;
+    int idx, obs_sys = satsys_bd2(sat, NULL), nex = NEXOBS;
+    int sys = obs_sys == SYS_BD2 ? SYS_CMP : obs_sys; /* SBF has one BeiDou signal table */
 
     if (sig < 0 || sig > SBF_MAXSIG || sig_tbl[sig][0] != sys) {
         return -1;
@@ -315,13 +317,13 @@ static int sig2idx(int sat, int sig, const raw_t* raw, uint8_t* code) {
      * through to the legacy -R/-G option logic only when this system has no sigcfg
      * entry (NOOPINION). */
     if (raw->sigcfg_set) {
-        int r = mrtk_sigcfg_freq_idx(sys, *code, raw->sigcfg, nex, &raw->nav.sigplan);
+        int r = mrtk_sigcfg_freq_idx(obs_sys, *code, raw->sigcfg, nex, &raw->nav.sigplan);
         if (r != MRTK_SIGCFG_NOOPINION) {
             return r;
         }
     }
 
-    idx = code2freq_idx(sys, *code, &raw->nav.sigplan);
+    idx = code2freq_idx(obs_sys, *code, &raw->nav.sigplan);
 
     /* resolve code priority in a freq-index */
     if (sys == SYS_GPS) {
@@ -511,7 +513,7 @@ static int decode_measepoch(raw_t* raw) {
                 continue;
             }
             P2 = 0.0;
-            freq2 = code2freq(sys, code, fcn, &raw->nav.sigplan);
+            freq2 = code2freq(satsys_bd2(sat, NULL), code, fcn, &raw->nav.sigplan);
 
             if (P1 != 0.0 && (getbits(p + 3, 5, 3) != -4 || U2(p + 6) != 0)) {
                 P2 = P1 + getbits(p + 3, 5, 3) * 65.536 + U2(p + 6) * 0.001;

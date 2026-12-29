@@ -1093,6 +1093,14 @@ target_link_libraries(utest_msm_unselected_band PRIVATE mrtklib)
 add_test(NAME utest_msm_unselected_band COMMAND utest_msm_unselected_band)
 set_tests_properties(utest_msm_unselected_band PROPERTIES LABELS "utest")
 
+# A BeiDou MSM7 can carry satellites assigned to different signal plans (#634).
+add_executable(utest_msm_bds2 ${_UTEST_DIR}/utest_msm_bds2.c)
+target_compile_options(utest_msm_bds2 PRIVATE -std=c11)
+target_link_libraries(utest_msm_bds2 PRIVATE mrtklib)
+add_test(NAME utest_msm_bds2 COMMAND utest_msm_bds2
+    ${CMAKE_SOURCE_DIR}/tests/data/rtklib/rcvraw/GMSD7_20121014.rtcm3)
+set_tests_properties(utest_msm_bds2 PROPERTIES LABELS "utest")
+
 # RTCM3 1004 / 1012 place L2 at the slot of its band in the signal plan (#649).
 add_executable(utest_legacy_l2_slot ${_UTEST_DIR}/utest_legacy_l2_slot.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
