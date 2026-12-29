@@ -2543,6 +2543,7 @@ int init_rnxctr(rnxctr_t* rnx) {
     }
     rnx->time = time0;
     rnx->ver = 0;
+    rnx->raw_lli = 0;
     rnx->sys = rnx->tsys = 0;
     for (i = 0; i < 6; i++) {
         for (j = 0; j < MAXOBSTYPE; j++) {
@@ -2616,6 +2617,7 @@ int open_rnxctr(rnxctr_t* rnx, FILE* fp) {
     }
     rnx->ver = ver;
     rnx->type = type;
+    memset(rnx->slips, 0, sizeof(rnx->slips));
     rnx->sys = sys;
     rnx->tsys = tsys;
     for (i = 0; i < NUMSYS; i++) {
@@ -2650,7 +2652,7 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
     eph_t eph = {0};
     geph_t geph = {0};
     seph_t seph = {0};
-    int n, sys, stat, flag, prn, type, set;
+    int i, n, sys, stat, flag, prn, type, set;
 
     trace(NULL, 4, "input_rnxctr:\n");
 
@@ -2660,6 +2662,12 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
                              &rnx->nav.sigplan)) <= 0) {
             rnx->obs.n = 0;
             return n < 0 ? -2 : 0;
+        }
+        if (!rnx->raw_lli) {
+            for (i = 0; i < n; i++) {
+                saveslips(rnx->slips, rnx->obs.data + i);
+                restslips(rnx->slips, rnx->obs.data + i);
+            }
         }
         rnx->time = rnx->obs.data[0].time;
         rnx->obs.n = n;

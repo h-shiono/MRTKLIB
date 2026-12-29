@@ -192,6 +192,9 @@ static strfile_t* gen_strfile(int format, const char* opt) {
             return NULL;
         }
         str->rnx.time = time0;
+        /* Keep the LLI on blank fields for the RINEX writer. convobs() also
+         * carries slips over epochs skipped by its own time filter (#504). */
+        str->rnx.raw_lli = 1;
         str->obs = &str->rnx.obs;
         str->nav = &str->rnx.nav;
         str->sta = &str->rnx.sta;

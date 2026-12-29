@@ -103,6 +103,9 @@ typedef struct {                 /* RINEX control struct type */
     int ephsat;                  /* input ephemeris satellite number */
     int ephset;                  /* input ephemeris set (0-1) */
     char opt[256];               /* rinex dependent options */
+
+    uint8_t slips[MAXSAT][NFREQ + NEXOBS]; /* pending slips by satellite and observation slot */
+    uint8_t raw_lli; /* convrnx preserves the original LLI and handles slips after time screening */
 } rnxctr_t;
 
 /*============================================================================
@@ -286,6 +289,9 @@ int open_rnxctr(rnxctr_t* rnx, FILE* fp);
 
 /**
  * @brief Input RINEX control (read next message).
+ * @details By default a blank phase has zero LLI. Its slip bit is carried
+ *          to the next valid phase in the same satellite and observation
+ *          slot, as in readrnx(). Opening another file clears pending slips.
  * @param[in,out] rnx  RINEX control struct
  * @param[in]     fp   File pointer
  * @return Status (-2:end of file, or a file type without a record reader
