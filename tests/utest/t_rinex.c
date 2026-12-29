@@ -209,6 +209,40 @@ void utest6(void) {
     free(nav);
     printf("%s utest6 : OK\n", __FILE__);
 }
+/* RINEX 2 GPS NAV has no system letter on each record. Streaming input
+ * must use the header system and return the same ephemerides as readrnx(). */
+static void test_stream_nav(void) {
+    const char* file = "../data/rtklib/rinex/brdc1820.10n";
+    nav_t* nav = (nav_t*)calloc(1, sizeof(nav_t));
+    rnxctr_t* rnx = (rnxctr_t*)calloc(1, sizeof(rnxctr_t));
+    FILE* fp = fopen(file, "r");
+    int i = 0, stat;
+
+    assert(nav && rnx && fp);
+    readrnx(file, 1, "", NULL, nav, NULL);
+    assert(nav->n > 0);
+    stat = init_rnxctr(rnx);
+    assert(stat == 1);
+    stat = open_rnxctr(rnx, fp);
+    assert(stat == 1);
+    while ((stat = input_rnxctr(rnx, fp)) >= 0) {
+        if (stat == 0) {
+            continue;
+        }
+        assert(stat == 2 && i < nav->n);
+        assert(rnx->ephsat == nav->eph[i].sat);
+        assert(rnx->nav.eph[rnx->ephsat - 1].iode == nav->eph[i].iode);
+        assert(timediff(rnx->time, nav->eph[i].ttr) == 0.0);
+        i++;
+    }
+    assert(stat == -2 && i == nav->n);
+    fclose(fp);
+    free_rnxctr(rnx);
+    free(rnx);
+    freenav(nav, 0xFF);
+    free(nav);
+    printf("%s test_stream_nav: %d ephemerides OK\n", __FILE__, i);
+}
 int main(int argc, char** argv) {
     utest1();
     utest2();
@@ -216,5 +250,6 @@ int main(int argc, char** argv) {
     utest4();
     utest5();
     utest6();
+    test_stream_nav();
     return 0;
 }
