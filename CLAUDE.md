@@ -24,13 +24,13 @@ All three upstream libraries (MALIB, MADOCALIB, CLASLIB) are fully integrated. P
 
 ### Recent Releases
 
-The last three releases. Everything earlier is in [`docs/releases/changelog.md`](docs/releases/changelog.md) and the per-version release notes next to it.
+The last three releases, by theme. What each one shipped, and everything earlier, is in [`docs/releases/changelog.md`](docs/releases/changelog.md) and the per-version release notes next to it.
 
 | Version | Theme |
 |---------|-------|
-| v0.7.19 | RTK + kinematic benchmarks + Kalman stability — RTK vs RTKLIB 2.4.3/demo5: relative-mode SPP seed broadcast iono (#577, PPC rtk.toml 37.6→47.1 %), `glonass_ar=off` honoured (#561), first pre-fit pass predicted P (#562), hold `variance` read (#564), eratio[2]=0 phase fallback 1.0 (#556), `[rejection] code_innovation` (#563), `signals` over `pppsig` in post (#555); benchmark UrbanNav Tokyo + GICI Shanghai (5.1 held out), PPC official score + fix reliability + JSON run records (#559 #560 #580 #582 #583); Joseph form in `filter()` (#602) and CLAS/VRS `filter2_()` (#617, 2019/239 30 s 2–59→114/119 on every BLAS), failed update keeps x/P (#612); PPP sat PCV restored (#601), per-freq sat PCO in uncombined IGS (#613, 200 sta-days AR fix 77.74→99.44 %), `semicodeless_code_factor` (#616), PAR flag (#609), satposs var index (#614); HAS GAL cbias applied (#473) + restart free (#459) + first RT replay `rtkrcv_has` (dataset `has-v2`); CLAS DGS L6 input MA-10P (#570, dataset `ma10p_dgs-v1`), one obsdef slot layout run+post `mrtk_apply_obsdef()` (#535/#584/#585), VRS 2ch rcv3 + RINEX facility (#622); MSM sigindex −1 (#548), `8I` (#550); `prcopt_t` ABI change; suite 301/301 |
-| v0.7.20 | Refactoring + mechanical defect survey — signal plan per solver (`mrtk_sigplan_t` in `prcopt_t`/`nav_t`, #600) and `nav_t.eph_sel` (#469); every engine reads obs via `mrtk_sigplan_resolve()` (#604 SPP, #605 PPP, #606 CLAS + engine-owned claslib layout, #607 RTK/VRS; resolver still identity, lookup by signal = #608); legacy decoders slot by band (#649), GLO L2C/A first (#665); #671 survey: ASan/UBSan incl. RT replays (#298), 23 fuzz harnesses (#297, CLAS >32-sat masks #545), `-Wshadow`, sibling copies → VRS/CLAS/RTK fixes (#675–#679 #682 #697 #623), test gates (#544 #717, `docs/dev/test-gates.md`); RTK GAL dual-freq (#676), `udpos()` zero velocity (#645/#651, GICI 5.2 0→73.3 %); memory: `rtksvrnew()` (#698), CLAS bank 106→34 MiB/ch (#329), `pppiono_t` regions lazy (#331); LG290P `qgc` (#571, dataset `lg290p-v1`); prebuilt Linux x86_64/aarch64 (#708) + experimental WASM (#709) as Release assets; Zensical docs (#667); `run_exclusive.sh` + Claude Code harness; ABI: `nav_t` `prcopt_t` `raw_t` `rtk_t` `pppiono_t`; suite 391/391 |
-| v0.7.21 | IGS-product PPP + SouthPAN PVS vs Ginan + library use — IGS: receiver antenna `type = "*"` in `conf/igs` (#619, 3034 Up RMS 7.70→0.33 cm), GLONASS float tested (#141, dataset `igs_iflc-v1`), ISB in `udclk_ppp()` precise branch (#521, departs from every upstream), GF slip test two-interval rate gate >30 s (#802, `ssat_t.gft/gfr`; 120 s 9.85→2.38 cm, 300 s 151.71→2.97 cm), code/phase ratio 200 in `conf/igs` PPP-AR (#621), OSB of another code of the signal (#711), `$CLK` all 7 clocks (#520, format change), `peph2pos_ex()` gap status (#818); PVS vs Ginan v4.1.4 (#764): orbit/clock 1.2 mm, rates from `tD`, phase bias kept through correction gaps (`ssat_t.iflc2`, all PPP services), `.ems` L5 input, 95th-percentile gates, ALIC offset = 2025-04 data (#462); library: `mrtklib::mrtklib` via add_subdirectory/FetchContent/`find_package` (#808), `MRTK_BUILD_*` options, `mrtk_build_config.h` layout `#error`, trace sink (#759); `mrtk sim` stages 0–2 (spec v0.4/v0.5, `MRTK_BUILD_SIM`); `mrtk run` console one lifecycle `rcvcmd` (#789), exit while busy + free (#792/#715), `rtksvr_t.obsdata` (#739); `correction` × `satellite_ephemeris` refused (#172/#837); `mrtk post` exit 255 (#646), `-sys` replaces (#522); HAS Mask ID × IOD Set (#805), `--has-bnc` writer (#763 part); RINEX nav BDS D1/D2 (#488), GLO `dtaun` (#502), `GLUT` sign (#836 part); internal mat/LAMBDA 1.75–4.5× (#817); CI repo-checks (blob + gate-change), `build-and-test`, frame-size gate; ABI: `nav_t` `ssat_t` `rtksvr_t` `has_t` `mrtk_ctx_t`; suite 695/695 |
+| v0.7.19 | RTK + kinematic benchmarks + Kalman stability |
+| v0.7.20 | Refactoring + mechanical defect survey |
+| v0.7.21 | IGS-product PPP + SouthPAN PVS vs Ginan + library use |
 
 ### Test Status
 
@@ -73,7 +73,7 @@ Hard rules. No exceptions, no matter how reasonable an action seems in context.
 
 ```
 mrtklib/
-├── apps/                  # Executable entry points (CLI, GUI)
+├── apps/                  # Sources of the mrtk CLI and its subcommands
 ├── include/mrtklib/       # Public headers
 ├── src/                   # Core implementation (mrtk_*.c / .cpp)
 │   ├── core/              #   Matrix, time, coordinates, TOML loader, trace (tomlc99 is vendored)
@@ -89,7 +89,7 @@ mrtklib/
 ├── tests/                 # CTest-based regression & unit tests
 ├── conf/                  # Configuration files (TOML)
 ├── docs/                  # User-facing docs (Zensical site, configured by mkdocs.yml); docs/dev/ for developer references
-├── vcpkg/                 # Dependency management
+├── vcpkg.json             # Dependency manifest (vcpkg)
 ├── tasks/                 # Maintainer-local task tracker & lessons (gitignored)
 └── .claude/               # Claude Code harness: agents, skills, hooks, shared settings (committed); settings.local.json is local
 ```
@@ -274,7 +274,7 @@ When MALIB / CLASLIB / MADOCALIB upstream updates are available:
 
 ### Releases
 
-1. Branch `release/vX.Y.Z` from `develop`. Bump `CMakeLists.txt` VERSION, add the CHANGELOG section and `docs/releases/release-notes-vX.Y.Z.md` (and its mkdocs nav entry), update the README Latest block and the §1 table above (add the new row and drop the oldest: the table holds three). Open a PR to `main` whose body has one `Closes #N` per line for every issue the release ships.
+1. Branch `release/vX.Y.Z` from `develop`. Bump `CMakeLists.txt` VERSION, add the CHANGELOG section and `docs/releases/release-notes-vX.Y.Z.md` (and its mkdocs nav entry), update the README Latest block and the §1 table above (add the new row, which is the version and its theme phrase only, and drop the oldest: the table holds three). Open a PR to `main` whose body has one `Closes #N` per line for every issue the release ships.
 2. After the merge, put an annotated tag `vX.Y.Z` on the merge commit.
 3. Create a **GitHub Release for every version, patch releases included** (since v0.7.17). Zenodo archives a version, with its own DOI, only when a GitHub Release is published; a bare tag does not count. The body is the release notes with absolute links (docs site / GitHub URLs; the `../` links of the notes break on the Release page). Earlier tag-only versions (v0.7.1–v0.7.16) are not back-filled.
 4. Back-merge `chore/back-merge-vX.Y.Z` → `develop`, then close the release's issues and milestone.
@@ -325,7 +325,7 @@ The `Agent` tool has real costs: the subagent has no context from the current co
 
 **Typical specialised shapes** (the project's agents are in `.claude/agents/`):
 
-- Algorithm safety review for diffs under `src/pos/`, `src/clas/`, `src/madoca/`, `src/models/`
+- Algorithm safety review (`algorithm-safety`): its description says which diffs it is for
 - Test suite runner for long ctest invocations (the run takes minutes; main context stays free)
 - Upstream diff classifier for sync branches touching many files
 
