@@ -5531,7 +5531,11 @@ set_tests_properties(b2b_setup PROPERTIES
 set(B2B_ROVER ${_B2BDATA}/G5P3296u.sbf)
 set(B2B_ATX ${CMAKE_SOURCE_DIR}/tests/data/claslib/igs14_L5copy.atx)
 set(_B2B_CONF ${CMAKE_BINARY_DIR}/b2b/b2b_g5p3.toml)
+set(B2B_MODE "ppp-kine")
 configure_file(${_B2B_TEMPLATE} ${_B2B_CONF} @ONLY)
+set(_B2B_STATIC_CONF ${CMAKE_BINARY_DIR}/b2b/b2b_static.toml)
+set(B2B_MODE "ppp-static")
+configure_file(${_B2B_TEMPLATE} ${_B2B_STATIC_CONF} @ONLY)
 
 # ── l6extract: SBF BDSRawB2b -> .b2b (GEO frames only) ────────────────────────
 # 13996 GEO records (C01-C04) in the hour; the IGSO/MEO B-CNAV3 frames
@@ -5581,6 +5585,22 @@ set_tests_properties(b2b_ppp PROPERTIES
     LABELS            "regression;b2b;ppp"
 )
 
+add_test(NAME b2b_static
+    COMMAND $<TARGET_FILE:mrtk> post -k ${_B2B_STATIC_CONF}
+        -y 2
+        -o ${CMAKE_BINARY_DIR}/out_b2b_static.pos
+        ${_B2BDATA}/G5P3296u.obs
+        ${_B2BDATA}/BRD4296u.rnx
+        ${_B2BDATA}/G5P3296u.b2b
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(b2b_static PROPERTIES
+    FIXTURES_REQUIRED "g5p3_296u_data;claslib_data;b2b_obs;b2b_l6"
+    FIXTURES_SETUP    b2b_static_out
+    TIMEOUT           180
+    LABELS            "regression;b2b;ppp"
+)
+
 # Thresholds: measured 2026-12-25 (igs14_L5copy.atx), mean of the last 20 min
 # vs the reference: post dENU +0.112/-0.032/+0.100 m (horiz 0.116, 3D 0.153),
 # replay +0.123/-0.028/+0.016 m (horiz 0.126, 3D 0.127). BeiDou-only float PPP
@@ -5588,6 +5608,8 @@ set_tests_properties(b2b_ppp PROPERTIES
 # 0.60 m 3D, ~2x) catch regressions, not the service accuracy. Post: 3499 of
 # 3557 epochs (0.984); the replay starts ~48 s later (first BDSCNav1 at
 # 20:00:32) and has 3451 (0.970) and is not bit-reproducible, hence 0.90.
+# Mean satellites over the full run: 8.57 post, 8.61 replay. Losing even
+# C42, visible for only part of the hour, drops the post mean to 7.96 (#858).
 add_test(NAME b2b_ppp_check
     COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
         ${CMAKE_BINARY_DIR}/out_b2b_ppp.pos
@@ -5598,11 +5620,33 @@ add_test(NAME b2b_ppp_check
         --last-min 20
         --max-horiz 0.30
         --max-3d 0.60
+        --min-mean-ns 8.2
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(b2b_ppp_check PROPERTIES
     DEPENDS           b2b_ppp
     FIXTURES_REQUIRED g5p3_296u_data
+    LABELS            "regression;b2b;ppp"
+)
+
+# The kinematic means can pass even with no orbit corrections. In static
+# mode H95 rises from 0.040 to 0.109 m in that case. V95 is 0.074 m with
+# corrections. Gate both at about twice the measured error (#858).
+add_test(NAME b2b_static_check
+    COMMAND ${Python3_EXECUTABLE} ${_CHECK_HASPPP}
+        ${CMAKE_BINARY_DIR}/out_b2b_static.pos
+        --ref-xyz ${_B2B_REF_XYZ}
+        --expected-epochs 3557
+        --min-ratio 0.95
+        --interval 1
+        --last-min 20
+        --max-h95 0.08
+        --max-v95 0.15
+        --min-mean-ns 8.2
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(b2b_static_check PROPERTIES
+    FIXTURES_REQUIRED b2b_static_out
     LABELS            "regression;b2b;ppp"
 )
 
@@ -5628,6 +5672,7 @@ add_test(NAME rtkrcv_b2b_check
         --last-min 20
         --max-horiz 0.30
         --max-3d 0.60
+        --min-mean-ns 8.2
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(rtkrcv_b2b_check PROPERTIES
