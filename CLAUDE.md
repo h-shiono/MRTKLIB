@@ -291,19 +291,10 @@ When MALIB / CLASLIB / MADOCALIB upstream updates are available:
 
 ### 9.2 Planning artefacts
 
-Three different planning surfaces, each with its own role:
-
-| Surface | Role | Lifetime |
-|---------|------|----------|
-| **Plan mode** (`ExitPlanMode`) | Pre-implementation alignment with the user on the *approach* | This message |
-| **Session task list** (when the session has one) | In-session progress tracking across multi-step work | This session |
-| **Task tracker** (maintainer-local, under `tasks/`) | Cross-session task continuity, hand-off between sessions | Until the task ships |
-
 For any task with 3+ steps or architectural impact:
 
 1. If the approach is non-obvious, present it through Plan mode and wait for approval.
-2. Track sub-steps in the session task list.
-3. The maintainer-local task tracker is the canonical record of "what is still open" between sessions; keep it to that, and move what has shipped out of it.
+2. The maintainer-local task tracker (under `tasks/`) is the canonical record of "what is still open" between sessions; keep it to that, and move what has shipped out of it.
 
 ### 9.3 Subagent strategy
 
