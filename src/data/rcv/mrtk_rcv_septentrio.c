@@ -1513,7 +1513,7 @@ static int decode_galnav(raw_t* raw) {
 /* decode SBF BDS decoded navigation (BDSNav 4081) ---------------------------*/
 static int decode_bdsnav(raw_t* raw) {
     eph_t eph = {0};
-    int prn, sat;
+    int svid, prn, sat;
     uint16_t week, week_toc, week_toe;
     uint32_t tocs;
 
@@ -1523,10 +1523,9 @@ static int decode_bdsnav(raw_t* raw) {
         trace(NULL, 2, "SBF decode_bdsnav frame length error: len=%d\n", raw->len);
         return -1;
     }
-    prn = U1(raw->buff + 14) - 140;
-    sat = satno(SYS_CMP, prn);
-    if (sat == 0 || !(prn >= 1 && prn <= 63)) {
-        trace(NULL, 2, "SBF decode_bdsnav prn error: prn=%d\n", prn);
+    svid = U1(raw->buff + 14);
+    if (!(sat = svid2sat(svid)) || satsys(sat, &prn) != SYS_CMP) {
+        trace(NULL, 2, "SBF decode_bdsnav svid error: svid=%d\n", svid);
         return -1;
     }
     eph.code = 0;
@@ -1566,7 +1565,8 @@ static int decode_bdsnav(raw_t* raw) {
     eph.ttr = raw->time;
 
     if (!strstr(raw->opt, "-EPHALL")) {
-        if (eph.iode == raw->nav.eph[sat - 1].iode) return 0;
+        /* iode is AODE, an age: two ephemerides can have the same one */
+        if (timediff(eph.toe, raw->nav.eph[sat - 1].toe) == 0.0) return 0;
     }
     eph.sat = sat;
     raw->nav.eph[sat - 1] = eph;
