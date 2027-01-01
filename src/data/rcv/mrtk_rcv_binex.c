@@ -47,6 +47,7 @@
 #define SYS_QZS 0x10
 #define SYS_CMP 0x20
 #define SYS_IRN 0x40
+#define SYS_BD2 0x100
 
 #define TSYS_GPS 0
 #define TSYS_UTC 1
@@ -1215,7 +1216,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
 
     trace(NULL, 5, "decode_bnx_7f_05_obs: sat=%2d nobs=%2d\n", sat, nobs);
 
-    sys = satsys(sat, &prn);
+    sys = satsys_bd2(sat, &prn);
 
     switch (sys) {
         case SYS_GPS:
@@ -1234,6 +1235,7 @@ static uint8_t* decode_bnx_7f_05_obs(raw_t* raw, uint8_t* buff, int sat, int nob
             codes = codes_sbs;
             break;
         case SYS_CMP:
+        case SYS_BD2:
             codes = codes_cmp;
             break;
         case SYS_IRN:

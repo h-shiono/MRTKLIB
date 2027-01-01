@@ -501,8 +501,9 @@ static int decode_rxmrawx(raw_t* raw) {
         } else {
             code = (sys == SYS_CMP) ? CODE_L2I : ((sys == SYS_GAL) ? CODE_L1X : CODE_L1C);
         }
-        /* signal index in obs data */
-        if ((idx = sig_idx(sys, code, &raw->nav.sigplan)) < 0) {
+        /* Keep the receiver's system identifier for tracking corrections. */
+        int obs_sys = sys == SYS_CMP ? satsys_bd2(sat, NULL) : sys;
+        if ((idx = sig_idx(obs_sys, code, &raw->nav.sigplan)) < 0) {
             trace(NULL, 2, "ubx rxmrawx signal error: sat=%2d sigid=%d\n", sat, sigid);
             continue;
         }
@@ -512,7 +513,7 @@ static int decode_rxmrawx(raw_t* raw) {
                 P -= toff * CLIGHT;
             }
             if (L != 0.0) {
-                L -= toff * code2freq(sys, code, frqid - 7, &raw->nav.sigplan);
+                L -= toff * code2freq(obs_sys, code, frqid - 7, &raw->nav.sigplan);
             }
         }
         /* half-cycle shift correction for BDS GEO */

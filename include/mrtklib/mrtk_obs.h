@@ -358,6 +358,7 @@ int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg, mrtk_sigplan_t* plan);
  * so e.g. GLONASS L2C/A can be placed in the iono-free 2nd frequency without the
  * legacy `-RL2C` receiver option. obsdef is band-level (cannot distinguish L2C
  * from L2P); sigcfg carries the per-band preferred code, which this consults.
+ * SYS_BD2 uses the SYS_CMP code preferences and the BDS-2 slots of the plan.
  *
  * @param[in] sys   Satellite system (SYS_???)
  * @param[in] code  Observation code (CODE_???) just decoded

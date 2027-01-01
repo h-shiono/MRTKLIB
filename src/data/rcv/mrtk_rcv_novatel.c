@@ -45,6 +45,7 @@
 #define SYS_QZS 0x10
 #define SYS_CMP 0x20
 #define SYS_IRN 0x40
+#define SYS_BD2 0x100
 
 #define TSYS_GPS 0
 #define TSYS_UTC 1
@@ -358,6 +359,7 @@ static int sig2code(int sys, int sigtype) {
 /* decode receiver tracking status ---------------------------------------------
  * decode receiver tracking status
  * args   : uint32_t stat I  tracking status field
+ *          int    *prn   IO     receiver PRN (normalized for Tersus BX)
  *          int    *sys   O      system (SYS_???)
  *          int    *code  O      signal code (CODE_L??)
  *          int    *track O      tracking state
@@ -383,9 +385,9 @@ static int sig2code(int sys, int sigtype) {
  * return : freq-index (-1:error)
  * notes  : refer [1][3]
  *-----------------------------------------------------------------------------*/
-static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int* plock, int* clock, int* parity,
-                             int* halfc, const mrtk_sigplan_t* plan) {
-    int satsys, sigtype, idx = -1;
+static int decode_track_stat(uint32_t stat, int* prn, int* sys, int* code, int* track, int* plock, int* clock,
+                             int* parity, int* halfc, const mrtk_sigplan_t* plan) {
+    int satsys, sigtype, obs_sys, idx = -1;
 
     *code = CODE_NONE;
     *track = stat & 0x1F;
@@ -422,7 +424,11 @@ static int decode_track_stat(uint32_t stat, int* sys, int* code, int* track, int
             trace(NULL, 2, "oem4 unknown system: sys=%d\n", satsys);
             return -1;
     }
-    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(*sys, *code, plan)) < 0) {
+    if (*sys == SYS_CMP && *prn >= 161 && *prn <= 197) {
+        *prn -= 160; /* Tersus BX */
+    }
+    obs_sys = *sys == SYS_CMP && is_bds2prn(*prn) ? SYS_BD2 : *sys;
+    if (!(*code = sig2code(*sys, sigtype)) || (idx = code2freq_idx(obs_sys, *code, plan)) < 0) {
         trace(NULL, 2, "oem4 signal type error: sys=%d sigtype=%d\n", *sys, sigtype);
         return -1;
     }
@@ -516,19 +522,17 @@ static int decode_rangecmpb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 24) {
-        if ((idx = decode_track_stat(U4(p), &sys, &code, &track, &plock, &clock, &parity, &halfc, &raw->nav.sigplan)) <
-            0) {
+        prn = U1(p + 17);
+        if ((idx = decode_track_stat(U4(p), &prn, &sys, &code, &track, &plock, &clock, &parity, &halfc,
+                                     &raw->nav.sigplan)) < 0) {
             continue;
         }
-        prn = U1(p + 17);
         if (sys == SYS_GLO) {
             prn -= 37;
         } else if (sys == SYS_SBS && prn >= MINPRNQZS_S && prn <= MAXPRNQZS_S && code == CODE_L1C) {
             sys = SYS_QZS;
             prn += 10;
             code = CODE_L1Z; /* QZS L1S */
-        } else if (sys == SYS_CMP && prn >= 161 && prn <= 197) {
-            prn -= 160; /* Tersus BX */
         }
         if (!(sat = satno(sys, prn))) {
             trace(NULL, 3, "oem4 rangecmpb satellite number error: sys=%d,prn=%d\n", sys, prn);
@@ -617,19 +621,17 @@ static int decode_rangeb(raw_t* raw) {
         sprintf(raw->msgtype + strlen(raw->msgtype), " nobs=%d", nobs);
     }
     for (i = 0, p += 4; i < nobs; i++, p += 44) {
-        if ((idx = decode_track_stat(U4(p + 40), &sys, &code, &track, &plock, &clock, &parity, &halfc,
+        prn = U2(p);
+        if ((idx = decode_track_stat(U4(p + 40), &prn, &sys, &code, &track, &plock, &clock, &parity, &halfc,
                                      &raw->nav.sigplan)) < 0) {
             continue;
         }
-        prn = U2(p);
         if (sys == SYS_GLO) {
             prn -= 37;
         } else if (sys == SYS_SBS && prn >= MINPRNQZS_S && prn <= MAXPRNQZS_S && code == CODE_L1C) {
             sys = SYS_QZS;
             prn += 10;
             code = CODE_L1Z; /* QZS L1S */
-        } else if (sys == SYS_CMP && prn >= 161 && prn <= 197) {
-            prn -= 160; /* Tersus BX */
         }
         if (!(sat = satno(sys, prn))) {
             trace(NULL, 3, "oem4 rangeb satellite number error: sys=%d,prn=%d\n", sys, prn);
