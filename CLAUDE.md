@@ -386,5 +386,5 @@ These files follow the same rule as the rest of the repository: nothing in them 
 
 ### Communication
 
-- Brief status updates at key moments (start of work, on finding, on direction change, on blocker). Keep the main response short; the diff and the test result speak for themselves.
+- Brief status updates at key moments (start of work, on finding, on direction change, on blocker).
 - Reply in the language the user writes in. What lands on GitHub (commit messages, PRs, issues, comments, release notes) is English.
