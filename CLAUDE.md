@@ -307,18 +307,18 @@ For any task with 3+ steps or architectural impact:
 
 ### 9.3 Subagent strategy
 
-The `Agent` tool has real costs: the subagent has no context from the current conversation (cold-start briefing required), its findings are lossy-compressed into a single return message, spawn latency is fixed, and it cannot ask the user a clarifying question mid-task. Use it selectively, not by default.
+A subagent has real costs: it has no context from the current conversation (cold-start briefing required), its findings are lossy-compressed into a single return message, spawn latency is fixed, and it cannot ask the user a clarifying question mid-task. Use it selectively, not by default.
 
 **Use a subagent when:**
 
 - The work is long-running (full ctest, large build, multi-file research) and would block the main response
 - The task is open-ended exploration that would consume significant context (e.g. "find every place X is referenced and classify each")
-- Multiple independent investigations can run in parallel — issue them in a **single message with multiple `Agent` tool uses** so they execute concurrently
+- Multiple independent investigations can run in parallel — issue them in a **single message** so they execute concurrently
 - The task matches a pre-configured specialised agent (algorithm safety review, test summarizer, upstream classifier)
 
 **Do NOT use a subagent when:**
 
-- The target file path or symbol is already known — use `Read` / `Grep` / `Glob` directly
+- The target file path or symbol is already known — read or search for it directly
 - The briefing cost (writing a self-contained prompt) exceeds the context the subagent would save
 - The task needs intermediate clarification back to the user
 - A direct edit / single-file change is what's actually required
@@ -384,9 +384,7 @@ These files follow the same rule as the rest of the repository: nothing in them 
 
 `/pr-open`, `/review-reply`, `/post-merge`, `/handoff` and `/release` act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
 
-### Tool discipline
+### Communication
 
-- Prefer dedicated tools over `Bash` when one fits: `Read` for files, `Edit` / `Write` for modifications, `Grep` / `Glob` for search.
-- Issue independent tool calls in parallel — sequence them only when the next call depends on the previous result.
 - Brief status updates at key moments (start of work, on finding, on direction change, on blocker). Keep the main response short; the diff and the test result speak for themselves.
 - Reply in the language the user writes in. What lands on GitHub (commit messages, PRs, issues, comments, release notes) is English.
