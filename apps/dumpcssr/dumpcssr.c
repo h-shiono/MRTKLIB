@@ -172,6 +172,7 @@ static int dump_has_bnc(const char* infile, const char* outfile, gtime_t ts, gti
     has_bnc_stat_t stat;
     FILE *fp_in, *fp_out;
     const char* p;
+    long end;
     int ret;
 
     for (p = mountpoint; *p; p++) {
@@ -203,9 +204,18 @@ static int dump_has_bnc(const char* infile, const char* outfile, gtime_t ts, gti
     if ((fp_out != stdout ? fclose(fp_out) : fflush(stdout)) != 0 && ret == 0) {
         ret = -2;
     }
+    /* The input starts at byte zero. A growing file may end mid-record.
+     * A pipe has no file position, so keep conversion independent of seeking. */
+    if (ret == 0 && (end = ftell(fp_in)) >= 0 && end % 64 != 0) {
+        fprintf(stderr, "warning: ignoring incomplete final HAS record (%ld of 64 bytes): %s\n", end % 64, infile);
+    }
     fclose(fp_in);
     if (ret == -1) {
         fprintf(stderr, "Memory allocation error.\n");
+        return -1;
+    }
+    if (ret == -3) {
+        fprintf(stderr, "HAS file read error: %s\n", infile);
         return -1;
     }
     if (ret < 0) {

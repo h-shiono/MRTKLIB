@@ -427,8 +427,11 @@ supersedes it; the clocks stay counted as left out). Messages are written in
 decode order. `nback` counts the blocks written with an epoch before the
 previous block of the same text type (a full-set and a subset clock are both
 CLOCK); on has-v2 no block goes back in time and no clock lacks an IODref.
-`mrtk dump --has-bnc` exits with an error when the output stream reports a
-write error or the final close fails.
+`mrtk dump --has-bnc` exits with an error on an input read failure, an
+output write failure or a failed final flush or close. A file still being
+recorded can end between record boundaries. At clean EOF the converter keeps
+the complete 64-byte records and the command warns about leftover bytes
+when the input position is available.
 
 Choices, provisional until they are checked against HAS-UA and its test
 data (the HAS-UA code is not available to the project yet):

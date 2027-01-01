@@ -5255,6 +5255,31 @@ set_tests_properties(has_bnc_write_error PROPERTIES
     LABELS                  "regression;has"
 )
 
+# On Linux a directory opens for reading, but the first read fails with EISDIR.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME has_bnc_read_error
+        COMMAND bash -c "\"$0\" dump --has-bnc . 2>&1; s=$?; echo status=$s"
+            $<TARGET_FILE:mrtk>
+    )
+    set_tests_properties(has_bnc_read_error PROPERTIES
+        PASS_REGULAR_EXPRESSION "HAS file read error: [.].*status=255"
+        TIMEOUT                 60
+        LABELS                  "regression;has"
+    )
+endif()
+
+# EOF within a record is possible while a receiver is still appending pages.
+add_test(NAME has_bnc_short_record
+    COMMAND bash -c "printf x > \"$1\" && \"$0\" dump --has-bnc \"$1\" 2>&1; s=$?; echo status=$s"
+        $<TARGET_FILE:mrtk>
+        ${CMAKE_BINARY_DIR}/out_has_bnc_short.has
+)
+set_tests_properties(has_bnc_short_record PROPERTIES
+    PASS_REGULAR_EXPRESSION "warning: ignoring incomplete final HAS record [(]1 of 64 bytes[)].*status=0"
+    TIMEOUT                 60
+    LABELS                  "regression;has"
+)
+
 # ── post: Galileo HAS float PPP ───────────────────────────────────────────────
 # has_extract and has_convert are the setup of the fixture has_inputs, so that
 # `ctest -R '^has_ppp$'` runs them as well (#646).
