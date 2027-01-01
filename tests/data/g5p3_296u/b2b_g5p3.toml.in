@@ -1,12 +1,13 @@
 # MRTKLIB Configuration (TOML v1.0.0)
 #
 # PPP-B2b regression tests on the g5p3_296u dataset (#417), configured by
-# CMakeLists.txt: mrtk post (b2b_ppp) and mrtk run replay (rtkrcv_b2b) share
-# this file; mrtk post ignores [streams]. From conf/b2b/run_bds_b2b.toml with
+# CMakeLists.txt. The kinematic post and replay share one configuration.
+# The static post changes only the positioning mode. Both post runs ignore
+# [streams]. From conf/b2b/run_bds_b2b.toml with
 # the CR-G5 antenna of the capture (TPSCR.G5 NONE, as the handover tests).
 
 [positioning]
-mode = "ppp-kine"                   # (6:ppp-kine,7:ppp-static)
+mode = "@B2B_MODE@"                 # (6:ppp-kine,7:ppp-static)
 frequency = "l1+2"                  # (1:l1,2:l1+2,3:l1+2+3,4:l1+2+3+4)
 solution_type = "forward"           # (0:forward)
 elevation_mask = 10.0               # (deg)

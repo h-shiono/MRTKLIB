@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **RTK: `snr_error` adds no term for a receiver without C/N0.** `varerr()` took `SNR = 0` (no C/N0 in the observations) as 0 dBHz, so with `snr_max = 50` the term was multiplied by 10^5 and ambiguity resolution lost most of its fixes. The term is now added for each receiver only when its C/N0 is known, as SPP already does. The weighting is off by default, and with C/N0 at both receivers the variance is unchanged. Bundled `07590920.05o` / `30400920.05o` (no `S`), static, `snr_error = 0.003`: fixed epochs 25 → 120 of 120. `utest_rtk_varerr` covers the term ([#873](https://github.com/h-shiono/MRTKLIB/issues/873)).
 - **The solution header names the CLAS modes** ([#864](https://github.com/h-shiono/MRTKLIB/issues/864)). The `% pos mode` line was empty for `ppp-rtk`, `ssr2osr` and `ssr2osr-fixed`, and for `vrs-rtk` it read past the end of the name table and showed other text, for example `L1`. It now shows `PPP-RTK`, `SSR2OSR`, `SSR2OSR-fixed` and `VRS-RTK`, the names of the `status` command of `mrtk run`, and `?` for a value that is no mode. New test `utest_sol_mode`.
 
 ## [v0.7.21] - 2026-12-28

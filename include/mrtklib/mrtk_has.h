@@ -208,7 +208,8 @@ int has_input_file(has_t* has, FILE* fp, gtime_t tmax);
  * @param[out] prn     Galileo PRN of the transmitting satellite
  * @param[out] page56  56-byte HAS page (24-bit header + 424-bit encoded page)
  * @param[out] time    Page reception time (GPST)
- * @return 1 when a record was read, 0 at end of file.
+ * @return 1 for a complete record, 0 on EOF, a short record or a read error.
+ *         Check ferror(fp) to distinguish a read error from EOF.
  */
 int has_read_record(FILE* fp, int* prn, uint8_t* page56, gtime_t* time);
 
@@ -257,7 +258,8 @@ int has_write_bnc(const has_msg_t* msg, FILE* fp, const char* mountpoint, has_bn
  * @param[in]     mountpoint  Source / stream indicator written in each epoch record
  * @param[out]    stat        Counts of the conversion (NULL: none)
  * @return 0 on success, -1 on allocation failure, -2 when fpout reports a
- *         write error (the caller still checks the final fclose / fflush).
+ *         write error (the caller still checks the final fclose / fflush),
+ *         -3 on an input read error. An incomplete final record at EOF is ignored.
  */
 int has_conv_bnc(FILE* fpin, FILE* fpout, gtime_t ts, gtime_t te, const char* mountpoint, has_bnc_stat_t* stat);
 

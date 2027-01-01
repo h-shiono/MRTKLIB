@@ -192,6 +192,9 @@ static strfile_t* gen_strfile(int format, const char* opt) {
             return NULL;
         }
         str->rnx.time = time0;
+        /* Keep the LLI on blank fields for the RINEX writer. convobs() also
+         * carries slips over epochs skipped by its own time filter (#504). */
+        str->rnx.raw_lli = 1;
         str->obs = &str->rnx.obs;
         str->nav = &str->rnx.nav;
         str->sta = &str->rnx.sta;
@@ -1374,6 +1377,16 @@ extern int convrnx(int format, rnxopt_t* opt, const char* file, char** ofile) {
           ofile[2], ofile[3], ofile[4], ofile[5], ofile[6], ofile[7], ofile[8]);
 
     showmsg("");
+
+    /* The NAV writers would put RINEX 3 records under a RINEX 4 header. */
+    if (opt->rnxver >= 400) {
+        for (i = 1; i < NOUTFILE - 1; i++) {
+            if (*ofile[i]) {
+                showmsg("RINEX %d navigation output is not supported. Use -v 3.04 for NAV.", opt->rnxver / 100);
+                return 0;
+            }
+        }
+    }
 
     /* disable systems according to RINEX version */
     if (opt->rnxver <= 210)

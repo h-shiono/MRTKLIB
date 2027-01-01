@@ -339,5 +339,9 @@ extern int has_conv_bnc(FILE* fpin, FILE* fpout, gtime_t ts, gtime_t te, const c
     if (stat) {
         *stat = st;
     }
+    /* has_read_record() returns zero for both EOF and a failed read. */
+    if (ferror(fpin)) {
+        return -3;
+    }
     return ferror(fpout) ? -2 : 0;
 }
