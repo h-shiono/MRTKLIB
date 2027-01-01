@@ -20,7 +20,7 @@ From `develop`, branch `release/<version>` and:
 - bump `VERSION` in `CMakeLists.txt`;
 - turn `[Unreleased]` of `CHANGELOG.md` into the version's section, with its date and a lead paragraph, and leave an empty `[Unreleased]` above it;
 - write `docs/releases/release-notes-<version>.md` and add it to the docs navigation;
-- update the README "Latest" block and the release table in `CLAUDE.md` section 1 (add the new row, drop the oldest);
+- update the README "Latest" block and the release table in `CLAUDE.md` section 1 (add the new row: the version and its theme phrase only; drop the oldest);
 - state ABI and API changes explicitly (struct layouts, removed declarations, configuration keys): collect them from the changelog entries marked as such.
 
 The pull request to `main` lists `Closes #N`, one per line, for every issue the release ships: a comma-separated list links only the first. Take the list from the milestone, and name separately the issues that only ever had `Refs` and must be closed by hand. An issue that `/milestone-status` reports as partly done is on neither list: it stays open, or the user moves what is left to another issue first.
