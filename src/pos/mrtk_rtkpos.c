@@ -2896,6 +2896,11 @@ extern int rtkpos(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, nav_t* 
 
             if (!rtk->opt.dynamics) {
                 if (opt->mode >= PMODE_PPP_KINEMA && opt->mode <= PMODE_PPP_FIXED) {
+                    /* The second epoch can already be a skip. Derive the pass
+                     * direction before the early return, as for pppos(). */
+                    if (time.time != 0) {
+                        rtk->tt = timediff(obs[0].time, time);
+                    }
                     pppskip(rtk, obs, nu, nav);
                 }
                 trace(ctx, 4, "obs=\n");

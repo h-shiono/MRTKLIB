@@ -715,7 +715,7 @@ set_tests_properties(dataset_fetch_selftest PROPERTIES TIMEOUT 60 LABELS "utest"
 set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
     t_antenna t_atmos t_clas_route t_coord t_freqidx t_geoid t_gloeph t_ionex
-    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_peph_status t_ppp t_preceph
+    t_lambda t_matrix t_misc t_obsdef t_obsdef_clas t_peph_status t_ppp t_ppp_lli t_preceph
     t_rinex t_rinex2_qzs t_rinex4 t_rinex_glo305 t_rinex_glut t_rinex_lli t_rinex_facility t_ppp_varerr t_ppp_gfslip t_satantpco t_seleph_ssr t_sigcfg_decode t_sigplan t_snrmask t_time t_toml
 )
 # These write plot data files that no test reads: into the build tree, not
@@ -4853,8 +4853,7 @@ set_tests_properties(igs_iflc_ppp_check PROPERTIES
 # #764). With the "signals" of the config above E5b sits in slot 1; without them it
 # is the fallback for E5a, which the slip tests of the slots below nf do not see.
 # Galileo only, kinematic, forward: three of seven satellites slip on E5b at
-# 00:40:00, and the solution must agree with the one without the slip. Backward
-# processing does not see a flag of the "code" case in the right epoch.
+# 00:40:00, and the solution must agree with the one without the slip.
 #   code  the codes are there: udbias_ppp() sets the bias anew
 #   drop  the slipped satellites have no code: udbias_ppp() drops the bias
 #   skip  no satellite has a code, so no single point position: pppskip() does
@@ -4910,6 +4909,61 @@ foreach(_case ref code drop skip)
             FIXTURES_REQUIRED "igs_iflc_data;igs_iflc_slip_${_case}_out;igs_iflc_slip_ref_out"
             LABELS            "regression;igs;ppp;iflc")
     endif()
+endforeach()
+
+# In a backward pass the slip matters before 00:40:00 (#852). Slip both
+# carriers of E10 and E25 with codes present. The geometry-free change is
+# only 1.6 cm, below the 5 cm threshold. Keep E5b in slot 1.
+set(_IFLC_PRODUCTS ${_IFLC_INPUTS})
+list(POP_FRONT _IFLC_PRODUCTS _IFLC_ORIGINAL)
+set(_IFLC_SLIPPED ${CMAKE_BINARY_DIR}/igs_iflc/ECJ02_slip_pair.obs)
+set(_IFLC_GAP ${CMAKE_SOURCE_DIR}/scripts/tests/check_pvs_gap.py)
+add_test(NAME igs_iflc_slip_pair_obs
+    COMMAND ${Python3_EXECUTABLE} ${_IFLC_GAP} slip ${_IFLC_ORIGINAL} ${_IFLC_SLIPPED}
+        --at 00:40:00 --sats E10 E25 --no-code none)
+set_tests_properties(igs_iflc_slip_pair_obs PROPERTIES
+    FIXTURES_REQUIRED igs_iflc_data
+    FIXTURES_SETUP    igs_iflc_slip_pair_obs
+    LABELS            "regression;igs;ppp;iflc")
+
+string(REPLACE "mode = \"ppp-static\"" "mode = \"ppp-kine\"" _iflc_kine "${_iflc_toml}")
+foreach(_dir backward combined)
+    set(_name igs_iflc_${_dir})
+    set(_conf ${CMAKE_BINARY_DIR}/igs_iflc/${_name}.toml)
+    string(REPLACE "solution_type = \"combined\"" "solution_type = \"${_dir}\"" _config "${_iflc_kine}")
+    file(WRITE ${_conf} "${_config}")
+    foreach(_case ref slip)
+        set(_obs ${_IFLC_ORIGINAL})
+        set(_fixtures igs_iflc_data)
+        if(_case STREQUAL "slip")
+            set(_obs ${_IFLC_SLIPPED})
+            list(APPEND _fixtures igs_iflc_slip_pair_obs)
+        endif()
+        add_test(NAME ${_name}_${_case}
+            COMMAND $<TARGET_FILE:mrtk> post -k ${_conf}
+                -k ${CMAKE_SOURCE_DIR}/conf/igs/rnx2rtkp_iflc_galileo.toml
+                -o ${CMAKE_BINARY_DIR}/out_${_name}_${_case}.pos ${_obs} ${_IFLC_PRODUCTS}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        set_tests_properties(${_name}_${_case} PROPERTIES
+            FIXTURES_REQUIRED "${_fixtures}"
+            FIXTURES_SETUP    ${_name}_${_case}_out
+            TIMEOUT           180
+            LABELS            "regression;igs;ppp;iflc")
+    endforeach()
+    # ECJ02: 79 common epochs, 3D RMS 0.083 m backward and 0.031 m combined
+    # (1.534 and 1.046 m before #852). Allow about twice each measured RMS.
+    if(_dir STREQUAL "backward")
+        set(_iflc_max_rms 0.17)
+    else()
+        set(_iflc_max_rms 0.07)
+    endif()
+    add_test(NAME ${_name}_check
+        COMMAND ${Python3_EXECUTABLE} ${_IFLC_GAP} check
+            ${CMAKE_BINARY_DIR}/out_${_name}_slip.pos ${CMAKE_BINARY_DIR}/out_${_name}_ref.pos
+            --before 00:40:00 --max-rms ${_iflc_max_rms} --min-epochs 76)
+    set_tests_properties(${_name}_check PROPERTIES
+        FIXTURES_REQUIRED "${_name}_ref_out;${_name}_slip_out"
+        LABELS            "regression;igs;ppp;iflc")
 endforeach()
 
 # Galileo-only on the same data (#476): the PPP clock state was initialized from
