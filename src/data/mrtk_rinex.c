@@ -2676,7 +2676,7 @@ int input_rnxctr(rnxctr_t* rnx, FILE* fp) {
     /* read RINEX NAV data */
     switch (rnx->type) {
         case 'N':
-            sys = SYS_NONE;
+            sys = rnx->sys; /* RINEX 2 needs the header system for the record mask */
             break;
         case 'G':
             sys = SYS_GLO;
