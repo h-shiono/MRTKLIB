@@ -1414,7 +1414,7 @@ static int decode_glonav(raw_t* raw) {
     week_toes = adjust_WN10(week, U2(p + 72));
     eph.age = U1(p + 76);
     eph.svh = U1(p + 77) >> 2;
-    eph.iode = U2(p + 78);
+    eph.iode = U2(p + 78) / 15; /* tb: minutes -> 15-min units, as in GLORawCA and the SSR */
     eph.sva = U2(p + 86);
     eph.tof = gpst2time(week, U4(p) * 0.001);
     eph.toe = gpst2time(week_toes, toes);
