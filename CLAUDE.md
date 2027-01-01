@@ -326,7 +326,7 @@ One focused task per subagent — do not mix concerns. When you delegate, do not
 
 After any user correction:
 
-1. Update the maintainer-local lessons log (under `tasks/`) immediately.
+1. If the correction would also apply to later sessions, update the maintainer-local lessons log (under `tasks/`) immediately.
 2. Check whether the same pattern appears in the current working files.
 3. If the pattern is high-impact and generalisable, propose promotion to [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) per the local visibility policy. If it would belong in everyone's session, propose adding it to §7 of this file.
 
