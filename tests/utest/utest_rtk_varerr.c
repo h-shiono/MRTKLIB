@@ -1,11 +1,14 @@
-/* RTK measurement error variance under unset error ratios (#556). Includes the
- * implementation to reach the private varerr(). No captured receiver data used.
+/* RTK measurement error variance under unset error ratios (#556) and
+ * unknown C/N0. Includes the implementation to reach the private varerr(). No
+ * captured receiver data used.
  *
  * prcopt_default leaves eratio[2] at 0 ("same as L1"). Carrier phase must then
  * weigh like L1 phase (factor 1.0) and code like L1 code (eratio[0]); falling
  * back to eratio[0] for phase made 3rd-frequency phase 100^2 noisier. With
  * baseline and clock terms zero the variance scales exactly with fact^2, so
- * every check compares variances as ratios. */
+ * every check compares variances as ratios.
+ *
+ * The snr_error term is checked for C/N0 known and unknown at each receiver. */
 #include "../../src/pos/mrtk_rtkpos.c"
 
 static int failed = 0;
@@ -54,7 +57,31 @@ static void run(int sys, const char* sname) {
     check(name, var(&opt, sys, NFRQ + 2) / var(&opt, sys, NFRQ + 0), 1.0);
 }
 
+static double var_snr(const prcopt_t* opt, double snr_rover, double snr_base) {
+    return varerr(1, SYS_GPS, EL, snr_rover, snr_base, 0.0, 0.0, 0, opt);
+}
+
+/* snr_error: SNR = 0 is an unknown C/N0 and adds no term for that receiver */
+static void run_snr(void) {
+    prcopt_t opt = prcopt_default;
+    double base, e2;
+
+    opt.nf = NFRQ;
+    opt.err[5] = 50.0;
+    opt.err[6] = 0.0;
+    base = var_snr(&opt, 45.0, 45.0);
+    opt.err[6] = 0.003;
+    e2 = opt.err[6] * opt.err[6];
+
+    check("snr_error, C/N0 unknown at both", var_snr(&opt, 0.0, 0.0) / base, 1.0);
+    check("snr_error, C/N0 unknown at rover", var_snr(&opt, 0.0, 40.0) / base, (base + e2 * 10.0) / base);
+    check("snr_error, C/N0 unknown at base", var_snr(&opt, 40.0, 0.0) / base, (base + e2 * 10.0) / base);
+    check("snr_error, C/N0 known at both", var_snr(&opt, 40.0, 30.0) / base, (base + e2 * 110.0) / base);
+    check("snr_error, C/N0 above snr_max", var_snr(&opt, 55.0, 55.0) / base, (base + e2 * 2.0) / base);
+}
+
 int main(void) {
+    run_snr();
     run(SYS_GPS, "GPS");
     run(SYS_GAL, "GAL");
     run(SYS_QZS, "QZS");

@@ -496,11 +496,13 @@ static double varerr(int sat, int sys, double el, double snr_rover, double snr_b
 
     var = 2.0 * (a * a + b * b / sinel / sinel + c * c) + d * d;
 
-    if (opt->err[6] > 0.0) { /* add SNR term */
+    if (opt->err[6] > 0.0) { /* add SNR term; SNR=0 is an unknown C/N0, not 0 dBHz: no term for that receiver */
         double e = fact * opt->err[6];
         double snr_max = opt->err[5];
         double dr = snr_max - snr_rover, db = snr_max - snr_base;
-        var += e * e * (pow(10.0, 0.1 * (dr > 0.0 ? dr : 0.0)) + pow(10.0, 0.1 * (db > 0.0 ? db : 0.0)));
+        double tr = snr_rover > 0.0 ? pow(10.0, 0.1 * (dr > 0.0 ? dr : 0.0)) : 0.0;
+        double tb = snr_base > 0.0 ? pow(10.0, 0.1 * (db > 0.0 ? db : 0.0)) : 0.0;
+        var += e * e * (tr + tb);
     }
     /* IFLC noise amplification applied to entire variance (SQR(3)=9×) */
     var *= (opt->ionoopt == IONOOPT_IFLC) ? SQR(3.0) : 1.0;
