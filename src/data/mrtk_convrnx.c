@@ -1378,6 +1378,16 @@ extern int convrnx(int format, rnxopt_t* opt, const char* file, char** ofile) {
 
     showmsg("");
 
+    /* The NAV writers would put RINEX 3 records under a RINEX 4 header. */
+    if (opt->rnxver >= 400) {
+        for (i = 1; i < NOUTFILE - 1; i++) {
+            if (*ofile[i]) {
+                showmsg("RINEX %d navigation output is not supported. Use -v 3.04 for NAV.", opt->rnxver / 100);
+                return 0;
+            }
+        }
+    }
+
     /* disable systems according to RINEX version */
     if (opt->rnxver <= 210)
         opt_.navsys &= sys_GRS;

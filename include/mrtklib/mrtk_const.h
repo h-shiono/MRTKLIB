@@ -537,6 +537,8 @@ typedef struct event_tag {  /* orbit event list type */
  *                        [7] INAV, [8] SBAS log. Keywords are replaced by the
  *                        first observation date/time and the station ID (%r)
  * @return Status (1:ok, 0:error, -1:abort)
+ * @note Navigation output (slots 1 to 7) requires RINEX 2 or 3. For RINEX 4
+ *       or later, requesting NAV fails before opening any output files.
  */
 int convrnx(int format, rnxopt_t* opt, const char* file, char** ofile);
 
