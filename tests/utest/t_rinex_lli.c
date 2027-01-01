@@ -4,8 +4,8 @@
  * Some receivers (Trimble Alloy 6.40 on QZSS L6L) flag a slip only on an epoch
  * whose phase is blank, then write the next valid phase with LLI 0. The reader
  * must carry that slip to the next valid phase of the same satellite/signal,
- * both in readrnx()/readrnxt() (post-processing) and in convrnx() (RINEX ->
- * RINEX via input_rnxctr()).
+ * in readrnx()/readrnxt(), input_rnxctr() and convrnx(). Only the converter
+ * must also preserve the original flag on the blank field.
  *
  * Synthetic RINEX 3.04, J02 C6L/L6L/S6L + L1C, G01 C1C/L1C:
  *   10:18:00  J02 L6L blank, LLI 1     G01 L1C blank, LLI 0 (control)
@@ -184,6 +184,56 @@ static int written_l6l_lli(const char* file, char* lli, int nmax) {
     return n;
 }
 
+static void test_input_rnxctr(void) {
+    rnxctr_t* rnx = (rnxctr_t*)calloc(1, sizeof(*rnx));
+    obsd_t records[8];
+    obs_t obs = {0};
+    FILE* fp = fopen(FILE_IN, "r");
+    const obsd_t* o;
+    long valid = -1;
+    int i, j;
+
+    if (!fp || !rnx || !init_rnxctr(rnx)) {
+        CHECK(0, "input_rnxctr: setup");
+        if (fp) fclose(fp);
+        free(rnx);
+        return;
+    }
+    strcpy(rnx->opt, "-JL6L");
+    CHECK(open_rnxctr(rnx, fp), "input_rnxctr: open");
+    obs.data = records;
+    for (i = 0; i < 4; i++) {
+        if (i == 2) valid = ftell(fp);
+        if (input_rnxctr(rnx, fp) != 1 || rnx->obs.n != 2) {
+            CHECK(0, "input_rnxctr: two satellites per epoch");
+            break;
+        }
+        for (j = 0; j < 2; j++) {
+            int k;
+            o = rnx->obs.data + j;
+            for (k = 0; k < NFREQ + NEXOBS; k++) {
+                if (o->L[k] == 0.0) CHECK(o->LLI[k] == 0, "input_rnxctr: blank phase has zero LLI");
+            }
+            obs.data[obs.n++] = *o;
+        }
+    }
+    check_obs("input_rnxctr", &obs, 0.0, 0);
+
+    /* Leave the first slip pending, then reopen at the first valid epoch. */
+    rewind(fp);
+    CHECK(open_rnxctr(rnx, fp) && input_rnxctr(rnx, fp) == 1, "input_rnxctr: read blank phase again");
+    rewind(fp);
+    if (open_rnxctr(rnx, fp) && valid >= 0 && fseek(fp, valid, SEEK_SET) == 0 && input_rnxctr(rnx, fp) == 1) {
+        o = find(&rnx->obs, satno(SYS_QZS, 194), 60.0);
+        CHECK(o && lli_of(o, CODE_L6L) == 0, "input_rnxctr: no slip from the previous file");
+    } else {
+        CHECK(0, "input_rnxctr: reopen");
+    }
+    free_rnxctr(rnx);
+    free(rnx);
+    fclose(fp);
+}
+
 static void test_convrnx(void) {
     rnxopt_t* opt = (rnxopt_t*)calloc(1, sizeof(rnxopt_t));
     char ofile_[9][1024] = {{0}}, *ofile[9], lli[8] = {0};
@@ -228,6 +278,7 @@ int main(void) {
         return 1;
     }
     test_readrnx();
+    test_input_rnxctr();
     test_convrnx();
     remove(FILE_IN);
     printf("%s\n", fails ? "FAILED" : "all checks passed");
