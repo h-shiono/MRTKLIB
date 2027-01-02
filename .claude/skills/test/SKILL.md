@@ -12,7 +12,7 @@ Build and run the full MRTKLIB test suite, and report the result in the fixed fo
 
 The wrapper is not optional. Only one test or benchmark run may be active on a host: the real-time replays use host-wide console ports and pace against the wall clock, and the fixtures extract and delete files under `tests/data/`. Two runs at once fail in ways that look like regressions. The wrapper waits when another run holds the lock and says who holds it; let it wait, do not work around it. `scripts/tools/run_exclusive.sh --status` shows the holder.
 
-`-j16` is the value measured on an 8-core machine (about 8 minutes; the real-time replays set the floor). `CLAUDE.md` section 1, "Test Status", has the reasons and the limits. On another host, do not raise it without measuring.
+`-j16` is the value measured on an 8-core machine (about 8 minutes; the real-time replays set the floor). The measurements behind it are in `CONTRIBUTING.md`, "Build and test locally". On another host, do not raise it without measuring.
 
 The suite takes more than six minutes, and the wrapper may wait for another run before it starts. A shell call with the default two-minute limit is cut off mid-run, which leaves a half-run suite and no result. Check `scripts/tools/run_exclusive.sh --status` first; then start the run in the background and wait for it to finish, or, when the lock is free, with the longest timeout the shell tool allows (600000 ms). When the main conversation should stay free, hand the run to the `test-summarizer` agent.
 

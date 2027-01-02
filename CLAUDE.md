@@ -34,7 +34,7 @@ The last three releases, by theme. What each one shipped, and everything earlier
 
 ### Test Status
 
-`ctest --test-dir build -N` lists the current tests. Large datasets are fetched on first use from `h-shiono/mrtklib-data` release assets (#386; network needed once, cache `~/.cache/mrtklib-data`). The RT replay tests (label `realtime`) run concurrently, each with its own console port and working directory, and pace against the wall clock: they can still false-fail when the host is oversubscribed (`-j24` on 8 cores drops `rtkrcv_rt` epochs), and even 8 busy cores next to a single replay move a marginal AR decision (`rtkrcv_rt_clas_sf1gap` re-fixes ~150 s later after 16:40:49; its gate is unaffected). Measured on an 8-core Mac: `-j16` passes, `-j24` does not; size `-j` for other hosts by measurement, not by rule. Never run two ctest instances on the same host at once: the RT console ports (52003–52027) are host-wide, and within one tree the claslib/madocalib fixtures extract and then delete each other's files under `tests/data/` — the same applies to the PPC benchmark. `scripts/tools/run_exclusive.sh` holds a host-wide lock for this: run ctest and the benchmarks through it (§6).
+`ctest --test-dir build -N` lists the current tests. Large datasets are fetched on first use from `h-shiono/mrtklib-data` release assets (network needed once, cache `~/.cache/mrtklib-data`). The RT replay tests (label `realtime`) pace against the wall clock and false-fail when the host is oversubscribed: `-j16` is the value measured on 8 cores, and `-j` for another host is sized by measurement, not by rule. Never run two ctest instances on the same host at once: the RT console ports are host-wide, and within one tree the claslib/madocalib fixtures extract and then delete each other's files under `tests/data/` — the same applies to the PPC benchmark. `scripts/tools/run_exclusive.sh` holds a host-wide lock for this: run ctest and the benchmarks through it (§6). The measurements behind these limits are in `CONTRIBUTING.md` ("Build and test locally").
 
 ---
 
@@ -71,30 +71,9 @@ Hard rules. The only exceptions are the ones a rule states itself.
 
 ## 4. Directory Architecture
 
-```
-mrtklib/
-├── apps/                  # Sources of the mrtk CLI and its subcommands
-├── include/mrtklib/       # Public headers
-├── src/                   # Core implementation (mrtk_*.c / .cpp)
-│   ├── core/              #   Matrix, time, coordinates, TOML loader, trace (tomlc99 is vendored)
-│   ├── pos/               #   Positioning engines (spp, ppp, ppp_ar, ppp_iono, ppp_rtk, rtkpos, vrs, postpos)
-│   ├── clas/              #   CLAS (QZSS L6D) CSSR decoder, correction bank, OSR
-│   ├── madoca/            #   MADOCA-PPP L6E/L6D decoders
-│   ├── has/               #   Galileo HAS (E6-B) decoder
-│   ├── b2b/               #   BeiDou PPP-B2b decoder
-│   ├── models/            #   Atmospheric, antenna, tide models
-│   ├── data/              #   Ephemeris, observation, navigation data handlers
-│   ├── rtcm/              #   RTCM3 encoder/decoder
-│   └── stream/            #   Real-time data streams
-├── tests/                 # CTest-based regression & unit tests
-├── conf/                  # Configuration files (TOML)
-├── docs/                  # User-facing docs (Zensical site, configured by mkdocs.yml); docs/dev/ for developer references
-├── vcpkg.json             # Dependency manifest (vcpkg)
-├── tasks/                 # Maintainer-local task tracker & lessons (gitignored)
-└── .claude/               # Claude Code harness: agents, skills, hooks, shared settings (committed); settings.local.json is local
-```
+Public headers are in `include/mrtklib/`, the implementation in `src/<module>/` (one directory per module: `ls src`), the sources of the `mrtk` CLI in `apps/`, the tests in `tests/` and the TOML configurations in `conf/`. `docs/` is the user-facing site (Zensical, configured by `mkdocs.yml`), with the developer references in `docs/dev/`.
 
-`tasks/` is gitignored, and so is everything under `.claude/` except the shared harness (`agents/`, `skills/`, `hooks/`, `settings.json`). A fresh clone has the harness and no local state. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
+`tasks/` (the maintainer-local task tracker and lessons) is gitignored, and so is everything under `.claude/` except the shared harness (`agents/`, `skills/`, `hooks/`, `settings.json`). A fresh clone has the harness and no local state. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
 
 ---
 
@@ -157,19 +136,7 @@ For long ctest runs (the full suite takes ~8 min at `-j16` on 8 cores, the RT re
 
 ### Unified `mrtk` binary
 
-Since v0.6.0 the historical separate binaries (`rtkrcv`, `rnx2rtkp`, `convbin`, `str2str`, …) are consolidated into a single `mrtk` executable with subcommands. Use the unified form in new code, scripts, documentation, and configuration:
-
-| Subcommand   | Replaces / role                                          |
-|--------------|----------------------------------------------------------|
-| `mrtk run`   | `rtkrcv` — real-time positioning pipeline                |
-| `mrtk post`  | `rnx2rtkp` — post-processing positioning                 |
-| `mrtk relay` | `str2str` — relay and split data streams                 |
-| `mrtk convert` | `convbin` — raw → RINEX conversion                    |
-| `mrtk cssr2rtcm3` | Real-time CLAS CSSR → RTCM3 MSM converter (VRS)     |
-| `mrtk l6extract` | Extract L6 frames from SBF/UBX to per-PRN files       |
-| `mrtk ssr2obs` / `ssr2osr` / `bias` / `dump` | utilities                |
-
-Run `./build/mrtk --help` for the current full list and per-subcommand help via `./build/mrtk <sub> --help`. The legacy binaries are no longer built.
+Since v0.6.0 the historical separate binaries (`rtkrcv`, `rnx2rtkp`, `convbin`, `str2str`, …) are subcommands of a single `mrtk` executable (`mrtk run`, `mrtk post`, `mrtk convert`, `mrtk relay`, …), and the legacy binaries are no longer built. Use the unified form in new code, scripts, documentation, and configuration. `./build/mrtk --help` lists the subcommands and what each is for, `./build/mrtk <sub> --help` the options of one.
 
 ---
 
@@ -220,9 +187,7 @@ Read that file when touching any of these areas, and consult it before commit wh
 
 ### 7.6 BLAS/LAPACK LP64 ABI
 
-MRTKLIB requires an **LP64** BLAS/LAPACK provider (32-bit integer interface). On CMake ≥ 3.22, `CMakeLists.txt` sets `BLA_SIZEOF_INTEGER=4` as a request to `FindBLAS.cmake` and rejects an explicit `=8` override with `FATAL_ERROR`.
-
-This is a *hint*, not enforcement: `FindBLAS.cmake` uses `BLA_SIZEOF_INTEGER` to pick between library-name candidates (e.g. `openblas` vs `openblas64`), but does not verify the resolved library's ABI. On platforms where the ILP64 build is shipped under the LP64 filename (NixOS being one), an ILP64 library can still be linked silently. Crashes in `utest_t_matrix` or any LAPACK call are the canonical symptom; the remediation is to pass an explicit LP64 provider via `CMAKE_PREFIX_PATH` or `BLAS_LIBRARIES`.
+MRTKLIB requires an **LP64** BLAS/LAPACK provider (32-bit integer interface). `CMakeLists.txt` requests one with `BLA_SIZEOF_INTEGER=4`, which is a *hint* to `FindBLAS.cmake` and not a check of the library it resolves: an ILP64 library can still be linked silently. A crash in `utest_t_matrix` or in any LAPACK call is the symptom; the cause and the remedy are in [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) P-02.
 
 Documentation and code comments should use *requests* / *hint* wording rather than *enforces* / *forces*.
 
@@ -353,27 +318,20 @@ For a change that touches documentation only, the first item is replaced by: the
 
 - `.claude/skills/` — slash commands. A skill says what to do and why, and fixes the output format.
 - `.claude/agents/` — subagents with one job each (§9.3): `algorithm-safety`, `test-summarizer`, `upstream-classifier`. They read and report; none of them edits.
-- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge, the destructive git operations of §3 and the `gh` commands an edit does not take back (a release created, edited or given a file, an issue or pull request closed, a project item edited), and says why. Where a checkout has a local list of terms that stay out of public text (`.claude/private-terms.local`, ignored by git), it also stops a commit, a push or a `gh` command whose text matches one, or whose text it cannot read in full. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive, for uncommitted work the user agrees to discard, or for a `gh` command the user has agreed to. These stay refused: the operations that rewrite history or delete untracked files, deleting a release, deleting or replacing one of its files, and setting the label `gate-change`.
+- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge, the destructive git operations of §3 and the `gh` commands an edit does not take back, and says why. Where a checkout has a local list of terms that stay out of public text, it also stops a commit, a push or a `gh` command whose text matches one, or whose text it cannot read in full. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive, for uncommitted work the user agrees to discard, or for a `gh` command the user has agreed to. These stay refused: the operations that rewrite history or delete untracked files, deleting a release, deleting or replacing one of its files, and setting the label `gate-change`. `CONTRIBUTING.md` ("Working with Claude Code") names the commands one by one.
 - `.claude/settings.json` — the hook wiring and the permission rules everyone shares. Personal rules go to `.claude/settings.local.json`, which is not committed.
 
 These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes. A rule they cite is a P-number of [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) or a section of this file.
 
+Each skill says what it does at the top of its file (`.claude/skills/<name>/SKILL.md`). The five below act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything:
+
 | Skill | What it does |
 |-------|--------------|
-| `/test` | Build and run the full suite under the host lock, report failures |
-| `/review` | Review the staged diff: the `algorithm-safety` agent, then the checks that are not about math |
-| `/upstream-diff <library>` | Compare with an upstream library and classify the differences ([`docs/dev/upstream-map.md`](docs/dev/upstream-map.md)) |
-| `/docgen <file>` | Doxygen comments for undocumented public functions |
-| `/pre-pr` | Self-review of a finished branch: the checks reviewers have had to ask for afterwards |
 | `/pr-open` | Draft a pull request to `develop` (title, body, labels, milestone), show it, create it after approval |
 | `/review-reply <url>` | Read every review thread, judge and fix the findings, draft the replies; commit, push and post after approval |
 | `/post-merge <N>` | After the maintainer merged: update `develop`, list what can be removed, bring the tracker up to date |
-| `/milestone-status [version]` | Where a version stands: left to do, done and waiting for the release, open pull requests, CHANGELOG entries missing |
 | `/handoff` | A document from which another session or host can continue the work |
 | `/release <version>` | The four stages of §8 with the checks around them |
-| `/byte-compare [base]` | Outputs byte-identical to a base revision on the deterministic build: the evidence for "no positioning change" |
-
-`/pr-open`, `/review-reply`, `/post-merge`, `/handoff` and `/release` act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
 
 ### Communication
 

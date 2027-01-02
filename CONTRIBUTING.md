@@ -132,6 +132,8 @@ waits for a run already in progress:
 scripts/tools/run_exclusive.sh ctest --test-dir build --output-on-failure -j16
 ```
 
+The real-time replay tests (label `realtime`) run concurrently, each with its own console port (52003–52027, host-wide) and working directory, and pace against the wall clock. On an oversubscribed host they drop epochs and fail without a defect: measured on an 8-core Mac, `-j16` passes and `-j24` makes `rtkrcv_rt` drop epochs. Size `-j` for another host by measurement, not by rule. Load from outside the run counts as well: eight busy cores next to a single replay move a marginal ambiguity decision (`rtkrcv_rt_clas_sf1gap` fixes again about 150 s later after 16:40:49; its gate is not affected). The same applies to a benchmark run (`scripts/benchmark/run_benchmark.py`): start it through the wrapper, not next to a test run.
+
 A new `git worktree` has no Python environment for the test scripts.
 `scripts/tools/setup_worktree.sh` creates it, configures `build/` with it and
 checks the pinned formatter versions.
