@@ -323,7 +323,6 @@ static void update_rtcm(gtime_t time) {
 }
 /* update QZSS L6E MADOCA-PPP corrections ------------------------------------*/
 static void update_qzssl6e(gtime_t time) {
-    static int init_flg = 1;
     char path[1024], tstr[32];
     int i;
 
@@ -345,9 +344,8 @@ static void update_qzssl6e(gtime_t time) {
         return;
     }
 
-    if (init_flg) {
-        init_mcssr(time);
-        init_flg = 0;
+    if (l6e->mcssr.gt.time == 0) { /* first epoch of the session (readpreceph() cleared the decoder) */
+        init_mcssr(l6e, time);
     }
 
     while (timediff(l6e->time, time) < 1E-3) {

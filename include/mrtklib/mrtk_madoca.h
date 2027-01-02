@@ -43,40 +43,34 @@ extern "C" {
  *===========================================================================*/
 
 /**
- * @brief Set MADOCA-PPP CSSR channel index for multi-L6E.
- * @param[in] ch  Channel index (0 or 1)
- */
-void set_mcssr_ch(int ch);
-
-/**
- * @brief Get current MADOCA-PPP CSSR channel index.
- * @return Current channel index
- */
-int get_mcssr_ch(void);
-
-/**
- * @brief Set the receiver time tag of the next L6E frame (current channel).
+ * @brief Set the receiver time tag of the next L6E frame.
  *
  * With a tag, decode_qzss_l6emsg() discards a message whose frames do not
  * follow each other by 1 s (a frame lost inside the message). The tag is
  * consumed by the next frame; without one (L6E streams, files) frames are
  * assembled as before.
  *
- * @param[in] tag  Receiver time of the frame (s, any continuous time scale; 0: none)
+ * @param[in,out] rtcm  RTCM control struct
+ * @param[in]     tag   Receiver time of the frame (s, any continuous time scale; 0: none)
  */
-void set_mcssr_ftag(double tag);
+void set_mcssr_ftag(rtcm_t* rtcm, double tag);
 
 /**
- * @brief Initialize MADOCA-PPP CSSR control struct for current channel.
- * @param[in] gt  GPST for week number determination
+ * @brief Clear the MADOCA-PPP CSSR decoder state of a stream and set its week reference.
+ *
+ * The state is part of rtcm_t: streams and files with their own rtcm_t decode
+ * independently. init_rtcm() clears it as well, without a time.
+ *
+ * @param[in,out] rtcm  RTCM control struct
+ * @param[in]     gt    GPST for week number determination (0: wall clock at the first message)
  */
-void init_mcssr(const gtime_t gt);
+void init_mcssr(rtcm_t* rtcm, const gtime_t gt);
 
 /**
  * @brief Decode QZSS L6E message and convert to RTCM SSR.
  * @param[in,out] rtcm  RTCM control struct
  * @return Status (-1: error, 0: no message, 10: input SSR messages)
- * @note Before calling this function, call init_mcssr().
+ * @note Call init_mcssr() first, or the GPS week comes from the wall clock.
  */
 int decode_qzss_l6emsg(rtcm_t* rtcm);
 
@@ -85,7 +79,7 @@ int decode_qzss_l6emsg(rtcm_t* rtcm);
  * @param[in,out] rtcm  RTCM control struct
  * @param[in]     data  L6E 1-byte data
  * @return Status (-1: error, 0: no message, 10: input CSSR messages)
- * @note Before calling this function, call init_mcssr().
+ * @note Call init_mcssr() first, or the GPS week comes from the wall clock.
  */
 int input_qzssl6e(rtcm_t* rtcm, const uint8_t data);
 

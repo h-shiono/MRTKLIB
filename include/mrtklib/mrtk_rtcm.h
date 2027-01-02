@@ -44,6 +44,42 @@ extern "C" {
  * RTCM Types
  *===========================================================================*/
 
+#define MCSSR_BYTELEN 1060   /* MADOCA-PPP message 5 frames byte length */
+#define MCSSR_MAX_SYS 16     /* GNSS ID (IS-QZSS-MDC Table 4.2.2-7) w/o SBS */
+#define MCSSR_MAX_SIGMASK 16 /* signal mask (IS-QZSS-MDC Table 4.2.2-9) */
+
+/**
+ * @brief MADOCA-PPP L6E Compact SSR decoder state of one stream.
+ *
+ * Part of rtcm_t, so that each stream or file decodes on its own (#359).
+ * Set up by init_rtcm() and init_mcssr(); internal to mrtk_madoca.c.
+ */
+typedef struct {
+    gtime_t gt;                                    /* current Epoch Time 1s */
+    int mgfid;                                     /* current Msg. Gen. Facility ID */
+    int prn;                                       /* current Msg. PRN */
+    int prn_chk_cnt;                               /* check counter for PRN auto selection */
+    uint8_t buff[MCSSR_BYTELEN];                   /* Compact-SSR Message */
+    int ibuff;                                     /* indicate the end of buff */
+    int satlist[MAXSAT];                           /* 0 : invalid, 1... : satno(G01...) */
+    int gidlist[MAXSAT];                           /* GNSS ID */
+    int cellmask[MAXSAT];                          /* Cellmask */
+    int ncell[MAXSAT];                             /* No. of cellmask flags */
+    int siglist[MCSSR_MAX_SYS][MCSSR_MAX_SIGMASK]; /* 0:Terminate,1...:CODE_xxx */
+    int siglist_bd3[MCSSR_MAX_SIGMASK];            /* GNSS ID 3 signal list read by the BDS-3 table */
+    int nsat[MCSSR_MAX_SYS];                       /* No. of sat */
+    int nsig[MCSSR_MAX_SYS];                       /* No. of signal */
+    int ns;                                        /* total No. of */
+    int maxframe;                                  /* set framelen[first subtype] */
+    int frame;                                     /* frame counter */
+    int tow0;                                      /* for Hourly Epoch Time 1s (-1: no mask decoded) */
+    int ep0;                                       /* for Hourly Epoch Time 1s regresses check */
+    int iod;                                       /* IOD SSR */
+    double ftag;                                   /* receiver time tag of the input frame (s, 0: none) */
+    double ftag_last;                              /* receiver time tag of the last accepted frame */
+    int skip;                                      /* frames skipped until the next subframe indicator */
+} mcssr_t;
+
 /**
  * @brief RTCM control struct type.
  */
@@ -78,6 +114,7 @@ typedef struct {                            /* RTCM control struct type */
     uint32_t nmsg3[400];                    /* message count of RTCM 3 (1-299:1001-1299,300-329:4070-4099,0:ohter) */
     char opt[256];                          /* RTCM dependent options */
     lclblock_t* lclblk;                     /* iono/trop corrections; lazily allocated (RTCM3 msgs 2001-2016) */
+    mcssr_t mcssr;                          /* MADOCA-PPP L6E decoder state */
 } rtcm_t;
 
 /*============================================================================

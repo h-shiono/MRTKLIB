@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "mrtklib/mrtk_bits.h"
+#include "mrtklib/mrtk_madoca.h"
 #include "mrtklib/mrtk_trace.h"
 
 /*--- forward declarations for legacy functions resolved at link time -------*/
@@ -81,6 +82,8 @@ int init_rtcm(rtcm_t* rtcm) {
     for (i = 0; i < 400; i++) {
         rtcm->nmsg3[i] = 0;
     }
+
+    init_mcssr(rtcm, time0); /* MADOCA-PPP L6E decoder state (#359) */
 
     rtcm->obs.data = NULL;
     rtcm->nav.eph = NULL;

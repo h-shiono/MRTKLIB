@@ -31,8 +31,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         abort();
     }
     rtcm->time = fuzz_time();
-    set_mcssr_ch(0);
-    init_mcssr(fuzz_time());
+    init_mcssr(rtcm, fuzz_time());
     for (size_t i = 0; i < size; i++) {
         input_qzssl6e(rtcm, data[i]);
     }

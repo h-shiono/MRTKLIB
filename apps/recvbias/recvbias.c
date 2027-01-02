@@ -336,7 +336,7 @@ static void update_qzssl6e(const char* file, nav_t* nav, gtime_t gt) {
     }
 
     if (init_flg) {
-        init_mcssr(gt);
+        init_mcssr(rtcm, gt);
         init_flg = 0;
     }
 

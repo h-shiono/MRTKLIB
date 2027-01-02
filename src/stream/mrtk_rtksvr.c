@@ -358,6 +358,26 @@ extern int rtksvr_ssr_applicable(const rtksvr_t* svr, int index, int ret) {
     }
     return !(ret == 10 && svr->format[index] == STRFMT_L6E);
 }
+/* report MADOCA-PPP SSR arriving in more than one stream ----------------------
+ * Each stream decodes on its own and all are applied, so a satellite has the
+ * correction that came last, which may alternate between generation facilities.
+ * Reported once per server start. tow0 is set with the first mask of a stream.
+ *-----------------------------------------------------------------------------*/
+static void check_mcssr_multi(rtksvr_t* svr, int index) {
+    int i;
+
+    if (svr->mcssr_multi || svr->rtcm[index].mcssr.tow0 < 0) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (i != index && svr->rtcm[i].mcssr.tow0 >= 0) {
+            svr->mcssr_multi = 1;
+            tracet(NULL, 2, "MADOCA-PPP SSR in streams %d (prn=%d) and %d (prn=%d): the later one is used\n", i + 1,
+                   svr->rtcm[i].mcssr.prn, index + 1, svr->rtcm[index].mcssr.prn);
+            return;
+        }
+    }
+}
 /* update rtk server struct --------------------------------------------------*/
 static void update_svr(rtksvr_t* svr, int ret, obs_t* obs, nav_t* nav, int ephsat, int ephset, sbsmsg_t* sbsmsg,
                        int index, int iobs) {
@@ -376,7 +396,10 @@ static void update_svr(rtksvr_t* svr, int ret, obs_t* obs, nav_t* nav, int ephsa
     } else if (ret == 7) { /* dgps correction */
         svr->nmsg[index][5]++;
     } else if (ret == 10 || ret == 15) { /* ssr message / MADOCA L6E SSR (raw SBF/UBX) */
-        if (rtksvr_ssr_applicable(svr, index, ret)) update_ssr(svr, index);
+        if (rtksvr_ssr_applicable(svr, index, ret)) {
+            check_mcssr_multi(svr, index);
+            update_ssr(svr, index);
+        }
     } else if (ret == 17) { /* QZNMA L6 frame (UBX/SBF): no consumer until CMA (#353) */
         svr->nmsg[index][8]++;
     } else if (ret == 11) { /* stat message */
@@ -414,7 +437,6 @@ static int decoderaw(rtksvr_t* svr, int index) {
     nav_t* nav = {0};
     sbsmsg_t* sbsmsg = NULL;
     int i, ret = 0, ephsat = 0, ephset = 0, fobs = 0;
-    static int init_flg = 1;
     static char buff[3][4096];
     static int nbyte[3] = {0};
 
@@ -422,9 +444,14 @@ static int decoderaw(rtksvr_t* svr, int index) {
 
     rtksvrlock(svr);
 
-    if (init_flg && svr->rtcm[0].time.time != 0) {
-        init_mcssr(svr->rtcm[0].time);
-        init_flg = 0;
+    /* one week reference for the MADOCA-PPP L6E decoders of all streams: the
+     * time of a correction stream alone may be the wall clock (file input
+     * without time tags) */
+    if (!svr->mcssr_init && svr->rtcm[0].time.time != 0) {
+        for (i = 0; i < 3; i++) {
+            init_mcssr(svr->rtcm + i, svr->rtcm[0].time);
+        }
+        svr->mcssr_init = 1;
     }
 
     for (i = 0; i < svr->nb[index]; i++) {
@@ -1360,6 +1387,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
     svr->navsel = navsel;
     svr->nsbs = 0;
     svr->nsol = 0;
+    svr->mcssr_init = svr->mcssr_multi = 0;
     rtkfree(&svr->rtk);
     rtkinit(&svr->rtk, prcopt);
 

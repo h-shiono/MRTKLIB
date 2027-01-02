@@ -97,6 +97,8 @@ typedef struct {                      /* RTK server type */
     has_t* has;                       /* Galileo HAS decoder context (NULL if unused) */
     b2b_t* b2b;                       /* BeiDou PPP-B2b decoder context (NULL if unused) */
     mdcl6d_t* mdciono;                /* MADOCA-PPP L6D iono decoder contexts (MIONO_MAX_PRN, NULL if unused) */
+    int mcssr_init;                   /* MADOCA-PPP L6E decoders of rtcm[] have their week reference (0:no,1:yes) */
+    int mcssr_multi;                  /* MADOCA-PPP SSR from more than one stream reported (0:no,1:yes) */
 } rtksvr_t;
 
 /*============================================================================

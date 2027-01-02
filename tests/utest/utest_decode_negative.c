@@ -239,8 +239,7 @@ static int feed_l6e(const uint8_t* d, size_t n) {
         exit(1);
     }
     rtcm->time = t0();
-    set_mcssr_ch(0);
-    init_mcssr(t0());
+    init_mcssr(rtcm, t0());
     for (size_t i = 0; i < n; i++) {
         if (input_qzssl6e(rtcm, d[i]) == 10) {
             ndec++;

@@ -206,7 +206,7 @@ static int feed(const uint8_t* buf, long len, int format, feed_t* r) {
     }
     init_raw(raw, format);
     init_rtcm(rtcm);
-    init_mcssr(gpst2time(2446, 0.0)); /* MADOCA decoder state is global: a fresh one per stream */
+    init_mcssr(rtcm, gpst2time(2446, 0.0));
     for (i = 0; i < len; i++) {
         ret = format == STRFMT_DGS ? input_dgs(raw, rtcm, buf[i]) : input_ubx(raw, rtcm, buf[i]);
         if (ret >= 10 && ret <= 17) r->n[ret]++;
@@ -264,8 +264,11 @@ static void test_input_rewrapped(void) {
     CHECK(nu > 0 && feed(ubx, nu, STRFMT_UBX, &ru), "feed l6route_ubx_l6e.ubx");
     CHECK(nd > 0 && feed(dgs, nd, STRFMT_DGS, &rd), "feed l6route_dgs_l6e.dgs");
     /* the stray sync sequence, the corrupted frame and the two frames with
-     * an unconfirmed time deliver nothing: 30 frames, as in the UBX original */
-    CHECK(rd.nframe == 30 && ru.nframe == 30 && rd.nerr == 0, "30 frames delivered");
+     * an unconfirmed time deliver nothing: 30 frames, as in the UBX original.
+     * The one error is the first L6E frame, which continues a message that
+     * started before the slice */
+    CHECK(rd.nframe == 30 && ru.nframe == 30, "30 frames delivered");
+    CHECK(rd.nerr == 1 && ru.nerr == 1, "only the message cut by the start of the slice is rejected");
     CHECK(rd.n[15] > 0 && rd.n[15] == ru.n[15], "MADOCA-PPP SSR decoded as through input_ubx()");
     CHECK(rd.n[17] > 0 && rd.n[17] == ru.n[17], "QZNMA frames as through input_ubx()");
     CHECK(rd.n[10] == 0 && rd.n[16] == 0, "no L6E frame routed as CLAS or iono");
