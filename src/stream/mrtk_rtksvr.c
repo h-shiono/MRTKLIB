@@ -57,6 +57,8 @@
 /* Forward declarations for functions in rtklib (resolved at link time) */
 extern void timeset(gtime_t t);
 
+#define HALFWEEK 302400.0 /* half a GPS week (s) */
+
 #define MIN_INT_RESET 30000 /* mininum interval of reset command (ms) */
 
 /* write solution header to output stream ------------------------------------*/
@@ -431,6 +433,48 @@ static gtime_t rover_time(const rtksvr_t* svr) {
 static int l6_container(int format) {
     return format == STRFMT_UBX || format == STRFMT_SEPT || format == STRFMT_DGS || format == STRFMT_QGC;
 }
+/* GPS week of the MADOCA-PPP decoders -------------------------------------------
+ * L6E and L6D give the time of week only. The decoders of all streams take the
+ * week from the rover: a correction stream may have no time of its own (L6E
+ * format, UBX). Before the first observation that is the start time, which is
+ * the wall clock for a network or serial input. A decoder further than half a
+ * week from the rover, where it cannot recover by itself, is moved to the rover
+ * time (archived data over TCP, a receiver host without a valid clock). An RTCM3
+ * rover has no week either: there the start time decides (mrtk run -rst).
+ *-----------------------------------------------------------------------------*/
+static void set_madoca_week(rtksvr_t* svr) {
+    gtime_t t = rover_time(svr);
+    mdcl6d_t* mdc;
+    int i, j;
+
+    if (t.time == 0) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (!svr->mcssr_init) {
+            init_mcssr(svr->rtcm + i, t);
+        } else if (fabs(timediff(t, svr->rtcm[i].mcssr.gt)) > HALFWEEK) {
+            tracet(NULL, 3, "MADOCA-PPP L6E week from the rover time: stream=%d %s\n", i + 1, time_str(t, 0));
+            svr->rtcm[i].mcssr.gt = t;
+        }
+    }
+    svr->mcssr_init = 1;
+
+    for (i = 0; svr->mdciono && i < 3 * MIONO_MAX_PRN; i++) {
+        mdc = svr->mdciono + i;
+        if (mdc->time.time == 0) {
+            init_miono(mdc, t);
+            mdc->time = t;
+            strncpy(mdc->opt, svr->rtk.opt.pppopt, sizeof(mdc->opt) - 1);
+            mdc->opt[sizeof(mdc->opt) - 1] = '\0'; /* guarantee NUL termination */
+        }
+        for (j = 0; j < MIONO_MAX_PRN; j++) {
+            if (fabs(timediff(t, mdc->st[j].gt)) > HALFWEEK) {
+                mdc->st[j].gt = t;
+            }
+        }
+    }
+}
 /* decode receiver raw/rtcm data ---------------------------------------------*/
 static int decoderaw(rtksvr_t* svr, int index) {
     obs_t* obs = {0};
@@ -444,15 +488,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
 
     rtksvrlock(svr);
 
-    /* one week reference for the MADOCA-PPP L6E decoders of all streams: the
-     * time of a correction stream alone may be the wall clock (file input
-     * without time tags) */
-    if (!svr->mcssr_init && svr->rtcm[0].time.time != 0) {
-        for (i = 0; i < 3; i++) {
-            init_mcssr(svr->rtcm + i, svr->rtcm[0].time);
-        }
-        svr->mcssr_init = 1;
-    }
+    set_madoca_week(svr);
 
     for (i = 0; i < svr->nb[index]; i++) {
         /* input rtcm/receiver raw data from stream */
@@ -638,23 +674,7 @@ static int decoderaw(rtksvr_t* svr, int index) {
             int j = info ? info->iono_slot : -1;
             if (j >= 0) {
                 int k, a, s;
-                /* lazily anchor the GPST week from the freshest stream time so a
-                 * recorded-stream replay decodes in the correct week (live RT
-                 * falls back to wall-clock in adjweek() otherwise). */
-                if (svr->mdciono[0].time.time == 0) {
-                    gtime_t t = svr->raw[index].time.time ? svr->raw[index].time : svr->raw[0].time;
-                    if (t.time) {
-                        int m;
-                        for (m = 0; m < 3 * MIONO_MAX_PRN; m++) {
-                            init_miono(svr->mdciono + m, t);
-                            svr->mdciono[m].time = t;
-                            svr->mdciono[m].nbyte = 0;
-                            svr->mdciono[m].re.rvalid = 0;
-                            strncpy(svr->mdciono[m].opt, svr->rtk.opt.pppopt, sizeof(svr->mdciono[m].opt) - 1);
-                            svr->mdciono[m].opt[sizeof(svr->mdciono[m].opt) - 1] = '\0'; /* guarantee NUL termination */
-                        }
-                    }
-                }
+                set_madoca_week(svr);            /* the rover time may have moved since the start of the buffer */
                 if (svr->mdciono[0].time.time) { /* feed only once the week is anchored */
                     mdcl6d_t* mdc = svr->mdciono + index * MIONO_MAX_PRN + j;
                     mdc->ftag = svr->raw[index].l6tag;
@@ -1536,8 +1556,8 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
 
     /* free any iono state left over from a previous run so an in-process restart
      * (the rtkrcv shell can `load` a new config and `restart` in the same
-     * process) starts clean: (1) a fresh mdciono re-anchors the GPST week in
-     * decoderaw() instead of reusing the stale mdciono[0].time, and (2) a stale
+     * process) starts clean: (1) a fresh mdciono has no part of a message and
+     * no time of the previous run, and (2) a stale
      * nav.pppiono is not left non-NULL — miono_get_corr() consumes it on every
      * PPP epoch (mrtk_rtkpos.c) regardless of correction source — when
      * restarting into a non-PPP-AR/IONO mode (PR #235 review). */
@@ -1552,8 +1572,8 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
      * PPP-AR/IONO (correction = qzs-madoca, ionosphere = est-stec,
      * iono_correction = on). The contexts, one per stream and PRN, decode L6D
      * PRN 200/201 iono into nav.pppiono, mirroring update_qzssl6d() in
-     * mrtk_postpos.c. The GPST week anchor (init_miono) is set lazily from the first observation time in
-     * decoderaw(), the same pattern CLAS uses for week_ref. */
+     * mrtk_postpos.c. decoderaw() sets them up with the week of the rover
+     * (set_madoca_week()). */
     if (prcopt->correction == CORR_QZS_MADOCA && prcopt->ionocorr && prcopt->ionoopt == IONOOPT_EST && !svr->mdciono) {
         svr->mdciono = (mdcl6d_t*)calloc(3 * MIONO_MAX_PRN, sizeof(mdcl6d_t));
         if (svr->mdciono && !svr->nav.pppiono) {

@@ -14,9 +14,13 @@
  *   (4) the RTK server with the same L6E stream in two inputs decodes both as
  *       one input alone, and a restart begins with empty decoders
  *   (5) the same for L6D, with the region delivered to nav.pppiono
+ *   (6) the server starts at the wall clock (files without time tags), not at
+ *       the time of the data: L6E and L6D get the GPS week of the rover, also
+ *       L6D from a UBX receiver, whose L6 messages have no week
  *
  * Explicit CHECK macro (not assert) so it is robust under -DNDEBUG.
  *-----------------------------------------------------------------------------*/
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +29,7 @@
 
 #define FILE_L6E "l6route_g5.sbf"
 #define FILE_L6D "l6route_iono.sbf"
+#define FILE_L6D_UBX "l6route_ubx_iono.ubx"
 #define WEEK_OFS 10 /* week reference of the second decoder relative to the first */
 
 static int fails = 0;
@@ -230,12 +235,12 @@ static void test_init(const uint8_t* l6e, long nl6e, const uint8_t* l6d, long nl
     dec_free(&clean);
 }
 
-/* run the server on an SBF file in the inputs of mask (bit i: input i) until it
- * is read to the end and the L6E decoders are set up */
-static int run_server(rtksvr_t* svr, const char* file, long len, int mask) {
+/* run the server on an SBF file in the inputs of mask (bit i: input i), and on a
+ * UBX file in the last input unless ubx is NULL, until they are read to the end and the L6E decoders are set up */
+static int run_server(rtksvr_t* svr, const char* file, long len, int mask, const char* ubx, long nubx) {
     int strs[8] = {0}, formats[3] = {STRFMT_SEPT, STRFMT_SEPT, STRFMT_SEPT}, i, k, done = 0;
     uint64_t inb;
-    char none[] = "", path[256], errmsg[MAXSTRPATH + 64] = "";
+    char none[] = "", path[256], path_ubx[256], errmsg[MAXSTRPATH + 64] = "";
     char *paths[8], *cmds[3] = {none, none, none}, *opts[3] = {none, none, none};
     double pos[3] = {0};
     solopt_t solopt[2] = {solopt_default, solopt_default};
@@ -253,6 +258,13 @@ static int run_server(rtksvr_t* svr, const char* file, long len, int mask) {
             paths[i] = path;
         }
     }
+    if (ubx) {
+        snprintf(path_ubx, sizeof(path_ubx), "%s", ubx);
+        strs[2] = STR_FILE;
+        paths[2] = path_ubx;
+        formats[2] = STRFMT_UBX;
+        mask |= 4;
+    }
     /* 4096 bytes (the minimum) a cycle and input: the inputs alternate within a message */
     if (!rtksvrstart(svr, 1, 4096, strs, paths, formats, 0, cmds, cmds, opts, 0, 0, pos, &opt, solopt, NULL, rst,
                      errmsg)) {
@@ -266,7 +278,7 @@ static int run_server(rtksvr_t* svr, const char* file, long len, int mask) {
         for (i = 0; i < 3; i++) {
             if (!(mask & (1 << i))) continue;
             strsum(svr->stream + i, &inb, NULL, NULL, NULL);
-            done = done && inb >= (uint64_t)len;
+            done = done && inb >= (uint64_t)(ubx && i == 2 ? nubx : len);
         }
         if (!done) sleepms(5);
     }
@@ -274,14 +286,16 @@ static int run_server(rtksvr_t* svr, const char* file, long len, int mask) {
     return done;
 }
 
-static void test_server(const char* file, long len, int l6d) {
+static int in_week(gtime_t t, gtime_t ref) { return fabs(timediff(t, ref)) < 302400.0; }
+
+static void test_server(const char* file, long len, int l6d, gtime_t tdata) {
     rtksvr_t* svr = rtksvrnew(); /* ~51 MB: heap only */
     mcssr_t* mc = (mcssr_t*)malloc(sizeof(mcssr_t));
     miono_t* mi = (miono_t*)malloc(sizeof(miono_t));
     const mdcl6d_t *m0, *m2;
     char msg[128];
     uint32_t n;
-    int i, rid, nr = 0;
+    int i, rid, nr = 0, nc = 0, nw = 0;
 
     if (!svr || !mc || !mi) {
         CHECK(0, "(4) allocation");
@@ -292,14 +306,14 @@ static void test_server(const char* file, long len, int l6d) {
         return;
     }
     snprintf(msg, sizeof(msg), "%s: server with one input", file);
-    CHECK(run_server(svr, file, len, 1), msg);
+    CHECK(run_server(svr, file, len, 1, NULL, 0), msg);
     n = svr->nmsg[0][7];
     *mc = svr->rtcm[0].mcssr;
     *mi = svr->mdciono ? svr->mdciono[0].st[0] : (miono_t){{0}};
     CHECK(!svr->mcssr_multi, "one input: not reported as several L6E streams");
 
     snprintf(msg, sizeof(msg), "%s: server with two inputs", file);
-    CHECK(run_server(svr, file, len, 1 | 4), msg);
+    CHECK(run_server(svr, file, len, 1 | 4, NULL, 0), msg);
 
     if (!l6d) {
         CHECK(n > 0 && svr->nmsg[0][7] == n && svr->nmsg[2][7] == n, "(4) server: L6E messages per input as alone");
@@ -307,9 +321,18 @@ static void test_server(const char* file, long len, int l6d) {
               "(4) server: satellite mask per input as alone");
         CHECK(same_ssr(svr->rtcm[0].ssr, svr->rtcm[2].ssr, 0.0), "(4) server: same corrections from both inputs");
         CHECK(svr->mcssr_multi, "(4) server: L6E in two inputs reported");
+        for (i = 0; i < MAXSAT; i++) {
+            if (svr->rtcm[2].ssr[i].t0[1].time == 0) continue;
+            nc++;
+            nw += in_week(svr->rtcm[2].ssr[i].t0[1], tdata);
+        }
+        CHECK(in_week(svr->rtcm[0].mcssr.gt, tdata) && in_week(svr->rtcm[2].mcssr.gt, tdata),
+              "(6) server L6E: week of the rover in both decoders");
+        CHECK(nc > 0 && nw == nc, "(6) server L6E: clock corrections in the week of the rover");
+        printf("  (6) server L6E: %d of %d clock corrections in the week of the rover\n", nw, nc);
         printf("  (4) server L6E: %u messages alone, %u and %u with two inputs\n", n, svr->nmsg[0][7], svr->nmsg[2][7]);
 
-        CHECK(run_server(svr, file, len, 0), "(4) restart without input");
+        CHECK(run_server(svr, file, len, 0, NULL, 0), "(4) restart without input");
         for (i = 0; i < 3; i++) {
             CHECK(svr->rtcm[i].mcssr.prn == -1 && svr->rtcm[i].mcssr.tow0 == -1 && svr->rtcm[i].mcssr.ns == 0,
                   "(4) restart: empty L6E decoders");
@@ -325,6 +348,20 @@ static void test_server(const char* file, long len, int l6d) {
               "(5) server: L6D state per input as alone");
         for (rid = 0; rid < MIONO_MAX_RID; rid++) nr += svr->nav.pppiono->re[rid] != NULL;
         CHECK(nr > 0 && svr->nav.pppiono->re[m2->rid], "(5) server: region delivered to nav.pppiono");
+        CHECK(in_week(m0->st[0].gt, tdata) && in_week(m2->st[0].gt, tdata),
+              "(6) server L6D: week of the rover in both decoders");
+        for (rid = 0; rid < MIONO_MAX_RID; rid++) {
+            const miono_region_t* re = svr->nav.pppiono->re[rid];
+            if (!re) continue;
+            for (i = 0; i < MIONO_MAX_ANUM * MAXSAT; i++) {
+                gtime_t t0 = re->area[i / MAXSAT].sat[i % MAXSAT].t0;
+                if (t0.time == 0) continue;
+                nc++;
+                nw += in_week(t0, tdata);
+            }
+        }
+        CHECK(nc > 0 && nw == nc, "(6) server L6D: corrections of the region in the week of the rover");
+        printf("  (6) server L6D: %d of %d corrections in the week of the rover\n", nw, nc);
         printf("  (5) server L6D: %d region(s), rid %d and %d\n", nr, m0->rid, m2->rid);
     } else {
         CHECK(0, "(5) server: L6D decoders allocated");
@@ -335,22 +372,47 @@ static void test_server(const char* file, long len, int l6d) {
     free(mi);
 }
 
+/* L6D from a UBX receiver next to an SBF rover without L6D */
+static void test_server_ubx(const char* file, long len, const char* ubx, long nubx, gtime_t tdata) {
+    rtksvr_t* svr = rtksvrnew(); /* ~51 MB: heap only */
+    const miono_t* st;
+    int i, n = 0;
+
+    if (!svr) {
+        CHECK(0, "(6) allocation");
+        return;
+    }
+    CHECK(run_server(svr, file, len, 1, ubx, nubx), "(6) server with an SBF rover and UBX L6D");
+    for (i = 0; svr->mdciono && i < MIONO_MAX_PRN; i++) {
+        st = svr->mdciono[2 * MIONO_MAX_PRN + i].st + i;
+        if (st->tow0 < 0) continue;
+        n++;
+        CHECK(in_week(st->gt, tdata), "(6) server UBX L6D: week of the rover");
+    }
+    CHECK(n > 0, "(6) server UBX L6D: decoded");
+    printf("  (6) server UBX L6D: %d PRN(s) decoded\n", n);
+    rtksvrfree(svr);
+    free(svr);
+}
+
 int main(void) {
-    uint8_t *l6e, *l6d;
-    long nl6e = read_file(FILE_L6E, &l6e), nl6d = read_file(FILE_L6D, &l6d);
+    uint8_t *l6e, *l6d, *ubx;
+    long nl6e = read_file(FILE_L6E, &l6e), nl6d = read_file(FILE_L6D, &l6d), nubx = read_file(FILE_L6D_UBX, &ubx);
 
     printf("utest_madoca_ctx: MADOCA-PPP decoder state per stream (#359)\n");
 
-    CHECK(nl6e > 0 && nl6d > 0, "read the fixtures");
-    if (nl6e > 0 && nl6d > 0) {
+    CHECK(nl6e > 0 && nl6d > 0 && nubx > 0, "read the fixtures");
+    if (nl6e > 0 && nl6d > 0 && nubx > 0) {
         test_l6e(l6e, nl6e);
         test_l6d(l6d, nl6d);
         test_init(l6e, nl6e, l6d, nl6d);
-        test_server(FILE_L6E, nl6e, 0);
-        test_server(FILE_L6D, nl6d, 1);
+        test_server(FILE_L6E, nl6e, 0, first_time(l6e, nl6e, 0));
+        test_server(FILE_L6D, nl6d, 1, first_time(l6d, nl6d, 0));
+        test_server_ubx(FILE_L6E, nl6e, FILE_L6D_UBX, nubx, first_time(l6e, nl6e, 0));
     }
     free(l6e);
     free(l6d);
+    free(ubx);
 
     if (fails) {
         printf("utest_madoca_ctx: %d FAILED\n", fails);
