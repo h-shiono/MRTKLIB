@@ -466,7 +466,6 @@ static void init_mdcl6d(gtime_t time, const char* pppopt) {
 }
 /* update QZSS L6D MADOCA-PPP ionospheric corrections ------------------------*/
 static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
-    static int init_flg = 1;
     char path[1024], tstr[32];
     int i, j;
 
@@ -490,9 +489,8 @@ static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
         return;
     }
 
-    if (init_flg) {
+    if (mdcl6d[n].time.time == 0) { /* first epoch of the session */
         init_mdcl6d(time, pppopt);
-        init_flg = 0;
     }
     while (timediff(mdcl6d[n].time, time) < 1E-3) {
         strcpy(tstr, time_str(mdcl6d[n].time, 3));
@@ -1182,6 +1180,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
     for (i = 0; i < MIONO_MAX_PRN; i++) {
         qzssl6d_file[i][0] = qzssl6d_path[i][0] = '\0';
         fp_qzssl6d[i] = NULL;
+        mdcl6d[i].time.time = 0; /* set by init_mdcl6d() at the first epoch */
     }
     for (i = 0; i < CLAS_CH_NUM; i++) {
         clas_file[i][0] = clas_path[i][0] = '\0';
@@ -1395,6 +1394,16 @@ static void freepreceph(nav_t* nav, sbs_t* sbs) {
         free_rtcm(l6e);
         free(l6e);
         l6e = NULL;
+    }
+    if (fp_qzssl6e) {
+        fclose(fp_qzssl6e);
+        fp_qzssl6e = NULL;
+    }
+    for (i = 0; i < MIONO_MAX_PRN; i++) {
+        if (fp_qzssl6d[i]) {
+            fclose(fp_qzssl6d[i]);
+            fp_qzssl6d[i] = NULL;
+        }
     }
 
     /* free Galileo HAS context */
