@@ -15,6 +15,8 @@
  *   (3) no file is left open
  *   (4) the L6E file wrapped into RTCM3 type 4050: the epochs and positions of
  *       the L6E file, in the week of the observations
+ *   (5) two rovers in one call (%r, the same observations): both have the
+ *       epochs and positions of the first half hour alone
  *
  * Writes .pos files into the output directory.
  *-----------------------------------------------------------------------------*/
@@ -89,6 +91,18 @@ static int wrap_4050(const char* l6e, const char* rtcm3) {
     return n;
 }
 
+static int copy_file(const char* src, const char* dst) {
+    FILE *fi = fopen(src, "rb"), *fo = fopen(dst, "wb");
+    char buff[65536];
+    size_t n;
+    int ok = fi && fo;
+
+    while (ok && (n = fread(buff, 1, sizeof(buff), fi)) > 0) ok = fwrite(buff, 1, n, fo) == n;
+    if (fi) fclose(fi);
+    if (fo) ok = !fclose(fo) && ok;
+    return ok;
+}
+
 /* largest position difference (m) over the epochs of a (-1: other epochs) */
 static double max_diff(const epoch_t* a, int na, const epoch_t* b, int nb) {
     double dr[3], dmax = 0.0;
@@ -114,15 +128,17 @@ int main(int argc, char** argv) {
     static prcopt_t prcopt;
     static solopt_t solopt;
     static filopt_t filopt;
-    static epoch_t a[MAXEP], b[MAXEP], c[MAXEP], d[MAXEP], e[MAXEP];
+    static epoch_t a[MAXEP], b[MAXEP], c[MAXEP], d[MAXEP], e[MAXEP], f[2][MAXEP];
     const double ep0[] = {2025, 4, 1, 0, 0, 0};
     gtime_t t0 = epoch2time(ep0), t1 = timeadd(t0, 1799.0), t2 = timeadd(t0, 1800.0), t3 = timeadd(t0, 3570.0);
     static const char* name[6] = {"first_alone.pos", "second.pos",   "first_after.pos",
                                   "units.pos",       "type4050.pos", "type4050.rtcm3"};
-    static char file[6][MAXSTRPATH];
+    static const char* rov[2] = {"AAAA", "BBBB"};
+    static char file[6][MAXSTRPATH], robs[MAXSTRPATH], rpos[MAXSTRPATH], path[MAXSTRPATH];
+    char* obs;
     mrtk_ctx_t* ctx;
-    double diff, diff4050;
-    int i, na, nb, nc, nd, ne, nopen, nwrap;
+    double diff, diff4050, diffr[2];
+    int i, na, nb, nc, nd, ne, nf[2], nopen, nwrap;
 
     if (argc < 8) {
         printf("usage: utest_madoca_session outdir conf obs nav l6e l6d l6d\n");
@@ -146,6 +162,18 @@ int main(int argc, char** argv) {
     postpos(ctx, t2, t3, 30.0, 0.0, &prcopt, &solopt, &filopt, argv + 3, argc - 3, file[1], "", "");
     postpos(ctx, t0, t1, 30.0, 0.0, &prcopt, &solopt, &filopt, argv + 3, argc - 3, file[2], "", "");
     postpos(ctx, t0, t3, 30.0, 1800.0, &prcopt, &solopt, &filopt, argv + 3, argc - 3, file[3], "", "");
+    for (i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), "%s/%s.obs", argv[1], rov[i]);
+        CHECK(copy_file(argv[3], path), "copy the observations of a rover");
+        snprintf(path, sizeof(path), "%s/rover_%s.pos", argv[1], rov[i]);
+        remove(path);
+    }
+    snprintf(robs, sizeof(robs), "%s/%%r.obs", argv[1]);
+    snprintf(rpos, sizeof(rpos), "%s/rover_%%r.pos", argv[1]);
+    obs = argv[3];
+    argv[3] = robs;
+    postpos(ctx, t0, t1, 30.0, 0.0, &prcopt, &solopt, &filopt, argv + 3, argc - 3, rpos, "AAAA BBBB", "");
+    argv[3] = obs;
     nwrap = wrap_4050(argv[5], file[5]);
     argv[5] = file[5];
     postpos(ctx, t0, t1, 30.0, 0.0, &prcopt, &solopt, &filopt, argv + 3, argc - 3, file[4], "", "");
@@ -158,6 +186,13 @@ int main(int argc, char** argv) {
     nc = read_pos(file[2], c);
     nd = read_pos(file[3], d);
     ne = read_pos(file[4], e);
+    for (i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), "%s/rover_%s.pos", argv[1], rov[i]);
+        nf[i] = read_pos(path, f[i]);
+        diffr[i] = max_diff(a, na, f[i], nf[i]);
+        printf("  rover %s: %d epochs, largest difference %.4f m\n", rov[i], nf[i], diffr[i]);
+        CHECK(diffr[i] >= 0.0 && diffr[i] < MAXDIFF, "(5) each rover: epochs and positions of a run alone");
+    }
     printf("  epochs: first half %d, second half %d, first half again %d, both with tu %d\n", na, nb, nc, nd);
     CHECK(na > 50 && nb > 50, "(1) both halves have solutions");
     diff = max_diff(a, na, c, nc);
