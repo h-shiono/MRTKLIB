@@ -157,19 +157,7 @@ For long ctest runs (the full suite takes ~8 min at `-j16` on 8 cores, the RT re
 
 ### Unified `mrtk` binary
 
-Since v0.6.0 the historical separate binaries (`rtkrcv`, `rnx2rtkp`, `convbin`, `str2str`, …) are consolidated into a single `mrtk` executable with subcommands. Use the unified form in new code, scripts, documentation, and configuration:
-
-| Subcommand   | Replaces / role                                          |
-|--------------|----------------------------------------------------------|
-| `mrtk run`   | `rtkrcv` — real-time positioning pipeline                |
-| `mrtk post`  | `rnx2rtkp` — post-processing positioning                 |
-| `mrtk relay` | `str2str` — relay and split data streams                 |
-| `mrtk convert` | `convbin` — raw → RINEX conversion                    |
-| `mrtk cssr2rtcm3` | Real-time CLAS CSSR → RTCM3 MSM converter (VRS)     |
-| `mrtk l6extract` | Extract L6 frames from SBF/UBX to per-PRN files       |
-| `mrtk ssr2obs` / `ssr2osr` / `bias` / `dump` | utilities                |
-
-Run `./build/mrtk --help` for the current full list and per-subcommand help via `./build/mrtk <sub> --help`. The legacy binaries are no longer built.
+Since v0.6.0 the historical separate binaries (`rtkrcv`, `rnx2rtkp`, `convbin`, `str2str`, …) are subcommands of a single `mrtk` executable (`mrtk run`, `mrtk post`, `mrtk convert`, `mrtk relay`, …), and the legacy binaries are no longer built. Use the unified form in new code, scripts, documentation, and configuration. `./build/mrtk --help` lists the subcommands and what each is for, `./build/mrtk <sub> --help` the options of one.
 
 ---
 
