@@ -52,8 +52,6 @@ extern gtime_t timeget(void);
 
 /* constants -----------------------------------------------------------------*/
 
-#define MIONO_MAX_FRAME 40 /* dependent on Length of Correction Messages */
-
 #define MIONO_MT_COV 1 /* STEC Coverage Message Type */
 #define MIONO_MT_COR 2 /* STEC Correction Message Type */
 
@@ -70,22 +68,6 @@ extern gtime_t timeget(void);
 #define MIONO_INVALID_8BIT -128
 
 #define SQR(x) ((x) * (x))
-
-typedef struct {
-    gtime_t gt;                                   /* current Epoch Time 1s */
-    int mgfid;                                    /* current Msg. Gen. Facility ID */
-    uint8_t buff[L6_FRAME_LEN * MIONO_MAX_FRAME]; /* L6D Message */
-    int ibuff;                                    /* indicate the end of buff */
-    int maxframe;                                 /* set framelen[first subtype] */
-    int frame;                                    /* frame counter */
-    int tow0;                                     /* for Hourly Epoch Time 1s */
-    int ep0;                                      /* for Hourly Epoch Time 1s regresses check */
-    int iod;                                      /* IOD SSR */
-    double ftag_last;                             /* receiver time tag of the last accepted frame */
-    int skip;                                     /* frames skipped until the next subframe indicator */
-} miono_t;
-
-static miono_t _miono[MIONO_MAX_PRN] = {{0}};
 
 /* ---------------------------------------------------------------------------*/
 static int gnssid2sys(int gnssid) {
@@ -322,6 +304,7 @@ static int decode_miono_correction(miono_t* mi, miono_region_t* re, int i, int a
  * note   : before calling the function, init_miono()
  *-----------------------------------------------------------------------------*/
 extern int decode_qzss_l6dmsg(mdcl6d_t* mdcl6d) {
+    miono_t* mi;
     unsigned int preamb, prn, type, alert, vid, mgfid, csid, anme, si;
     l6_header_t hdr;
     const l6_prn_info_t* info;
@@ -355,13 +338,14 @@ extern int decode_qzss_l6dmsg(mdcl6d_t* mdcl6d) {
         trace(NULL, 3, "decode_qzss_l6dmsg: invalid prn=%d\n", prn);
         return -1;
     }
+    mi = mdcl6d->st + j;
 
     trace(NULL, 3,
           "decode_qzss_l6dmsg: %s,preamb=0x%08X,prn=%d,type=0x%X(vid=%d,mgfid=%d,csid=%d,anme=%d,si=%d),alert=%d\n",
-          time_str(_miono[j].gt, 3), preamb, prn, type, vid, mgfid, csid, anme, si, alert);
+          time_str(mi->gt, 3), preamb, prn, type, vid, mgfid, csid, anme, si, alert);
 
     if (preamb != L6_PREAMBLE) {
-        trace(NULL, 2, "decode_qzss_l6dmsg: %s,invalid preamb=0x%08X\n", time_str(_miono[j].gt, 3), preamb);
+        trace(NULL, 2, "decode_qzss_l6dmsg: %s,invalid preamb=0x%08X\n", time_str(mi->gt, 3), preamb);
         return -1;
     }
 
@@ -390,155 +374,154 @@ extern int decode_qzss_l6dmsg(mdcl6d_t* mdcl6d) {
      * bits of the message: discard it and wait for the next subframe
      * indicator, as in decode_qzss_l6emsg() (#363) */
     if (mdcl6d->ftag > 0.0) {
-        double dt = mdcl6d->ftag - _miono[j].ftag_last;
-        if (!si && _miono[j].ftag_last > 0.0 && (dt <= 0.0 || dt > 1.5) && !_miono[j].skip) {
+        double dt = mdcl6d->ftag - mi->ftag_last;
+        if (!si && mi->ftag_last > 0.0 && (dt <= 0.0 || dt > 1.5) && !mi->skip) {
             trace(NULL, 2, "decode_qzss_l6dmsg: %s,frame gap dt=%.3f s, message discarded prn=%d frame=%d\n",
-                  time_str(_miono[j].gt, 3), dt, prn, _miono[j].maxframe > 0 ? _miono[j].frame : 0);
-            _miono[j].maxframe = 0;
-            _miono[j].skip = 1;
+                  time_str(mi->gt, 3), dt, prn, mi->maxframe > 0 ? mi->frame : 0);
+            mi->maxframe = 0;
+            mi->skip = 1;
         }
-        _miono[j].ftag_last = mdcl6d->ftag;
+        mi->ftag_last = mdcl6d->ftag;
         mdcl6d->ftag = 0.0;
     }
     if (si == 1) {
-        _miono[j].maxframe = 0; /* Subframe Indicator : First Data */
-        _miono[j].skip = 0;
-    } else if (_miono[j].skip) {
+        mi->maxframe = 0; /* Subframe Indicator : First Data */
+        mi->skip = 0;
+    } else if (mi->skip) {
         return 0;
     }
 
     /* frame recognition */
-    if (_miono[j].maxframe <= 0) {
+    if (mi->maxframe <= 0) {
         mn = getbitu(mdcl6d->buff, i, 12); /* Message Number(note:not i++) */
 
         if (mn == MIONO_MT_COV) {
             corlen = getbitu(mdcl6d->buff, i + 54, 16); /* Length of Correction Messages */
             narea = getbitu(mdcl6d->buff, i + 70, 5);   /* No. of Area */
-            _miono[j].maxframe = (75 + narea * 45 + corlen) / L6_DATA_BITS + 1;
-            trace(NULL, 3, "decode_qzss_l6dmsg: %s,mn=%d,maxframe=%d,corlen=%d,narea=%d\n", time_str(_miono[j].gt, 3),
-                  mn, _miono[j].maxframe, corlen, narea);
-            _miono[j].frame = 0;
-            _miono[j].ibuff = 0;
+            mi->maxframe = (75 + narea * 45 + corlen) / L6_DATA_BITS + 1;
+            trace(NULL, 3, "decode_qzss_l6dmsg: %s,mn=%d,maxframe=%d,corlen=%d,narea=%d\n", time_str(mi->gt, 3), mn,
+                  mi->maxframe, corlen, narea);
+            mi->frame = 0;
+            mi->ibuff = 0;
         } else {
-            trace(NULL, 3, "decode_qzss_l6dmsg: %s,invalid mn=%d\n", time_str(_miono[j].gt, 3), mn);
+            trace(NULL, 3, "decode_qzss_l6dmsg: %s,invalid mn=%d\n", time_str(mi->gt, 3), mn);
             return 0;
         }
     }
 
     /* save data part (1695 bits) */
-    _miono[j].frame++;
-    trace(NULL, 3, "decode_qzss_l6dmsg: %s,maxframe=%d,frame=%d\n", time_str(_miono[j].gt, 3), _miono[j].maxframe,
-          _miono[j].frame);
-    switch (_miono[j].frame % 8) {
+    mi->frame++;
+    trace(NULL, 3, "decode_qzss_l6dmsg: %s,maxframe=%d,frame=%d\n", time_str(mi->gt, 3), mi->maxframe, mi->frame);
+    switch (mi->frame % 8) {
         case 1:
-            ibuff = 0 + _miono[j].frame / 8;
+            ibuff = 0 + mi->frame / 8;
             n = 8;
             mask = 0xFE;
             break;
         case 2:
-            ibuff = 211 + _miono[j].frame / 8;
+            ibuff = 211 + mi->frame / 8;
             n = 1;
             mask = 0xFC;
             break;
         case 3:
-            ibuff = 423 + _miono[j].frame / 8;
+            ibuff = 423 + mi->frame / 8;
             n = 2;
             mask = 0xF8;
             break;
         case 4:
-            ibuff = 635 + _miono[j].frame / 8;
+            ibuff = 635 + mi->frame / 8;
             n = 3;
             mask = 0xF0;
             break;
         case 5:
-            ibuff = 847 + _miono[j].frame / 8;
+            ibuff = 847 + mi->frame / 8;
             n = 4;
             mask = 0xE0;
             break;
         case 6:
-            ibuff = 1059 + _miono[j].frame / 8;
+            ibuff = 1059 + mi->frame / 8;
             n = 5;
             mask = 0xC0;
             break;
         case 7:
-            ibuff = 1271 + _miono[j].frame / 8;
+            ibuff = 1271 + mi->frame / 8;
             n = 6;
             mask = 0x80;
             break;
         default:
-            ibuff = 1483 + _miono[j].frame / 8;
+            ibuff = 1483 + mi->frame / 8;
             n = 7;
             mask = 0xFF;
             break;
     }
-    _miono[j].buff[ibuff++] |= (unsigned char)getbitu(mdcl6d->buff, i, n);
+    mi->buff[ibuff++] |= (unsigned char)getbitu(mdcl6d->buff, i, n);
     i += n;
 
     while (i < L6_HEADER_BITS + L6_DATA_BITS) {
-        _miono[j].buff[ibuff++] = (unsigned char)getbitu(mdcl6d->buff, i, 8);
+        mi->buff[ibuff++] = (unsigned char)getbitu(mdcl6d->buff, i, 8);
         i += 8;
     }
-    _miono[j].buff[ibuff - 1] &= mask;
+    mi->buff[ibuff - 1] &= mask;
 
-    if (_miono[j].frame != _miono[j].maxframe) {
+    if (mi->frame != mi->maxframe) {
         return 0; /* no message */
     }
 
     ret = 10; /* input MADOCA-PPP iono. messages */
     i = 0;
     imax = 0;
-    while (i < L6_DATA_BITS * _miono[j].maxframe) {
-        mn = getbitu(_miono[j].buff, i, 12);
+    while (i < L6_DATA_BITS * mi->maxframe) {
+        mn = getbitu(mi->buff, i, 12);
         i += 12; /* Message Number */
         i += 4;  /* Message Sub Type ID(skip) */
         if (mn == MIONO_MT_COV) {
-            if (_miono[j].mgfid != (int)mgfid) {
-                trace(NULL, 2, "decode_qzss_l6dmsg: %s,mgfid switched %d -> %d\n", time_str(_miono[j].gt, 3),
-                      _miono[j].mgfid, mgfid);
-                _miono[j].mgfid = mgfid;
+            if (mi->mgfid != (int)mgfid) {
+                trace(NULL, 2, "decode_qzss_l6dmsg: %s,mgfid switched %d -> %d\n", time_str(mi->gt, 3), mi->mgfid,
+                      mgfid);
+                mi->mgfid = mgfid;
             }
-            corlen = getbitu(_miono[j].buff, i + 38, 16); /* Length of Correction Messages */
-            i = decode_miono_coverage(&_miono[j], &mdcl6d->re, i, &imax, &mdcl6d->rid);
+            corlen = getbitu(mi->buff, i + 38, 16); /* Length of Correction Messages */
+            i = decode_miono_coverage(mi, &mdcl6d->re, i, &imax, &mdcl6d->rid);
             trace(NULL, 5, "decode_qzss_l6dmsg: i=%d,imax=%d,corlen=%d\n", i, imax, corlen);
         } else if (mn == MIONO_MT_COR) {
             apply = 1;
             /* Note, ref[1] 4.2.1(3) ID 0 and 2 are the same, 1 and 3 are the same. */
-            if ((_miono[j].mgfid & 0x1) != ((int)mgfid & 0x1)) {
-                trace(NULL, 2, "decode_qzss_l6dmsg: %s,mgfid mismatch %d != %d\n", time_str(_miono[j].gt, 3),
-                      _miono[j].mgfid, mgfid);
+            if ((mi->mgfid & 0x1) != ((int)mgfid & 0x1)) {
+                trace(NULL, 2, "decode_qzss_l6dmsg: %s,mgfid mismatch %d != %d\n", time_str(mi->gt, 3), mi->mgfid,
+                      mgfid);
                 apply = 0;
             }
-            i = decode_miono_correction(&_miono[j], &mdcl6d->re, i, apply);
+            i = decode_miono_correction(mi, &mdcl6d->re, i, apply);
         } else {
             trace(NULL, 2, "decode_qzss_l6dmsg: invalid mn=%d\n", mn);
             ret = 0;
             break;
         }
-        mdcl6d->time = _miono[j].gt;
+        mdcl6d->time = mi->gt;
         if (i >= imax) {
             break;
         }
     }
-    _miono[j].maxframe = 0;
-    trace(NULL, 4, "decode_qzss_l6dmsg: %s,frames=%d\n", time_str(_miono[j].gt, 3), _miono[j].frame);
+    mi->maxframe = 0;
+    trace(NULL, 4, "decode_qzss_l6dmsg: %s,frames=%d\n", time_str(mi->gt, 3), mi->frame);
     return ret;
 }
 
 /* initialize MADOCA-PPP wide area ionospheric correction control ------------
- * initialize MADOCA-PPP wide area ionospheric correction control struct
- * args   : gtime_t gt   I    GPST for week number determination
+ * clear the decoder state (per PRN) of a QZSS L6D message control struct
+ * args   : mdcl6d_t *mdcl6d IO  QZSS L6D message control struct
+ *          gtime_t gt       I   GPST for week number determination
  * return : none
+ * notes  : the other members (time, options, decoded region) are not changed
  *-----------------------------------------------------------------------------*/
-extern void init_miono(const gtime_t gt) {
+extern void init_miono(mdcl6d_t* mdcl6d, const gtime_t gt) {
     int i;
 
+    memset(mdcl6d->st, 0, sizeof(mdcl6d->st));
     for (i = 0; i < MIONO_MAX_PRN; i++) {
-        _miono[i].gt = gt;    /* for week number determination */
-        _miono[i].mgfid = -1; /* invalid value */
-        _miono[i].tow0 = -1;  /* invalid value */
-        _miono[i].frame = 0;  /* initial value */
-        _miono[i].ftag_last = 0.0;
-        _miono[i].skip = 0;
+        mdcl6d->st[i].gt = gt;    /* for week number determination */
+        mdcl6d->st[i].mgfid = -1; /* invalid value */
+        mdcl6d->st[i].tow0 = -1;  /* invalid value */
     }
 }
 

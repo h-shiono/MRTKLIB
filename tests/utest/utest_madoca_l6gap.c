@@ -107,7 +107,7 @@ static int run_l6e(const uint8_t* buf, long len, const int* drop, int tchk, int 
     init_raw(raw, STRFMT_SEPT);
     init_rtcm(rtcm);
     t = first_time(buf, len, &t0);
-    init_mcssr(t);
+    init_mcssr(rtcm, t);
 
     for (i = 0; i < len;) {
         if (!l6block(buf, len, i, &blen, &tow, &prn)) {
@@ -157,7 +157,7 @@ static int run_iono(const uint8_t* buf, long len, const int* drop, int tchk, int
     init_raw(raw, STRFMT_SEPT);
     init_rtcm(rtcm);
     t = first_time(buf, len, &t0);
-    init_miono(t);
+    init_miono(mdc, t);
     mdc->time = t;
 
     for (i = 0; i < len;) {

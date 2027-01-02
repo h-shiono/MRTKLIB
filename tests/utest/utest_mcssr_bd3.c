@@ -234,8 +234,7 @@ static void run_pass(const char* bds2list, const uint8_t* c09_codes, int nc09) {
         return;
     }
     set_bds2prn(bds2list);
-    set_mcssr_ch(0);
-    init_mcssr(gpst2time(WEEK, TOW));
+    init_mcssr(rtcm, gpst2time(WEEK, TOW));
     memcpy(before, (unsigned char*)rtcm->ssr - sizeof(ssr_t), sizeof(ssr_t)); /* what ssr[-1] overlays */
     for (n = 0; n < NFRAME; n++) {
         make_frame(rtcm, n);

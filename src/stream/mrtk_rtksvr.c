@@ -358,6 +358,26 @@ extern int rtksvr_ssr_applicable(const rtksvr_t* svr, int index, int ret) {
     }
     return !(ret == 10 && svr->format[index] == STRFMT_L6E);
 }
+/* report MADOCA-PPP SSR arriving in more than one stream ----------------------
+ * Each stream decodes on its own and all are applied, so a satellite has the
+ * correction that came last, which may alternate between generation facilities.
+ * Reported once per server start. tow0 is set with the first mask of a stream.
+ *-----------------------------------------------------------------------------*/
+static void check_mcssr_multi(rtksvr_t* svr, int index) {
+    int i;
+
+    if (svr->mcssr_multi || svr->rtcm[index].mcssr.tow0 < 0) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (i != index && svr->rtcm[i].mcssr.tow0 >= 0) {
+            svr->mcssr_multi = 1;
+            tracet(NULL, 2, "MADOCA-PPP SSR in streams %d (prn=%d) and %d (prn=%d): the later one is used\n", i + 1,
+                   svr->rtcm[i].mcssr.prn, index + 1, svr->rtcm[index].mcssr.prn);
+            return;
+        }
+    }
+}
 /* update rtk server struct --------------------------------------------------*/
 static void update_svr(rtksvr_t* svr, int ret, obs_t* obs, nav_t* nav, int ephsat, int ephset, sbsmsg_t* sbsmsg,
                        int index, int iobs) {
@@ -376,7 +396,10 @@ static void update_svr(rtksvr_t* svr, int ret, obs_t* obs, nav_t* nav, int ephsa
     } else if (ret == 7) { /* dgps correction */
         svr->nmsg[index][5]++;
     } else if (ret == 10 || ret == 15) { /* ssr message / MADOCA L6E SSR (raw SBF/UBX) */
-        if (rtksvr_ssr_applicable(svr, index, ret)) update_ssr(svr, index);
+        if (rtksvr_ssr_applicable(svr, index, ret)) {
+            check_mcssr_multi(svr, index);
+            update_ssr(svr, index);
+        }
     } else if (ret == 17) { /* QZNMA L6 frame (UBX/SBF): no consumer until CMA (#353) */
         svr->nmsg[index][8]++;
     } else if (ret == 11) { /* stat message */
@@ -414,7 +437,6 @@ static int decoderaw(rtksvr_t* svr, int index) {
     nav_t* nav = {0};
     sbsmsg_t* sbsmsg = NULL;
     int i, ret = 0, ephsat = 0, ephset = 0, fobs = 0;
-    static int init_flg = 1;
     static char buff[3][4096];
     static int nbyte[3] = {0};
 
@@ -422,9 +444,14 @@ static int decoderaw(rtksvr_t* svr, int index) {
 
     rtksvrlock(svr);
 
-    if (init_flg && svr->rtcm[0].time.time != 0) {
-        init_mcssr(svr->rtcm[0].time);
-        init_flg = 0;
+    /* one week reference for the MADOCA-PPP L6E decoders of all streams: the
+     * time of a correction stream alone may be the wall clock (file input
+     * without time tags) */
+    if (!svr->mcssr_init && svr->rtcm[0].time.time != 0) {
+        for (i = 0; i < 3; i++) {
+            init_mcssr(svr->rtcm + i, svr->rtcm[0].time);
+        }
+        svr->mcssr_init = 1;
     }
 
     for (i = 0; i < svr->nb[index]; i++) {
@@ -601,9 +628,9 @@ static int decoderaw(rtksvr_t* svr, int index) {
             }
         }
         /* route an L6D MADOCA-PPP ionospheric frame (SBF/UBX, ret==16) to the
-         * per-PRN iono decoder; on a completed message copy the decoded region
-         * into nav.pppiono (region rid), exactly as update_qzssl6d() does in
-         * mrtk_postpos.c. The decoder slot comes from the L6 PRN table
+         * iono decoder of the stream and PRN; on a completed message copy the
+         * decoded region into nav.pppiono (region rid), exactly as
+         * update_qzssl6d() does in mrtk_postpos.c. The PRN slot comes from the L6 PRN table
          * (PRN 200/201); the L6 header PRN is at frame byte 4. */
         if (svr->mdciono && ret == 16 && l6_container(svr->format[index])) {
             int prn = svr->rtcm[index].buff[4];
@@ -618,8 +645,8 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     gtime_t t = svr->raw[index].time.time ? svr->raw[index].time : svr->raw[0].time;
                     if (t.time) {
                         int m;
-                        init_miono(t);
-                        for (m = 0; m < MIONO_MAX_PRN; m++) {
+                        for (m = 0; m < 3 * MIONO_MAX_PRN; m++) {
+                            init_miono(svr->mdciono + m, t);
                             svr->mdciono[m].time = t;
                             svr->mdciono[m].nbyte = 0;
                             svr->mdciono[m].re.rvalid = 0;
@@ -629,17 +656,17 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     }
                 }
                 if (svr->mdciono[0].time.time) { /* feed only once the week is anchored */
-                    svr->mdciono[j].ftag = svr->raw[index].l6tag;
+                    mdcl6d_t* mdc = svr->mdciono + index * MIONO_MAX_PRN + j;
+                    mdc->ftag = svr->raw[index].l6tag;
                     for (k = 0; k < 250; k++) {
-                        if (input_qzssl6d(&svr->mdciono[j], svr->rtcm[index].buff[k]) == 10 &&
-                            svr->mdciono[j].re.rvalid) {
-                            int rid = svr->mdciono[j].rid;
-                            pppiono_set_region(svr->nav.pppiono, rid, &svr->mdciono[j].re);
-                            svr->mdciono[j].re.rvalid = 0;
+                        if (input_qzssl6d(mdc, svr->rtcm[index].buff[k]) == 10 && mdc->re.rvalid) {
+                            int rid = mdc->rid;
+                            pppiono_set_region(svr->nav.pppiono, rid, &mdc->re);
+                            mdc->re.rvalid = 0;
                             for (a = 0; a < MIONO_MAX_ANUM; a++) {
-                                svr->mdciono[j].re.area[a].avalid = 0;
+                                mdc->re.area[a].avalid = 0;
                                 for (s = 0; s < MAXSAT; s++) {
-                                    svr->mdciono[j].re.area[a].sat[s].t0.time = 0;
+                                    mdc->re.area[a].sat[s].t0.time = 0;
                                 }
                             }
                             trace(NULL, 3, "L6D iono: prn=%d rid=%d index=%d\n", prn, rid, index);
@@ -1360,6 +1387,7 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
     svr->navsel = navsel;
     svr->nsbs = 0;
     svr->nsol = 0;
+    svr->mcssr_init = svr->mcssr_multi = 0;
     rtkfree(&svr->rtk);
     rtkinit(&svr->rtk, prcopt);
 
@@ -1522,12 +1550,12 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
 
     /* initialize MADOCA-PPP L6D ionospheric augmentation contexts for real-time
      * PPP-AR/IONO (correction = qzs-madoca, ionosphere = est-stec,
-     * iono_correction = on). The per-PRN contexts decode L6D PRN 200/201 iono
-     * into nav.pppiono, mirroring update_qzssl6d() in mrtk_postpos.c. The GPST
-     * week anchor (init_miono) is set lazily from the first observation time in
+     * iono_correction = on). The contexts, one per stream and PRN, decode L6D
+     * PRN 200/201 iono into nav.pppiono, mirroring update_qzssl6d() in
+     * mrtk_postpos.c. The GPST week anchor (init_miono) is set lazily from the first observation time in
      * decoderaw(), the same pattern CLAS uses for week_ref. */
     if (prcopt->correction == CORR_QZS_MADOCA && prcopt->ionocorr && prcopt->ionoopt == IONOOPT_EST && !svr->mdciono) {
-        svr->mdciono = (mdcl6d_t*)calloc(MIONO_MAX_PRN, sizeof(mdcl6d_t));
+        svr->mdciono = (mdcl6d_t*)calloc(3 * MIONO_MAX_PRN, sizeof(mdcl6d_t));
         if (svr->mdciono && !svr->nav.pppiono) {
             svr->nav.pppiono = (pppiono_t*)calloc(1, sizeof(pppiono_t));
         }

@@ -25,7 +25,7 @@ The decoders read receiver streams, correction streams and files that the librar
 
 - **Checksums are rewritten.** A mutated frame fails its checksum, so the decoder would drop it at the frame level and the message decoders would never see it. `fuzz_frame.h` finds every complete frame in the input, the way the decoder's own synchronisation does, and rewrites its checksum before the input is fed. The decoders are not changed for this. RTCM 2 is the exception: its word parity is not rewritten, so the harness also gives the input to `decode_rtcm2()` directly.
 - **The time is fixed** (2026-01-01). Several decoders take the week from the current time when they have none. With a fixed time an input behaves the same on every day.
-- **Every input starts from a new decoder object**, so a crash normally reproduces from its input file alone. The MADOCA decoders and the RTCM 3 local-correction header keep static state that the public API does not fully reset (`init_mcssr()` leaves the mask tables); a finding of these targets that does not reproduce from its file depended on an earlier input of the same process.
+- **Every input starts from a new decoder object**, so a crash normally reproduces from its input file alone. The RTCM 3 local-correction header keeps static state that the public API does not reset; a finding of the `rtcm3` target that does not reproduce from its file may depend on an earlier input of the same process.
 
 ## Running the fuzzer
 

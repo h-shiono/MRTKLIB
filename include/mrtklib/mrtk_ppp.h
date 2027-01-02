@@ -32,6 +32,7 @@ extern "C" {
 
 #include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_foundation.h"
+#include "mrtklib/mrtk_l6.h"
 #include "mrtklib/mrtk_nav.h"
 #include "mrtklib/mrtk_obs.h"
 #include "mrtklib/mrtk_opt.h"
@@ -41,29 +42,58 @@ extern "C" {
  * MADOCA-PPP L6D Ionospheric Correction (mdciono)
  *===========================================================================*/
 
+#define MIONO_MAX_FRAME 40 /* dependent on Length of Correction Messages */
+
+/**
+ * @brief MADOCA-PPP L6D decoder state of one PRN.
+ *
+ * Part of mdcl6d_t, set up by init_miono(); internal to mrtk_madoca_iono.c.
+ */
+typedef struct {
+    gtime_t gt;                                   /* current Epoch Time 1s */
+    int mgfid;                                    /* current Msg. Gen. Facility ID */
+    uint8_t buff[L6_FRAME_LEN * MIONO_MAX_FRAME]; /* L6D Message */
+    int ibuff;                                    /* indicate the end of buff */
+    int maxframe;                                 /* set framelen[first subtype] */
+    int frame;                                    /* frame counter */
+    int tow0;                                     /* for Hourly Epoch Time 1s (-1: no coverage decoded) */
+    int ep0;                                      /* for Hourly Epoch Time 1s regresses check */
+    int iod;                                      /* IOD SSR */
+    double ftag_last;                             /* receiver time tag of the last accepted frame */
+    int skip;                                     /* frames skipped until the next subframe indicator */
+} miono_t;
+
 /**
  * @brief QZSS L6D message control struct.
  *
- * Holds state for decoding MADOCA-PPP L6D ionospheric correction messages
- * from a single PRN (200/201).
+ * Decodes the MADOCA-PPP L6D ionospheric correction messages of one stream or
+ * file, independently of any other control struct (#359). The messages are
+ * assembled per L6 header PRN (200/201), so that a file with the frames of
+ * both decodes; the decoded region is shared by the PRNs.
  */
 typedef struct {
-    gtime_t time;      /**< decoded message time (GPST) */
-    int nbyte;         /**< number of bytes in message buffer */
-    uint8_t buff[256]; /**< message buffer */
-    char opt[256];     /**< MADOCA-PPP L6D dependent options */
-    int rid;           /**< decoded region ID */
-    miono_region_t re; /**< decoded region data */
-    double ftag;       /**< receiver time tag of the next frame (s, 0: none); consumed per frame.
-                            With a tag, a message whose frames do not follow each other by 1 s
-                            is discarded (#363) */
+    gtime_t time;              /**< decoded message time (GPST) */
+    int nbyte;                 /**< number of bytes in message buffer */
+    uint8_t buff[256];         /**< message buffer */
+    char opt[256];             /**< MADOCA-PPP L6D dependent options */
+    int rid;                   /**< decoded region ID */
+    miono_region_t re;         /**< decoded region data */
+    double ftag;               /**< receiver time tag of the next frame (s, 0: none); consumed per frame.
+                                    With a tag, a message whose frames do not follow each other by 1 s
+                                    is discarded (#363) */
+    miono_t st[MIONO_MAX_PRN]; /**< decoder state per PRN, set up by init_miono() */
 } mdcl6d_t;
 
 /**
- * @brief Initialize MADOCA-PPP L6D ionospheric correction control.
- * @param[in] gt  GPST for week number determination
+ * @brief Clear the decoder state of an L6D message control struct and set its week reference.
+ *
+ * Changes only the decoder state: the caller sets time and opt and clears the
+ * decoded region.
+ *
+ * @param[in,out] mdcl6d  L6D message control struct
+ * @param[in]     gt      GPST for week number determination (0: wall clock at the first message)
  */
-extern void init_miono(gtime_t gt);
+extern void init_miono(mdcl6d_t* mdcl6d, gtime_t gt);
 
 /**
  * @brief Decode QZSS L6D message.

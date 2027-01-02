@@ -83,6 +83,7 @@ static nav_t navs = {0};                       /* navigation data */
 static sbs_t sbss = {0};                       /* sbas messages */
 static sta_t stas[MAXRCV];                     /* station information */
 static int nepoch = 0;                         /* number of observation epochs */
+static int nses = 0;                           /* number of sessions run in the current unit time */
 static int iobsu = 0;                          /* current rover observation data index */
 static int iobsr = 0;                          /* current reference observation data index */
 static int iobsr2 = 0;                         /* current 2nd reference index (l6mrg VRS, rcv 3) */
@@ -122,6 +123,8 @@ static FILE* fp_qzssl6d[MIONO_MAX_PRN];        /* QZSS L6D data file pointer */
 static char stat_file[1024] = "";              /* stat data file */
 static char cstat_file[1024] = "";             /* current stat data file */
 static FILE* fp_stat = NULL;                   /* stat data file pointer */
+static sstat_t sstat = {0};                    /* stat data read last */
+static int nbyte_stat = 0;                     /* bytes in the line buffer of the stat data */
 static clas_ctx_t* clas_ctx = NULL;            /* CLAS decoder context */
 static FILE* fp_clas[CLAS_CH_NUM];             /* CLAS L6 file pointers */
 static char clas_file[CLAS_CH_NUM][1024];      /* CLAS L6 data file */
@@ -291,6 +294,9 @@ static void update_rtcm(gtime_t time) {
         }
         fp_rtcm = fopen(path, "rb");
         if (fp_rtcm) {
+            if (rtcm->mcssr.gt.time == 0) { /* first file of the session: MADOCA-PPP L6E in type 4050 */
+                init_mcssr(rtcm, time);
+            }
             rtcm->time = time;
             input_rtcm3f(rtcm, fp_rtcm);
             trace(NULL, 2, "rtcm file open: %s\n", path);
@@ -323,7 +329,6 @@ static void update_rtcm(gtime_t time) {
 }
 /* update QZSS L6E MADOCA-PPP corrections ------------------------------------*/
 static void update_qzssl6e(gtime_t time) {
-    static int init_flg = 1;
     char path[1024], tstr[32];
     int i;
 
@@ -345,9 +350,8 @@ static void update_qzssl6e(gtime_t time) {
         return;
     }
 
-    if (init_flg) {
-        init_mcssr(time);
-        init_flg = 0;
+    if (l6e->mcssr.gt.time == 0) { /* first epoch of the session (opencorr() cleared the decoder) */
+        init_mcssr(l6e, time);
     }
 
     while (timediff(l6e->time, time) < 1E-3) {
@@ -463,12 +467,11 @@ static void init_mdcl6d(gtime_t time, const char* pppopt) {
                 mdcl6d[k].re.area[i].sat[j].t0.time = 0;
             }
         }
-        init_miono(time);
+        init_miono(mdcl6d + k, time);
     }
 }
 /* update QZSS L6D MADOCA-PPP ionospheric corrections ------------------------*/
 static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
-    static int init_flg = 1;
     char path[1024], tstr[32];
     int i, j;
 
@@ -492,9 +495,8 @@ static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
         return;
     }
 
-    if (init_flg) {
+    if (mdcl6d[n].time.time == 0) { /* first epoch of the session */
         init_mdcl6d(time, pppopt);
-        init_flg = 0;
     }
     while (timediff(mdcl6d[n].time, time) < 1E-3) {
         strcpy(tstr, time_str(mdcl6d[n].time, 3));
@@ -521,9 +523,7 @@ static void update_qzssl6d(gtime_t time, int n, const char* pppopt) {
 static void update_stat(gtime_t time) {
     char path[1024], tstr[32], *p, st[64] = "";
     int i, siteno = 0;
-    static sstat_t sstat = {0};
     static char buff[4096];
-    static int nbyte = 0;
 
     /* open or swap stat file */
     reppath(stat_file, path, time, "", "");
@@ -564,7 +564,7 @@ static void update_stat(gtime_t time) {
         memcpy(&navs.stat.sion[siteno], &sstat.sion, sizeof(ion_t) * MAXSAT);
         memcpy(&navs.stat.strp[siteno], &sstat.strp, sizeof(trp_t));
 
-        if (input_statf(&sstat, fp_stat, buff, &nbyte) < -1) {
+        if (input_statf(&sstat, fp_stat, buff, &nbyte_stat) < -1) {
             break;
         }
     }
@@ -1132,11 +1132,10 @@ static void set_clas_files(const char** in, int n, int l6mrg) {
         }
     }
 }
-/* read prec ephemeris, sbas data, tec grid and open rtcm --------------------*/
-static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav, sbs_t* sbs, gtime_t ts) {
+/* read prec ephemeris and sbas data -----------------------------------------*/
+static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav, sbs_t* sbs) {
     seph_t seph0 = {0};
-    int i, ssr_owner;
-    char* ext;
+    int i;
 
     trace(NULL, 2, "readpreceph: n=%d\n", n);
 
@@ -1175,6 +1174,21 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
     for (i = 0; i < nav->ns; i++) {
         nav->seph[i] = seph0;
     }
+}
+/* open correction inputs ------------------------------------------------------
+ * The correction files are read forward with the observation epochs, so each
+ * processing session (unit time, base station and rover) starts the files and
+ * their decoders again. closecorr() is the counterpart. The corrections in nav
+ * stay: see clearcorr().
+ *-----------------------------------------------------------------------------*/
+static void opencorr(char** infile, int n, const prcopt_t* prcopt, nav_t* nav, gtime_t ts) {
+    int i, ssr_owner;
+    char* ext;
+
+    trace(NULL, 3, "opencorr: n=%d\n", n);
+
+    memset(&sstat, 0, sizeof(sstat));
+    nbyte_stat = 0;
 
     /* set rtcm file and initialize rtcm struct */
     rtcm_file[0] = rtcm_path[0] = '\0';
@@ -1184,6 +1198,7 @@ static void readpreceph(char** infile, int n, const prcopt_t* prcopt, nav_t* nav
     for (i = 0; i < MIONO_MAX_PRN; i++) {
         qzssl6d_file[i][0] = qzssl6d_path[i][0] = '\0';
         fp_qzssl6d[i] = NULL;
+        mdcl6d[i].time.time = 0; /* set by init_mdcl6d() at the first epoch */
     }
     for (i = 0; i < CLAS_CH_NUM; i++) {
         clas_file[i][0] = clas_path[i][0] = '\0';
@@ -1384,9 +1399,16 @@ static void freepreceph(nav_t* nav, sbs_t* sbs) {
     free(nav->tec);
     nav->tec = NULL;
     nav->nt = nav->ntmax = 0;
+}
+/* close correction inputs ---------------------------------------------------*/
+static void closecorr(nav_t* nav) {
+    int i;
+
+    trace(NULL, 3, "closecorr:\n");
 
     if (fp_rtcm) {
         fclose(fp_rtcm);
+        fp_rtcm = NULL;
     }
     if (rtcm) {
         free_rtcm(rtcm);
@@ -1397,6 +1419,20 @@ static void freepreceph(nav_t* nav, sbs_t* sbs) {
         free_rtcm(l6e);
         free(l6e);
         l6e = NULL;
+    }
+    if (fp_qzssl6e) {
+        fclose(fp_qzssl6e);
+        fp_qzssl6e = NULL;
+    }
+    for (i = 0; i < MIONO_MAX_PRN; i++) {
+        if (fp_qzssl6d[i]) {
+            fclose(fp_qzssl6d[i]);
+            fp_qzssl6d[i] = NULL;
+        }
+    }
+    if (fp_stat) {
+        fclose(fp_stat);
+        fp_stat = NULL;
     }
 
     /* free Galileo HAS context */
@@ -1437,6 +1473,21 @@ static void freepreceph(nav_t* nav, sbs_t* sbs) {
         free(clas_ctx);
         clas_ctx = NULL;
     }
+    nav->clas_ctx = NULL;
+}
+/* clear corrections in nav ----------------------------------------------------
+ * For a session that does not follow the last one in time. The next unit time
+ * does, and starts from the corrections of the one before: with one file per
+ * hour or day, its own file has none yet at the first epoch (#716). With several
+ * rovers or base stations this holds for the first one of each unit time.
+ *-----------------------------------------------------------------------------*/
+static void clearcorr(nav_t* nav) {
+    memset(nav->ssr_ch, 0, sizeof(nav->ssr_ch));
+    memset(&nav->stat, 0, sizeof(nav->stat));
+    memset(&nav->sbssat, 0, sizeof(nav->sbssat));
+    memset(nav->sbsion, 0, sizeof(nav->sbsion));
+    pppiono_free(nav->pppiono);
+    nav->pppiono = NULL;
 }
 /* warn when the SNR mask is on but a receiver's obs carry no C/N0 -----------
  * testsnr() leaves unknown C/N0 unmasked, so the mask silently does nothing
@@ -1784,6 +1835,8 @@ static void closeses(mrtk_ctx_t* ctx, nav_t* nav, pcvs_t* pcvs, pcvs_t* pcvr) {
     nav->erp.data = NULL;
     nav->erp.n = nav->erp.nmax = 0;
 
+    clearcorr(nav);
+
     /* close solution statistics and debug trace */
     rtkclosestat();
     traceclose(ctx);
@@ -2057,6 +2110,20 @@ static int execses(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prc
 /* status of a run of sessions: an abort (1) ends the run, and an error (<0) of
  * any session is kept, so that a later session that works does not hide it */
 static int sesstat(int acc, int stat) { return stat == 1 ? 1 : stat < 0 ? stat : acc; }
+/* execute processing session with its correction inputs ---------------------*/
+static int execses_corr(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prcopt_t* popt, const solopt_t* sopt,
+                        const filopt_t* fopt, int flag, char** infile, const int* index, int n, char* outfile) {
+    int stat;
+
+    if (nses++ > 0) { /* next rover or base station: back to the start time */
+        clearcorr(&navs);
+    }
+    opencorr(infile, n, popt, &navs, ts);
+    stat = execses(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile);
+    closecorr(&navs);
+
+    return stat;
+}
 /* execute processing session for each rover ---------------------------------*/
 static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const prcopt_t* popt, const solopt_t* sopt,
                      const filopt_t* fopt, int flag, char** infile, const int* index, int n, char* outfile,
@@ -2110,7 +2177,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
                 reppath(outfile, ofile, t0, p, "");
 
                 /* execute processing session */
-                stat = sesstat(stat, execses(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile));
+                stat = sesstat(stat, execses_corr(ctx, ts, te, ti, popt, sopt, fopt, flag, ifile, index, n, ofile));
             }
             if (stat == 1 || !q) {
                 break;
@@ -2122,7 +2189,7 @@ static int execses_r(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
         }
     } else {
         /* execute processing session */
-        stat = sesstat(stat, execses(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile));
+        stat = sesstat(stat, execses_corr(ctx, ts, te, ti, popt, sopt, fopt, flag, infile, index, n, outfile));
     }
     return stat;
 }
@@ -2137,7 +2204,8 @@ static int execses_b(mrtk_ctx_t* ctx, gtime_t ts, gtime_t te, double ti, const p
     trace(ctx, 3, "execses_b: n=%d outfile=%s\n", n, outfile);
 
     /* read prec ephemeris and sbas data */
-    readpreceph(infile, n, popt, &navs, &sbss, ts);
+    readpreceph(infile, n, popt, &navs, &sbss);
+    nses = 0;
 
     for (i = 0; i < n; i++) {
         if (strstr(infile[i], "%b")) {

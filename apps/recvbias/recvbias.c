@@ -281,6 +281,9 @@ static void update_rtcm_ssr(const char* file, nav_t* nav, gtime_t time) {
         }
         fp_rtcm = fopen(path, "rb");
         if (fp_rtcm) {
+            if (rtcm->mcssr.gt.time == 0) { /* first file: MADOCA-PPP L6E in type 4050 */
+                init_mcssr(rtcm, time);
+            }
             rtcm->time = time;
             input_rtcm3f(rtcm, fp_rtcm);
             trace(NULL, 2, "rtcm file open: %s\n", path);
@@ -336,7 +339,7 @@ static void update_qzssl6e(const char* file, nav_t* nav, gtime_t gt) {
     }
 
     if (init_flg) {
-        init_mcssr(gt);
+        init_mcssr(rtcm, gt);
         init_flg = 0;
     }
 

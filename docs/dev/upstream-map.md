@@ -52,6 +52,8 @@ A file such as `ppp.c` exists in every upstream, each with its own changes. Comp
 
 Functions have also moved between files. The MADOCA ionosphere functions that use the corrections (`miono_delay`, `miono_sel_area`, `miono_get_corr`, `miono_std_stecura`) are in upstream `mdciono.c` and in MRTKLIB `mrtk_ppp_iono.c`. A per-file diff shows such a function as added on one side and missing on the other: look for it in the neighbouring file before calling it a difference.
 
+The MADOCA decoder state is another difference by design: upstream keeps it in global arrays (`_mcssr[]`, `_miono[]`, selected by the PRN in the L6 header), MRTKLIB in the control struct of the stream (`rtcm_t.mcssr`, `mdcl6d_t.st[]`; #359). In the decoders, `_mcssr[j].x` upstream is `mc->x` here and `_miono[j].x` is `mi->x`. One L6E stream with several PRNs is decoded per PRN in MADOCALIB 2.2 and locked to one PRN here.
+
 RTKLIB 2.4.3 and demo5 have few rows of their own, because MALIB already descends from RTKLIB. To compare with one of them, pair the files by name (`src/<name>.c` with `mrtk_<name>.c`), starting from the files of interest: demo5 matters most for `mrtk_rtkpos.c` and `mrtk_spp.c`.
 
 These have no upstream file: `src/has/`, `src/b2b/`, `src/data/mrtk_l6.c`, `src/clas/mrtk_clas_l6seq.c`, `src/core/mrtk_toml.c`, `mrtk_context.c`, `mrtk_cli.c`.

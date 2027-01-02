@@ -422,6 +422,11 @@ static void test_real(void) {
         return;
     }
     reset();
+    /* the slice holds no satellite mask, and the decoder rejects the other
+     * messages before one: start as after a mask without satellites, so that
+     * the messages decode (to no correction) and set their epoch */
+    init_mcssr(rtcm, gpst2time(2446, 0.0));
+    rtcm->mcssr.tow0 = 0;
     while ((c = fgetc(fp)) != EOF) {
         r = input_qgc(raw, rtcm, (uint8_t)c);
         if (r == 14) {

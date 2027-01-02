@@ -204,7 +204,7 @@ Its 256 L6D regions are pointers as well (`re[rid]`, NULL until that region is d
 ### 7.4 Multi-channel support
 
 - **CLAS L6D:** Both post-processing and real-time support dual-channel (`CLAS_CH_NUM=2`). In rtkrcv, stream 1 (base slot) = ch2, stream 2 = ch1.
-- **MADOCA L6E:** Post-processing supports multi-L6E via `SSR_CH_NUM=2`. Real-time is single-stream.
+- **MADOCA L6E / L6D iono:** The decoder state belongs to the stream: L6E in `rtcm_t` (`mcssr`), L6D in `mdcl6d_t` (`st[]`, per PRN). Post-processing reads the first L6E file only, and up to `MIONO_MAX_PRN` L6D files. In rtkrcv every input decodes on its own and all write `nav->ssr_ch[0]` / `nav->pppiono`: the later correction of a satellite or region is used.
 
 ### 7.5 Known pitfalls
 
