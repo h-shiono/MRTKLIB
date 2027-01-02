@@ -50,22 +50,22 @@ Focus areas, in priority order:
 
 ---
 
-## 3. NEVER DO
+## 3. Never do
 
-Hard rules. No exceptions, no matter how reasonable an action seems in context.
+Hard rules. The only exceptions are the ones a rule states itself.
 
-- **NEVER alter GNSS algorithms, matrix operations, or physical constants** during structural / refactoring work unless explicitly instructed.
-- **NEVER create `rtcm_t` on the stack or in static arrays** — it is ~7.5 MB (its ~307 MB `lclblock_t` is now lazily heap-allocated). Always heap-allocate with `calloc`. See §7.1 for the size table of other large structs.
-- **NEVER mark a task complete without running the full test suite** (§6) and confirming all tests pass. The one exception is a change that touches documentation and repository metadata only (Markdown, `.gitignore`; no code, no CMake, no scripts, no test data): there the gate is the formatters, the docs build and CI (§9.5).
-- **NEVER assume upstream library behavior** — read the actual source when integrating.
-- **NEVER silently swallow a test tolerance change** — flag it to the user with the numerical delta.
-- **NEVER commit test data of 1 MB or more** — large datasets are release assets of `h-shiono/mrtklib-data`, pinned in `tests/data/datasets.cmake` (#386). **Never replace a published asset**; a changed dataset is a new `<name>-v<N+1>`.
-- **NEVER push to `main` directly** — all changes go through a feature branch.
-- **NEVER commit or push without an explicit user request.** "Looks good, ship it" or equivalent is required, and it covers that one commit or push: an answer to a design question, or an earlier approval, is not approval for the next one.
-- **NEVER merge a pull request.** Merging is the maintainer's action, after CI and the reviews are in.
-- **NEVER post to GitHub without showing the draft first** — issues, pull requests, comments, review replies, releases. Posted text is public and stays in notifications even when edited.
-- **NEVER skip pre-commit hooks** (`--no-verify`, `--no-gpg-sign`) or bypass signing. Hook failures must be root-caused, not bypassed.
-- **NEVER run destructive git operations without explicit confirmation:** `git push --force`, `git reset --hard`, `git branch -D`, `git worktree remove`, `git filter-branch`, `git clean -fdx`, history rewrites. A worktree or branch that looks finished may hold another session's uncommitted work. When in doubt, ask before acting.
+- **Never alter GNSS algorithms, matrix operations, or physical constants** during structural / refactoring work unless explicitly instructed.
+- **Never create `rtcm_t` on the stack or in static arrays** — it is ~7.5 MB (its ~307 MB `lclblock_t` is now lazily heap-allocated). Always heap-allocate with `calloc`. See §7.1 for the size table of other large structs.
+- **Never mark a task complete without running the full test suite** (§6) and confirming all tests pass. The one exception is a change that touches documentation and repository metadata only (Markdown, `.gitignore`; no code, no CMake, no scripts, no test data): there the gate is the formatters, the docs build and CI (§9.5).
+- **Never assume upstream library behavior** — read the actual source when integrating.
+- **Never silently swallow a test tolerance change** — flag it to the user with the numerical delta.
+- **Never commit test data of 1 MB or more** — large datasets are release assets of `h-shiono/mrtklib-data`, pinned in `tests/data/datasets.cmake` (#386). **Never replace a published asset**; a changed dataset is a new `<name>-v<N+1>`.
+- **Never push to `main` directly** — all changes go through a feature branch.
+- **Never commit or push without an explicit user request.** "Looks good, ship it" or equivalent is required, and it covers that one commit or push: an answer to a design question, or an earlier approval, is not approval for the next one.
+- **Never merge a pull request.** Merging is the maintainer's action, after CI and the reviews are in.
+- **Never post to GitHub without showing the draft first** — issues, pull requests, comments, review replies, releases. Posted text is public and stays in notifications even when edited.
+- **Never skip pre-commit hooks** (`--no-verify`, `--no-gpg-sign`) or bypass signing. Hook failures must be root-caused, not bypassed.
+- **Never run destructive git operations without explicit confirmation:** `git push --force`, `git reset --hard`, `git branch -D`, `git worktree remove`, `git filter-branch`, `git clean -fdx`, history rewrites. A worktree or branch that looks finished may hold another session's uncommitted work. When in doubt, ask before acting.
 
 ---
 
