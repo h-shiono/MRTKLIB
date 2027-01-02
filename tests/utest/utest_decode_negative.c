@@ -253,7 +253,7 @@ static int feed_l6d(const uint8_t* d, size_t n) {
     mdcl6d_t* mdc = (mdcl6d_t*)calloc(1, sizeof(mdcl6d_t));
     int ndec = 0;
 
-    init_miono(t0());
+    init_miono(mdc, t0());
     for (size_t i = 0; i < n; i++) {
         if (input_qzssl6d(mdc, d[i]) == 10) {
             ndec++;

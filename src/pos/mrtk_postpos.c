@@ -461,7 +461,7 @@ static void init_mdcl6d(gtime_t time, const char* pppopt) {
                 mdcl6d[k].re.area[i].sat[j].t0.time = 0;
             }
         }
-        init_miono(time);
+        init_miono(mdcl6d + k, time);
     }
 }
 /* update QZSS L6D MADOCA-PPP ionospheric corrections ------------------------*/

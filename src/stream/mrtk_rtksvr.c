@@ -628,9 +628,9 @@ static int decoderaw(rtksvr_t* svr, int index) {
             }
         }
         /* route an L6D MADOCA-PPP ionospheric frame (SBF/UBX, ret==16) to the
-         * per-PRN iono decoder; on a completed message copy the decoded region
-         * into nav.pppiono (region rid), exactly as update_qzssl6d() does in
-         * mrtk_postpos.c. The decoder slot comes from the L6 PRN table
+         * iono decoder of the stream and PRN; on a completed message copy the
+         * decoded region into nav.pppiono (region rid), exactly as
+         * update_qzssl6d() does in mrtk_postpos.c. The PRN slot comes from the L6 PRN table
          * (PRN 200/201); the L6 header PRN is at frame byte 4. */
         if (svr->mdciono && ret == 16 && l6_container(svr->format[index])) {
             int prn = svr->rtcm[index].buff[4];
@@ -645,8 +645,8 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     gtime_t t = svr->raw[index].time.time ? svr->raw[index].time : svr->raw[0].time;
                     if (t.time) {
                         int m;
-                        init_miono(t);
-                        for (m = 0; m < MIONO_MAX_PRN; m++) {
+                        for (m = 0; m < 3 * MIONO_MAX_PRN; m++) {
+                            init_miono(svr->mdciono + m, t);
                             svr->mdciono[m].time = t;
                             svr->mdciono[m].nbyte = 0;
                             svr->mdciono[m].re.rvalid = 0;
@@ -656,17 +656,17 @@ static int decoderaw(rtksvr_t* svr, int index) {
                     }
                 }
                 if (svr->mdciono[0].time.time) { /* feed only once the week is anchored */
-                    svr->mdciono[j].ftag = svr->raw[index].l6tag;
+                    mdcl6d_t* mdc = svr->mdciono + index * MIONO_MAX_PRN + j;
+                    mdc->ftag = svr->raw[index].l6tag;
                     for (k = 0; k < 250; k++) {
-                        if (input_qzssl6d(&svr->mdciono[j], svr->rtcm[index].buff[k]) == 10 &&
-                            svr->mdciono[j].re.rvalid) {
-                            int rid = svr->mdciono[j].rid;
-                            pppiono_set_region(svr->nav.pppiono, rid, &svr->mdciono[j].re);
-                            svr->mdciono[j].re.rvalid = 0;
+                        if (input_qzssl6d(mdc, svr->rtcm[index].buff[k]) == 10 && mdc->re.rvalid) {
+                            int rid = mdc->rid;
+                            pppiono_set_region(svr->nav.pppiono, rid, &mdc->re);
+                            mdc->re.rvalid = 0;
                             for (a = 0; a < MIONO_MAX_ANUM; a++) {
-                                svr->mdciono[j].re.area[a].avalid = 0;
+                                mdc->re.area[a].avalid = 0;
                                 for (s = 0; s < MAXSAT; s++) {
-                                    svr->mdciono[j].re.area[a].sat[s].t0.time = 0;
+                                    mdc->re.area[a].sat[s].t0.time = 0;
                                 }
                             }
                             trace(NULL, 3, "L6D iono: prn=%d rid=%d index=%d\n", prn, rid, index);
@@ -1550,12 +1550,12 @@ extern int rtksvrstart(rtksvr_t* svr, int cycle, int buffsize, int* strs, char**
 
     /* initialize MADOCA-PPP L6D ionospheric augmentation contexts for real-time
      * PPP-AR/IONO (correction = qzs-madoca, ionosphere = est-stec,
-     * iono_correction = on). The per-PRN contexts decode L6D PRN 200/201 iono
-     * into nav.pppiono, mirroring update_qzssl6d() in mrtk_postpos.c. The GPST
-     * week anchor (init_miono) is set lazily from the first observation time in
+     * iono_correction = on). The contexts, one per stream and PRN, decode L6D
+     * PRN 200/201 iono into nav.pppiono, mirroring update_qzssl6d() in
+     * mrtk_postpos.c. The GPST week anchor (init_miono) is set lazily from the first observation time in
      * decoderaw(), the same pattern CLAS uses for week_ref. */
     if (prcopt->correction == CORR_QZS_MADOCA && prcopt->ionocorr && prcopt->ionoopt == IONOOPT_EST && !svr->mdciono) {
-        svr->mdciono = (mdcl6d_t*)calloc(MIONO_MAX_PRN, sizeof(mdcl6d_t));
+        svr->mdciono = (mdcl6d_t*)calloc(3 * MIONO_MAX_PRN, sizeof(mdcl6d_t));
         if (svr->mdciono && !svr->nav.pppiono) {
             svr->nav.pppiono = (pppiono_t*)calloc(1, sizeof(pppiono_t));
         }

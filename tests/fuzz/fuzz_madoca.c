@@ -19,7 +19,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!mdc) {
         abort();
     }
-    init_miono(fuzz_time());
+    init_miono(mdc, fuzz_time());
     for (size_t i = 0; i < size; i++) {
         input_qzssl6d(mdc, data[i]);
     }
