@@ -1282,6 +1282,12 @@ target_compile_options(utest_sbf_glonav_iode PRIVATE -std=c11)
 target_link_libraries(utest_sbf_glonav_iode PRIVATE mrtklib)
 add_test(NAME utest_sbf_glonav_iode COMMAND utest_sbf_glonav_iode)
 set_tests_properties(utest_sbf_glonav_iode PROPERTIES LABELS "utest")
+# SBF BDSNav: C41-C63, and a new toe with an unchanged AODE (#877).
+add_executable(utest_sbf_bdsnav ${_UTEST_DIR}/utest_sbf_bdsnav.c)
+target_compile_options(utest_sbf_bdsnav PRIVATE -std=c11)
+target_link_libraries(utest_sbf_bdsnav PRIVATE mrtklib)
+add_test(NAME utest_sbf_bdsnav COMMAND utest_sbf_bdsnav)
+set_tests_properties(utest_sbf_bdsnav PROPERTIES LABELS "utest")
 
 # SBF MeasEpoch Type-2 Doppler with the Type-1 band left out of the signal
 # plan (#600); reuses the MeasEpoch of tests/utest/sbfqzs_g5.sbf.
