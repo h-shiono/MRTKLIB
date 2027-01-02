@@ -353,27 +353,20 @@ For a change that touches documentation only, the first item is replaced by: the
 
 - `.claude/skills/` — slash commands. A skill says what to do and why, and fixes the output format.
 - `.claude/agents/` — subagents with one job each (§9.3): `algorithm-safety`, `test-summarizer`, `upstream-classifier`. They read and report; none of them edits.
-- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge, the destructive git operations of §3 and the `gh` commands an edit does not take back (a release created, edited or given a file, an issue or pull request closed, a project item edited), and says why. Where a checkout has a local list of terms that stay out of public text (`.claude/private-terms.local`, ignored by git), it also stops a commit, a push or a `gh` command whose text matches one, or whose text it cannot read in full. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive, for uncommitted work the user agrees to discard, or for a `gh` command the user has agreed to. These stay refused: the operations that rewrite history or delete untracked files, deleting a release, deleting or replacing one of its files, and setting the label `gate-change`.
+- `.claude/hooks/` — checks that run before a tool call. `guard_bash.py` refuses a ctest outside `scripts/tools/run_exclusive.sh`, `--no-verify`, a push to `main`, a pull-request merge, the destructive git operations of §3 and the `gh` commands an edit does not take back, and says why. Where a checkout has a local list of terms that stay out of public text, it also stops a commit, a push or a `gh` command whose text matches one, or whose text it cannot read in full. Prefixing a command with `MRTK_GUARD_ASK=1` turns the refusal into a question to the user, for a false positive, for uncommitted work the user agrees to discard, or for a `gh` command the user has agreed to. These stay refused: the operations that rewrite history or delete untracked files, deleting a release, deleting or replacing one of its files, and setting the label `gate-change`. `CONTRIBUTING.md` ("Working with Claude Code") names the commands one by one.
 - `.claude/settings.json` — the hook wiring and the permission rules everyone shares. Personal rules go to `.claude/settings.local.json`, which is not committed.
 
 These files follow the same rule as the rest of the repository: nothing in them refers to maintainer-local notes. A rule they cite is a P-number of [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) or a section of this file.
 
+Each skill says what it does at the top of its file (`.claude/skills/<name>/SKILL.md`). The five below act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything:
+
 | Skill | What it does |
 |-------|--------------|
-| `/test` | Build and run the full suite under the host lock, report failures |
-| `/review` | Review the staged diff: the `algorithm-safety` agent, then the checks that are not about math |
-| `/upstream-diff <library>` | Compare with an upstream library and classify the differences ([`docs/dev/upstream-map.md`](docs/dev/upstream-map.md)) |
-| `/docgen <file>` | Doxygen comments for undocumented public functions |
-| `/pre-pr` | Self-review of a finished branch: the checks reviewers have had to ask for afterwards |
 | `/pr-open` | Draft a pull request to `develop` (title, body, labels, milestone), show it, create it after approval |
 | `/review-reply <url>` | Read every review thread, judge and fix the findings, draft the replies; commit, push and post after approval |
 | `/post-merge <N>` | After the maintainer merged: update `develop`, list what can be removed, bring the tracker up to date |
-| `/milestone-status [version]` | Where a version stands: left to do, done and waiting for the release, open pull requests, CHANGELOG entries missing |
 | `/handoff` | A document from which another session or host can continue the work |
 | `/release <version>` | The four stages of §8 with the checks around them |
-| `/byte-compare [base]` | Outputs byte-identical to a base revision on the deterministic build: the evidence for "no positioning change" |
-
-`/pr-open`, `/review-reply`, `/post-merge`, `/handoff` and `/release` act on GitHub, on branches or on local notes, so they run only when the user types them, and each shows its draft before it posts, pushes or removes anything.
 
 ### Communication
 
