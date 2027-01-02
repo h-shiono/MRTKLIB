@@ -1174,6 +1174,16 @@ add_test(NAME utest_madoca_l6gap COMMAND utest_madoca_l6gap
          WORKING_DIRECTORY ${_UTEST_DIR})
 set_tests_properties(utest_madoca_l6gap PROPERTIES LABELS "utest")
 
+# MADOCA-PPP decoder state per stream: two decoders, and two inputs of the RTK
+# server, on the utest_l6_route SBF fixtures (#359).
+add_executable(utest_madoca_ctx ${_UTEST_DIR}/utest_madoca_ctx.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_madoca_ctx PRIVATE -std=c11)
+target_link_libraries(utest_madoca_ctx PRIVATE mrtklib)
+add_test(NAME utest_madoca_ctx COMMAND utest_madoca_ctx
+         WORKING_DIRECTORY ${_UTEST_DIR})
+set_tests_properties(utest_madoca_ctx PROPERTIES LABELS "utest" TIMEOUT 60)
+
 # MADOCA-PPP L6D regions of pppiono_t allocated when decoded (#331).
 add_executable(utest_pppiono_region ${_UTEST_DIR}/utest_pppiono_region.c)
 # Override global -ansi (=C90): this test uses C11 (P-01).
@@ -2014,6 +2024,29 @@ add_test(NAME madocalib_pppar_ion
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 set_tests_properties(madocalib_pppar_ion PROPERTIES
+    FIXTURES_REQUIRED madocalib_data
+    TIMEOUT           180
+    LABELS            "regression;madocalib;pppar"
+)
+
+# postpos() called again and with a unit time (tu) in one process: each session
+# starts from new MADOCA-PPP decoders and closes the L6 files (#359).
+add_executable(utest_madoca_session ${_UTEST_DIR}/utest_madoca_session.c)
+# Override global -ansi (=C90): this test uses C11 (P-01).
+target_compile_options(utest_madoca_session PRIVATE -std=c11)
+target_link_libraries(utest_madoca_session PRIVATE mrtklib)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/utest_madoca_session_work)
+add_test(NAME utest_madoca_session
+    COMMAND utest_madoca_session ${CMAKE_BINARY_DIR}/utest_madoca_session_work
+        ${CMAKE_SOURCE_DIR}/conf/madocalib/rnx2rtkp_pppar_iono.toml
+        ${_MDLDATA}/MIZU00JPN_R_20250910000_01D_30S_MO.obs
+        ${_MDLDATA}/BRDM00DLR_S_20250910000_01D_MN.rnx
+        ${_MDLDATA}/2025091A.204.l6
+        ${_MDLDATA}/2025091A.200.l6
+        ${_MDLDATA}/2025091A.201.l6
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(utest_madoca_session PROPERTIES
     FIXTURES_REQUIRED madocalib_data
     TIMEOUT           180
     LABELS            "regression;madocalib;pppar"
