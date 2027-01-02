@@ -71,30 +71,9 @@ Hard rules. The only exceptions are the ones a rule states itself.
 
 ## 4. Directory Architecture
 
-```
-mrtklib/
-├── apps/                  # Sources of the mrtk CLI and its subcommands
-├── include/mrtklib/       # Public headers
-├── src/                   # Core implementation (mrtk_*.c / .cpp)
-│   ├── core/              #   Matrix, time, coordinates, TOML loader, trace (tomlc99 is vendored)
-│   ├── pos/               #   Positioning engines (spp, ppp, ppp_ar, ppp_iono, ppp_rtk, rtkpos, vrs, postpos)
-│   ├── clas/              #   CLAS (QZSS L6D) CSSR decoder, correction bank, OSR
-│   ├── madoca/            #   MADOCA-PPP L6E/L6D decoders
-│   ├── has/               #   Galileo HAS (E6-B) decoder
-│   ├── b2b/               #   BeiDou PPP-B2b decoder
-│   ├── models/            #   Atmospheric, antenna, tide models
-│   ├── data/              #   Ephemeris, observation, navigation data handlers
-│   ├── rtcm/              #   RTCM3 encoder/decoder
-│   └── stream/            #   Real-time data streams
-├── tests/                 # CTest-based regression & unit tests
-├── conf/                  # Configuration files (TOML)
-├── docs/                  # User-facing docs (Zensical site, configured by mkdocs.yml); docs/dev/ for developer references
-├── vcpkg.json             # Dependency manifest (vcpkg)
-├── tasks/                 # Maintainer-local task tracker & lessons (gitignored)
-└── .claude/               # Claude Code harness: agents, skills, hooks, shared settings (committed); settings.local.json is local
-```
+Public headers are in `include/mrtklib/`, the implementation in `src/<module>/` (one directory per module: `ls src`), the sources of the `mrtk` CLI in `apps/`, the tests in `tests/` and the TOML configurations in `conf/`. `docs/` is the user-facing site (Zensical, configured by `mkdocs.yml`), with the developer references in `docs/dev/`.
 
-`tasks/` is gitignored, and so is everything under `.claude/` except the shared harness (`agents/`, `skills/`, `hooks/`, `settings.json`). A fresh clone has the harness and no local state. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
+`tasks/` (the maintainer-local task tracker and lessons) is gitignored, and so is everything under `.claude/` except the shared harness (`agents/`, `skills/`, `hooks/`, `settings.json`). A fresh clone has the harness and no local state. Anything that needs to be visible to external contributors lives under `docs/`, `include/`, `src/`, `tests/`, `conf/`, or in the project README.
 
 ---
 
