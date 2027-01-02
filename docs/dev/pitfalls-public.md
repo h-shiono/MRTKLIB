@@ -38,8 +38,9 @@ CMake's `FindBLAS.cmake` uses `BLA_SIZEOF_INTEGER` only to choose between
 library-name candidates (e.g. `openblas` vs `openblas64` / `openblas_64`). It
 does **not** read symbol metadata from the resolved library. On platforms
 where an ILP64 build of BLAS is packaged under the same filename as the
-LP64 build, setting `BLA_SIZEOF_INTEGER=4` will still resolve to ILP64 silently
-and crash at first call.
+LP64 build (NixOS is one), setting `BLA_SIZEOF_INTEGER=4` will still resolve
+to ILP64 silently and crash at the first LAPACK call (a crash in
+`utest_t_matrix` is the canonical symptom).
 
 MRTKLIB sets `BLA_SIZEOF_INTEGER=4` (LP64) on CMake ≥ 3.22 and rejects an
 explicit `=8` override with `FATAL_ERROR`. Treat this as a *request* in

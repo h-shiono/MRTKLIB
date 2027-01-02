@@ -187,9 +187,7 @@ Read that file when touching any of these areas, and consult it before commit wh
 
 ### 7.6 BLAS/LAPACK LP64 ABI
 
-MRTKLIB requires an **LP64** BLAS/LAPACK provider (32-bit integer interface). On CMake ≥ 3.22, `CMakeLists.txt` sets `BLA_SIZEOF_INTEGER=4` as a request to `FindBLAS.cmake` and rejects an explicit `=8` override with `FATAL_ERROR`.
-
-This is a *hint*, not enforcement: `FindBLAS.cmake` uses `BLA_SIZEOF_INTEGER` to pick between library-name candidates (e.g. `openblas` vs `openblas64`), but does not verify the resolved library's ABI. On platforms where the ILP64 build is shipped under the LP64 filename (NixOS being one), an ILP64 library can still be linked silently. Crashes in `utest_t_matrix` or any LAPACK call are the canonical symptom; the remediation is to pass an explicit LP64 provider via `CMAKE_PREFIX_PATH` or `BLAS_LIBRARIES`.
+MRTKLIB requires an **LP64** BLAS/LAPACK provider (32-bit integer interface). `CMakeLists.txt` requests one with `BLA_SIZEOF_INTEGER=4`, which is a *hint* to `FindBLAS.cmake` and not a check of the library it resolves: an ILP64 library can still be linked silently. A crash in `utest_t_matrix` or in any LAPACK call is the symptom; the cause and the remedy are in [`docs/dev/pitfalls-public.md`](docs/dev/pitfalls-public.md) P-02.
 
 Documentation and code comments should use *requests* / *hint* wording rather than *enforces* / *forces*.
 
